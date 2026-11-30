@@ -1,22 +1,28 @@
-"""Writes the frost_laptimer template: the texture a model's lap-timer part uses.
+"""Writes the frost_* templates: the textures a model's display parts use, one per value.
 
-    python make_template.py [--size 512x256] [--out frost_laptimer]
+    python make_template.py [--size 512x256] [--kind laptimer|lastlap|pb|racebest|position|all]
+                            [--dir .]
 
-Writes <out>.png and <out>.tga. Width and height must be powers of two, width >= 64 and
+Writes frost_<kind>.png and .tga. Width and height must be powers of two, width >= 64 and
 height >= 32. The top and bottom sixteenths are the two checkered bands FrostMod looks for
-(16 cells; the top band starts black, the bottom one white); keep them exactly as written.
-The face between them is yours to paint (FrostMod redraws it in game). See docs/LAPTIMER.md.
+(16 cells; the top band starts black, the bottom one light). The bottom band's light shade says
+which value the part shows; keep both bands exactly as written. The face between them is yours
+to paint (FrostMod redraws it in game). See docs/LAPTIMER.md.
 No dependencies beyond the standard library.
 """
 import argparse
+import os
 import struct
 import zlib
 
 CELLS, DARK, LIGHT = 16, 16, 240
 FACE = (8, 10, 12)
+# The bottom band's light shade per kind: src/laptimer.h kShade.
+KINDS = {"laptimer": 240, "lastlap": 200, "pb": 160, "racebest": 120, "position": 80}
 
 
-def pixels(w, h):
+def pixels(w, h, kind="laptimer"):
+    shade = KINDS[kind]
     band = h // 16
     rows = []
     for y in range(h):
@@ -27,7 +33,7 @@ def pixels(w, h):
                 v = LIGHT if c & 1 else DARK
                 row += bytes((v, v, v, 255))
             elif y >= h - band:
-                v = DARK if c & 1 else LIGHT
+                v = DARK if c & 1 else shade
                 row += bytes((v, v, v, 255))
             else:
                 row += bytes((*FACE, 255))
@@ -61,15 +67,20 @@ def write_tga(path, w, h, rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", default="512x256")
-    ap.add_argument("--out", default="frost_laptimer")
+    ap.add_argument("--kind", default="all", choices=list(KINDS) + ["all"])
+    ap.add_argument("--dir", default=".")
+    ap.add_argument("--no-tga", action="store_true")
     a = ap.parse_args()
     w, h = (int(v) for v in a.size.lower().split("x"))
     if w < 64 or h < 32 or w & (w - 1) or h & (h - 1):
         raise SystemExit("size must be powers of two, at least 64x32")
-    rows = pixels(w, h)
-    write_png(a.out + ".png", w, h, rows)
-    write_tga(a.out + ".tga", w, h, rows)
-    print("wrote %s.png and %s.tga (%dx%d)" % (a.out, a.out, w, h))
+    for kind in KINDS if a.kind == "all" else [a.kind]:
+        out = os.path.join(a.dir, "frost_" + kind)
+        rows = pixels(w, h, kind)
+        write_png(out + ".png", w, h, rows)
+        if not a.no_tga:
+            write_tga(out + ".tga", w, h, rows)
+        print("wrote %s (%dx%d)" % (out, w, h))
 
 
 if __name__ == "__main__":

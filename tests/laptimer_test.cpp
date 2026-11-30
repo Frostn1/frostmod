@@ -65,6 +65,59 @@ static void detect() {
     CHECK(Detect(clear.data(), 512, 256, 4, 512 * 4) == NOT_A_TIMER, "transparent");
 }
 
+static void kinds() {
+    for (int k = 0; k < K_COUNT; ++k) {
+        Image im;
+        Render(im, 256, 128, View{}, Kind(k));
+        Kind got = K_COUNT;
+        CHECK(Detect(im.px.data(), 256, 128, 4, 256 * 4, &got) == TOP_FIRST && got == k, "kind %s found as %d",
+              KindName(k), int(got));
+        ToUpload(im.px, 256, 128, BOTTOM_FIRST);
+        got = K_COUNT;
+        CHECK(Detect(im.px.data(), 256, 128, 4, 256 * 4, &got) == BOTTOM_FIRST && got == k, "kind %s flipped",
+              KindName(k));
+        // Halved twice by the game's texture quality: still the same kind.
+        Image a;
+        Render(a, 1024, 512, View{}, Kind(k));
+        std::vector<uint8_t> x = a.px, y;
+        int w = 1024, h = 512, ow, oh;
+        for (int i = 0; i < 2; ++i) { Half(x, w, h, y, ow, oh); x = y; w = ow; h = oh; }
+        got = K_COUNT;
+        CHECK(Detect(x.data(), w, h, 4, size_t(w) * 4, &got) == TOP_FIRST && got == k, "kind %s downscaled",
+              KindName(k));
+    }
+    std::string big, small2;
+    View v;
+    v.pos = 3, v.of = 12, v.pb = 61.5, v.racebest = 60.25, v.last = 62.0;
+    Lines(v, K_POSITION, big, small2);
+    CHECK(big == "P3/12", "%s", big.c_str());
+    Lines(v, K_PB, big, small2);
+    CHECK(big == "1:01.500", "%s", big.c_str());
+    Lines(v, K_RACEBEST, big, small2);
+    CHECK(big == "1:00.250", "%s", big.c_str());
+    Lines(v, K_LAST, big, small2);
+    CHECK(big == "1:02.000", "%s", big.c_str());
+    CHECK(Position(0, 0) == "P-", "no classification yet");
+}
+
+static void race() {
+    Laps l;
+    l.set_pb(61.0);
+    int32_t lap[4] = {1, 0, 62000, 0};
+    CHECK(!l.on_lap(lap, sizeof(lap)), "slower than the saved PB is not a new one");
+    CHECK(std::fabs(l.view().pb - 61.0) < 1e-9, "PB kept");
+    CHECK(std::fabs(l.view().racebest - 62.0) < 1e-9, "own lap counts towards the race best");
+    l.on_classification(5, 60500, 2, 8);
+    CHECK(std::fabs(l.view().racebest - 60.5) < 1e-9 && l.view().pos == 2 && l.view().of == 8, "classification");
+    int32_t fast[4] = {2, 0, 60000, 1};
+    CHECK(l.on_lap(fast, sizeof(fast)), "a new PB");
+    CHECK(std::fabs(l.view().pb - 60.0) < 1e-9 && std::fabs(l.view().racebest - 60.0) < 1e-9, "PB and race best");
+    int32_t cut[4] = {3, 1, 40000, 0};
+    CHECK(!l.on_lap(cut, sizeof(cut)) && std::fabs(l.view().pb - 60.0) < 1e-9, "a cut lap is never a PB");
+    l.on_classification(6, 0, 1, 8);
+    CHECK(l.view().racebest < 0, "a new session starts the race best over");
+}
+
 static void format() {
     CHECK(Format(0) == "0:00.000", "%s", Format(0).c_str());
     CHECK(Format(83.456) == "1:23.456", "%s", Format(83.456).c_str());
@@ -125,6 +178,8 @@ static void face() {
 
 int main() {
     detect();
+    kinds();
+    race();
     format();
     clock();
     face();

@@ -1,8 +1,10 @@
-// laptimer.h - a live lap timer drawn onto a part of a model (a watch, a dash, a plate).
+// laptimer.h - live lap data drawn onto a part of a model (a watch, a dash, a jersey display).
 //
-// A modder textures the display part with the frost_laptimer template: any power-of-two image
+// A modder textures the display part with one of the frost_* templates: any power-of-two image
 // whose top and bottom sixteenths are a checkered band of 16 cells, the top band starting black
-// on the left and the bottom band starting white. Everything between the bands is free. The
+// on the left and the bottom band starting light. The light cells' shade in the bottom band says
+// what the part shows (Kind: the current lap, the last lap, the personal best, the race's best
+// lap, the position), one template file per kind. Everything between the bands is free. The
 // game decodes the model's textures and uploads them with glTexImage2D; FrostMod looks at each
 // level-0 upload, and one that carries both bands is remembered by its GL name. Every frame the
 // whole texture is redrawn (bands kept, face replaced by the time) with glTexSubImage2D.
@@ -34,31 +36,48 @@ constexpr uint8_t kDark = 16, kLight = 240, kTol = 24;
 /// Where the image's top row is in the uploaded data.
 enum Orient { NOT_A_TIMER = 0, TOP_FIRST = 1, BOTTOM_FIRST = 2 };
 
+/// What a face shows, by the template it was made from (frost_<name>.png).
+enum Kind { K_LAP = 0, K_LAST, K_PB, K_RACEBEST, K_POSITION, K_COUNT };
+/// The bottom band's light shade for each kind: 40 apart, so kTol never confuses two.
+constexpr uint8_t kShade[K_COUNT] = {240, 200, 160, 120, 80};
+inline const char* KindName(int k) {
+    static const char* n[K_COUNT] = {"laptimer", "lastlap", "pb", "racebest", "position"};
+    return k >= 0 && k < K_COUNT ? n[k] : "?";
+}
+
 inline bool Near(uint8_t v, uint8_t want) { return (v > want ? v - want : want - v) <= kTol; }
 
 /// `px` rows of `w` pixels, `bpp` 3 or 4 bytes, rows `stride` bytes apart. Grey only, so RGB/BGR
 /// does not matter. A band row reads as 16 cells alternating dark/light; `darkFirst` is cell 0.
-inline bool BandRow(const uint8_t* row, int w, int bpp, bool darkFirst) {
+inline bool BandRow(const uint8_t* row, int w, int bpp, bool darkFirst, uint8_t light = kLight) {
     for (int c = 0; c < kCells; ++c) {
         const int x = (2 * c + 1) * w / (2 * kCells);
         const uint8_t* p = row + size_t(x) * bpp;
         const bool dark = ((c & 1) == 0) == darkFirst;
-        const uint8_t want = dark ? kDark : kLight;
+        const uint8_t want = dark ? kDark : light;
         if (!Near(p[0], want) || !Near(p[1], want) || !Near(p[2], want)) return false;
         if (bpp == 4 && p[3] < 200) return false;
     }
     return true;
 }
 
-/// Is this upload a lap-timer face, and which way up? Checks the middle row of each band.
-inline Orient Detect(const uint8_t* px, int w, int h, int bpp, size_t stride) {
+/// Is this upload a face, which way up, and (in `kind`) which one? Checks the middle row of each
+/// band: the top band is dark/240 starting dark, the bottom one dark/kShade[kind] starting light.
+inline Orient Detect(const uint8_t* px, int w, int h, int bpp, size_t stride, Kind* kind = nullptr) {
     if (!px || w < 64 || h < 32 || (bpp != 3 && bpp != 4) || w > 8192 || h > 8192) return NOT_A_TIMER;
     const int band = h / kBandDiv;
     const int r0 = band / 2, r1 = h - 1 - band / 2;
     const uint8_t* a = px + size_t(r0) * stride;
     const uint8_t* b = px + size_t(r1) * stride;
-    if (BandRow(a, w, bpp, true) && BandRow(b, w, bpp, false)) return TOP_FIRST;
-    if (BandRow(a, w, bpp, false) && BandRow(b, w, bpp, true)) return BOTTOM_FIRST;
+    for (int k = 0; k < K_COUNT; ++k) {
+        Orient o = NOT_A_TIMER;
+        if (BandRow(a, w, bpp, true) && BandRow(b, w, bpp, false, kShade[k])) o = TOP_FIRST;
+        else if (BandRow(a, w, bpp, false, kShade[k]) && BandRow(b, w, bpp, true)) o = BOTTOM_FIRST;
+        if (o != NOT_A_TIMER) {
+            if (kind) *kind = Kind(k);
+            return o;
+        }
+    }
     return NOT_A_TIMER;
 }
 
@@ -110,11 +129,14 @@ private:
     bool  valid_    = false, outlap_ = true;
 };
 
-/// What the face shows.
+/// What the faces show.
 struct View {
-    double live = -1;   // seconds into this lap, -1 unknown
-    double last = -1;   // the lap before, -1 none
-    double best = -1;   // best valid lap this session, -1 none
+    double live = -1;      // seconds into this lap, -1 unknown
+    double last = -1;      // the lap before, -1 none
+    double best = -1;      // the rider's best valid lap this event, -1 none
+    double pb = -1;        // the rider's best valid lap ever on this track and bike, -1 none
+    double racebest = -1;  // the best valid lap anyone set this session, -1 none
+    int    pos = 0, of = 0; // place in the classification and how many are in it, 0 unknown
 };
 
 /// Laps: the clock plus last/best from RunLap (SPluginsBikeLap_t: lap, invalid, time ms, best).
@@ -127,13 +149,28 @@ public:
         clock_.on_sample(t, pos);
         now_ = t;
     }
-    void on_lap(const void* data, int size) {
-        if (!data || size < 12) return;
+    /// True when the lap is a new personal best (to be saved).
+    bool on_lap(const void* data, int size) {
+        if (!data || size < 12) return false;
         int32_t v[3];
         std::memcpy(v, data, sizeof(v));
-        if (v[2] <= 0) return;
+        if (v[2] <= 0) return false;
         last_ = v[2] / 1000.0;
-        if (v[1] == 0 && (best_ < 0 || last_ < best_)) best_ = last_;
+        if (v[1] != 0) return false;
+        if (best_ < 0 || last_ < best_) best_ = last_;
+        if (racebest_ < 0 || last_ < racebest_) racebest_ = last_;
+        if (pb_ < 0 || last_ < pb_) { pb_ = last_; return true; }
+        return false;
+    }
+    /// The saved personal best for this track and bike (EventInit), seconds or -1.
+    void set_pb(double s) { pb_ = s > 0 ? s : -1; }
+    double pb() const { return pb_; }
+    /// RaceClassification: the session's best lap (smallest m_iBestLap > 0, ms) and where the
+    /// rider is. A new session number starts the race best over.
+    void on_classification(int session, int best_ms, int pos, int of) {
+        if (session != session_) { session_ = session; racebest_ = -1; }
+        if (best_ms > 0 && (racebest_ < 0 || best_ms / 1000.0 < racebest_)) racebest_ = best_ms / 1000.0;
+        pos_ = pos, of_ = of;
     }
     /// `ahead` adds the real time since the last sample (smooth thousandths between samples).
     View view(double ahead = 0) const {
@@ -141,14 +178,27 @@ public:
         if (clock_.valid() || clock_.outlap()) v.live = clock_.elapsed(now_) + ahead;
         v.last = last_;
         v.best = best_;
+        v.pb = pb_;
+        v.racebest = racebest_;
+        v.pos = pos_, v.of = of_;
         return v;
     }
 
 private:
     Clock  clock_;
     float  now_  = 0;
-    double last_ = -1, best_ = -1;
+    double last_ = -1, best_ = -1, pb_ = -1, racebest_ = -1;
+    int    session_ = -1, pos_ = 0, of_ = 0;
 };
+
+/// "P3/12", or "P-" before the game has classified anyone.
+inline std::string Position(int pos, int of) {
+    if (pos <= 0) return "P-";
+    char buf[24];
+    if (of > 0) std::snprintf(buf, sizeof(buf), "P%d/%d", pos, of);
+    else std::snprintf(buf, sizeof(buf), "P%d", pos);
+    return buf;
+}
 
 // ---------------------------------------------------------------------------------------
 // The face
@@ -214,30 +264,42 @@ inline int FitScale(const std::string& s, int w, int h) {
     return k < 1 ? 1 : k;
 }
 
+/// The big value and the small line under it, for a kind.
+inline void Lines(const View& v, Kind k, std::string& big, std::string& sub) {
+    switch (k) {
+        case K_LAST:     big = Format(v.last);     sub = "LAST LAP"; break;
+        case K_PB:       big = Format(v.pb);       sub = "PERSONAL BEST"; break;
+        case K_RACEBEST: big = Format(v.racebest); sub = "RACE BEST"; break;
+        case K_POSITION: big = Position(v.pos, v.of); sub = "POSITION"; break;
+        default:         big = Format(v.live);     sub = "L " + Format(v.last) + "  B " + Format(v.best); break;
+    }
+}
+
 /// The whole face, row 0 = image top: the two bands as the template has them (so the texture
-/// still reads as a timer), a black face, the live time big, LAST and BEST small underneath.
-inline void Render(Image& im, int w, int h, const View& v) {
+/// still reads as a face of its kind), a black face, the value big, a smaller line underneath.
+inline void Render(Image& im, int w, int h, const View& v, Kind kind = K_LAP) {
     im.init(w, h);
     const int band = h / kBandDiv;
     const Rgba dark{kDark, kDark, kDark, 255}, light{kLight, kLight, kLight, 255};
+    const uint8_t sh = kShade[kind >= 0 && kind < K_COUNT ? kind : 0];
+    const Rgba shade{sh, sh, sh, 255};
     for (int c = 0; c < kCells; ++c) {
         const int x0 = c * w / kCells, x1 = (c + 1) * w / kCells;
         im.fill(x0, 0, x1, band, (c & 1) ? light : dark);
-        im.fill(x0, h - band, x1, h, (c & 1) ? dark : light);
+        im.fill(x0, h - band, x1, h, (c & 1) ? dark : shade);
     }
     const Rgba face{8, 10, 12, 255}, lcd{250, 250, 245, 255}, dim{150, 160, 170, 255};
     im.fill(0, band, w, h - band, face);
 
+    std::string big, row2;
+    Lines(v, kind, big, row2);
     const int fy0 = band, fh = h - 2 * band;
     const int pad = w / 24;
     // Big row: the top 60% of the face.
-    const std::string live = Format(v.live);
     const int bigH = fh * 60 / 100;
-    const int k1 = FitScale(live, w - 2 * pad, bigH - fh / 10);
-    const int tw1 = TextCols(live) * k1;
-    Text(im, live, (w - tw1) / 2, fy0 + (bigH - 7 * k1) / 2 + fh / 20, k1, lcd);
-    // Small row: "L 1:02.345  B 1:01.234".
-    const std::string row2 = "L " + Format(v.last) + "  B " + Format(v.best);
+    const int k1 = FitScale(big, w - 2 * pad, bigH - fh / 10);
+    const int tw1 = TextCols(big) * k1;
+    Text(im, big, (w - tw1) / 2, fy0 + (bigH - 7 * k1) / 2 + fh / 20, k1, lcd);
     const int smallH = fh - bigH;
     const int k2 = FitScale(row2, w - 2 * pad, smallH * 70 / 100);
     const int tw2 = TextCols(row2) * k2;

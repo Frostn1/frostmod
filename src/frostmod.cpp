@@ -66,6 +66,7 @@
 #include "worldwatch.h" // when a timed-out master login is the wedge, and when it is an outage
 #include "memdiag.h"    // memdiag=1: where the game's RAM goes (GL uploads vs the process)
 #include "texcompress.h" // texcompress=1: which texture uploads are stored as DXT
+#include "laptimer.h"    // the lap time drawn onto a model part textured with the frost_laptimer template
 #include "gfxcfg.h"     // live bike gfx.cfg: the keys, their descriptor offsets, the parser
 #include "bikesync.h"   // per-rider visual bike models: pure ids, markers and remap rules
 #include "nantrap.h"     // nantrap=1: where the first physics NaN is made (diagnostic, off by default)
@@ -4721,6 +4722,10 @@ static std::atomic<bool> g_memDiag{false};
 // src/texcompress.h). texcompressdebug=1 checks glGetError after each swap and logs every
 // one; texcompressmin=N is the smallest side swapped (default 256). Read early by
 // MdFlagSet() so the hooks go in before the game uploads anything; kept here for the save.
+// laptimer=0: no lap time on model parts textured with the frost_laptimer template (on by
+// default; read at load like memdiag, so a change needs a game restart).
+static std::atomic<bool> g_ltOn{true};
+static std::atomic<bool> g_ltDebug{false};   // laptimerdebug=1: one log line per texture upload
 static std::atomic<bool> g_texCompress{false};
 static std::atomic<bool> g_tcDebug{false};
 static std::atomic<int>  g_tcMinDim{256};
@@ -4762,6 +4767,7 @@ static void SaveOverlaySettings() {
     if (g_auOn.load()) fprintf(f, "aussiemode=1\n");
     if (g_tcDebug.load()) fprintf(f, "texcompressdebug=1\n");
     if (g_tcMinDim.load() != 256) fprintf(f, "texcompressmin=%d\n", g_tcMinDim.load());
+    if (!g_ltOn.load()) fprintf(f, "laptimer=0\n");
     if (g_ntCfg.on) fprintf(f, "nantrap=1\n");
     if (g_ntCfg.max != 1) fprintf(f, "nantrapmax=%d\n", g_ntCfg.max);
     if (!g_tlCfg.on) fprintf(f, "tyrelog=0\n");
@@ -4815,6 +4821,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "texcompress=%d", &v) == 1) g_texCompress.store(v != 0);
         else if (sscanf_s(line, "texcompressdebug=%d", &v) == 1) g_tcDebug.store(v != 0);
         else if (sscanf_s(line, "texcompressmin=%d", &v) == 1 && v >= 4 && v <= 16384) g_tcMinDim.store(v);
+        else if (sscanf_s(line, "laptimer=%d", &v) == 1) g_ltOn.store(v != 0);
         // Only kept for the next save: whether the trap went in was decided at load.
         else if (nantrap::ParseCfgLine(line, g_ntCfg)) {}
         else if (tyrelog::ParseCfgLine(line, g_tlCfg)) {}
@@ -6396,11 +6403,274 @@ static void TcUndo(GLenum target, GLuint id, const texcompress::Entry& e) {
         id, e.w0, e.h0, n, e.origIfmt);
 }
 
+// ---------------------------------------------------------------------------
+// LAPTIMER: the rider's live lap data drawn onto a model part (a watch, a dash, a jersey display)
+// textured with a frost_* template (one per value). src/laptimer.h has the templates and faces;
+// docs/LAPTIMER.md is the modder's side. On by default; laptimer=0 in frostmod_radar.cfg
+// turns it off (the texture then shows the template as the modder made it).
+//
+// The glTexImage2D hook below sees every texture the game uploads. A level-0 upload whose
+// pixels carry the template's two checkered bands is remembered by its GL name (and which way
+// up it was stored); later levels of that name are counted so every mip gets the face too.
+// Each frame, from Tick() on the render thread, the face is drawn and glTexSubImage2D'd into
+// every remembered name, with the binding and unpack state put back afterwards. A name the
+// game deletes or re-uploads with something else is forgotten.
+// ---------------------------------------------------------------------------
+static std::atomic<bool> g_ltLive{false}; // the upload hook is in
+struct LtFace {
+    GLuint id = 0; int w = 0, h = 0, levels = 1;
+    laptimer::Orient o = laptimer::TOP_FIRST;
+    laptimer::Kind   kind = laptimer::K_LAP;   // which value: from the template's bottom band
+};
+static std::mutex             g_ltMutex;  // guards everything below
+static std::vector<LtFace>    g_ltFaces;
+static laptimer::Laps         g_ltLaps;
+static LARGE_INTEGER          g_ltSampleAt = {};   // QPC of the last RunTelemetry sample
+static std::atomic<uint64_t>  g_ltChanges{0};      // bumps when the face list changes
+static std::atomic<size_t>    g_ltCount{0};        // g_ltFaces.size(), for the upload hook's fast path
+
+// From hkMdTexImage2D, before the game's upload goes through. True when this upload is (a level
+// of) a lap-timer face, so texcompress leaves it uncompressed for our glTexSubImage2D.
+static bool LtOnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, GLenum type,
+                       const void* px) {
+    if (target != GL_TEXTURE_2D) return false;
+    // The common case costs no GL query: nothing that could be a face (a render target remade
+    // every frame, a small or non-RGBA upload) while no face is known.
+    const bool candidate = level == 0 && px && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32;
+    if (!candidate && g_ltCount.load(std::memory_order_relaxed) == 0 && !g_ltDebug.load(std::memory_order_relaxed))
+        return false;
+    GLint bound = 0;
+    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
+    if (g_ltDebug.load(std::memory_order_relaxed) && level == 0) {
+        unsigned first = 0;
+        if (px && type == GL_UNSIGNED_BYTE && (format == GL_RGBA || format == 0x80E1)) memcpy(&first, px, 4);
+        static GLint lastLogged = -1;   // a render target re-made every frame logs once
+        if (bound != lastLogged || px) {
+            lastLogged = bound;
+            char cells[200] = "";
+            if (px && type == GL_UNSIGNED_BYTE && (format == GL_RGBA || format == 0x80E1) && w >= 64 && h >= 32) {
+                const uint8_t* p8 = (const uint8_t*)px;
+                const int band = h / laptimer::kBandDiv, rows[2] = {band / 2, h - 1 - band / 2};
+                int k = 0;
+                for (int r : rows) {
+                    for (int c = 0; c < laptimer::kCells && k < 190; ++c) {
+                        const int x = (2 * c + 1) * w / (2 * laptimer::kCells);
+                        k += sprintf_s(cells + k, sizeof(cells) - k, "%02X", p8[(size_t(r) * w + x) * 4]);
+                    }
+                    if (k < 190) cells[k++] = '|', cells[k] = 0;
+                }
+            }
+            Log("[laptimer] upload tex %d %dx%d format 0x%X type 0x%X px %s first %08X bands %s", bound, w, h,
+                format, type, px ? "yes" : "no", first, cells);
+        }
+    }
+    if (bound == 0) return false;
+    int bpp = 0;
+    if (format == GL_RGBA || format == 0x80E1 /*BGRA*/) bpp = 4;
+    else if (format == GL_RGB || format == 0x80E0 /*BGR*/) bpp = 3;
+    if (level > 0) {
+        std::lock_guard<std::mutex> lk(g_ltMutex);
+        for (LtFace& f : g_ltFaces)
+            if (f.id == (GLuint)bound) { if (level + 1 > f.levels && level < 16) f.levels = level + 1; return true; }
+        return false;
+    }
+    laptimer::Orient o = laptimer::NOT_A_TIMER;
+    laptimer::Kind kind = laptimer::K_LAP;
+    if (px && bpp && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32) {
+        GLint pbo = 0, rowLen = 0, align = 4, skipR = 0, skipP = 0;
+        glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLen);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+        glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skipR);
+        glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skipP);
+        if (pbo == 0 && skipR == 0 && skipP == 0 && align > 0) {
+            size_t stride = size_t(rowLen > 0 ? rowLen : w) * bpp;
+            stride = (stride + align - 1) / align * align;
+            o = laptimer::Detect((const uint8_t*)px, w, h, bpp, stride, &kind);
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_ltMutex);
+    for (size_t i = 0; i < g_ltFaces.size(); ++i)
+        if (g_ltFaces[i].id == (GLuint)bound) {   // the name is being refilled: by a face or not
+            g_ltFaces.erase(g_ltFaces.begin() + i);
+            g_ltChanges.fetch_add(1);
+            g_ltCount.store(g_ltFaces.size());
+            break;
+        }
+    if (o == laptimer::NOT_A_TIMER) return false;
+    if (g_ltFaces.size() >= 32) return false;
+    LtFace f;
+    f.id = (GLuint)bound; f.w = w; f.h = h; f.o = o; f.kind = kind;
+    g_ltFaces.push_back(f);
+    g_ltChanges.fetch_add(1);
+    g_ltCount.store(g_ltFaces.size());
+    Log("[laptimer] model texture %u (%dx%d, %s) is a frost_%s face - drawing it every frame",
+        f.id, w, h, o == laptimer::TOP_FIRST ? "top row first" : "bottom row first", laptimer::KindName(kind));
+    return true;
+}
+
+static void LtOnDelete(GLsizei n, const GLuint* ids) {
+    std::lock_guard<std::mutex> lk(g_ltMutex);
+    if (g_ltFaces.empty()) return;
+    for (GLsizei i = 0; i < n; ++i)
+        for (size_t k = 0; k < g_ltFaces.size(); ++k)
+            if (g_ltFaces[k].id == ids[i]) {
+                g_ltFaces.erase(g_ltFaces.begin() + k);
+                g_ltChanges.fetch_add(1);
+                g_ltCount.store(g_ltFaces.size());
+                break;
+            }
+}
+
+// RunTelemetry / RunLap / RunInit / EventInit, from the plugin callbacks.
+static void LtSample(float t, float pos) {
+    if (!g_ltLive.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> lk(g_ltMutex);
+    g_ltLaps.on_sample(t, pos);
+    QueryPerformanceCounter(&g_ltSampleAt);
+}
+// The personal best per track and bike, kept in frostmod_laptimer_pb.ini beside the log:
+// one "track|bike=ms" line each. Read at EventInit, rewritten when a lap beats it.
+static std::string g_ltPbKey;   // under g_ltMutex; empty until EventInit names track and bike
+static std::string LtPbPath() {
+    std::string p = g_logPath;
+    const size_t slash = p.find_last_of('\\');
+    p = slash == std::string::npos ? std::string() : p.substr(0, slash + 1);
+    return p + "frostmod_laptimer_pb.ini";
+}
+static std::vector<std::pair<std::string, int>> LtPbRead() {
+    std::vector<std::pair<std::string, int>> all;
+    FILE* f = nullptr;
+    if (fopen_s(&f, LtPbPath().c_str(), "r") || !f) return all;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        char* eq = strrchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const int ms = atoi(eq + 1);
+        if (line[0] && ms > 0) all.emplace_back(line, ms);
+    }
+    fclose(f);
+    return all;
+}
+static void LtPbLoad(const std::string& key) {
+    int ms = 0;
+    for (auto& e : LtPbRead()) if (e.first == key) ms = e.second;
+    Log("[laptimer] personal best for %s: %s", key.c_str(), ms > 0 ? laptimer::Format(ms / 1000.0).c_str() : "none yet");
+    std::lock_guard<std::mutex> lk(g_ltMutex);
+    g_ltPbKey = key;
+    g_ltLaps.set_pb(ms > 0 ? ms / 1000.0 : -1);
+}
+static void LtPbSave(const std::string& key, double s) {
+    if (key.empty() || !(s > 0)) return;
+    auto all = LtPbRead();
+    bool found = false;
+    const int ms = (int)std::lround(s * 1000.0);
+    for (auto& e : all) if (e.first == key) { e.second = ms; found = true; }
+    if (!found) all.emplace_back(key, ms);
+    FILE* f = nullptr;
+    if (fopen_s(&f, LtPbPath().c_str(), "w") || !f) return;
+    fprintf(f, "# FrostMod lap timer: personal best per track|bike, in ms\n");
+    for (auto& e : all) fprintf(f, "%s=%d\n", e.first.c_str(), e.second);
+    fclose(f);
+    Log("[laptimer] new personal best %s on %s", laptimer::Format(s).c_str(), key.c_str());
+}
+static void LtLap(const void* data, int size) {
+    if (!g_ltLive.load(std::memory_order_relaxed)) return;
+    std::string key;
+    double pb = -1;
+    {
+        std::lock_guard<std::mutex> lk(g_ltMutex);
+        if (!g_ltLaps.on_lap(data, size)) return;
+        key = g_ltPbKey;
+        pb = g_ltLaps.pb();
+    }
+    LtPbSave(key, pb);
+}
+// RaceClassification: the session's best lap and the rider's place (entries come in order).
+static void LtClassification(int session, int bestMs, int pos, int of) {
+    if (!g_ltLive.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> lk(g_ltMutex);
+    g_ltLaps.on_classification(session, bestMs, pos, of);
+}
+static void LtReset(bool all) {
+    std::lock_guard<std::mutex> lk(g_ltMutex);
+    if (all) g_ltLaps.reset();
+    else g_ltLaps.restart();
+    g_ltSampleAt.QuadPart = 0;
+}
+
+// Tick(), render thread, context current: draw the face and upload it into every face texture.
+static void LtRenderTick() {
+    if (!g_ltLive.load(std::memory_order_relaxed)) return;
+    static std::vector<LtFace> faces;
+    static std::string lastKey;
+    static uint64_t lastChanges = ~0ull;
+    laptimer::View v;
+    {
+        std::lock_guard<std::mutex> lk(g_ltMutex);
+        if (g_ltFaces.empty()) { lastChanges = ~0ull; return; }
+        faces = g_ltFaces;
+        double ahead = 0;
+        if (g_simRunning.load(std::memory_order_relaxed) && g_ltSampleAt.QuadPart) {
+            LARGE_INTEGER now, fq;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&fq);
+            ahead = double(now.QuadPart - g_ltSampleAt.QuadPart) / double(fq.QuadPart);
+            if (ahead < 0 || ahead > 0.1) ahead = 0;   // no sample lately: hold the last time
+        }
+        v = g_ltLaps.view(ahead);
+    }
+    const std::string key = laptimer::Format(v.live) + laptimer::Format(v.last) + laptimer::Format(v.best) +
+                            laptimer::Format(v.pb) + laptimer::Format(v.racebest) + laptimer::Position(v.pos, v.of);
+    const uint64_t ch = g_ltChanges.load();
+    if (key == lastKey && ch == lastChanges) return;   // nothing new to show
+    lastKey = key; lastChanges = ch;
+
+    GLint prevTex = 0, pbo = 0;
+    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &prevTex);
+    glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+    if (pbo != 0) { lastKey.clear(); return; }   // the game has an unpack buffer bound: next frame
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
+    glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
+    static laptimer::Image im;
+    static std::vector<uint8_t> a, b;
+    std::vector<GLuint> gone;
+    for (const LtFace& f : faces) {
+        if (!glIsTexture(f.id)) { gone.push_back(f.id); continue; }
+        laptimer::Render(im, f.w, f.h, v, f.kind);
+        laptimer::ToUpload(im.px, f.w, f.h, f.o);
+        glBindTexture(GL_TEXTURE_2D, f.id);
+        g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, im.px.data());
+        a = im.px;
+        int w = f.w, h = f.h;
+        for (int lvl = 1; lvl < f.levels; ++lvl) {
+            int ow, oh;
+            laptimer::Half(a, w, h, b, ow, oh);
+            g_mdoTexSub2D(GL_TEXTURE_2D, lvl, 0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
+            a.swap(b); w = ow; h = oh;
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
+    glPopClientAttrib();
+    if (!gone.empty()) LtOnDelete((GLsizei)gone.size(), gone.data());
+}
+
 static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                     GLint border, GLenum format, GLenum type, const void* px) {
     GLint use = ifmt;
     GLuint id = 0;
-    if (g_tcLive.load(std::memory_order_relaxed)) {
+    bool face = false;
+    if (g_ltLive.load(std::memory_order_relaxed)) {
+        try { face = LtOnUpload(target, level, w, h, format, type, px); }
+        catch (...) { g_ltLive.store(false); Log("[laptimer] error - lap timer off"); }
+    }
+    if (!face && g_tcLive.load(std::memory_order_relaxed)) {
         try {
             use = TcChoose(target, level, ifmt, w, h, border, format, type, px, _ReturnAddress(), &id);
         } catch (...) { use = ifmt; g_tcLive.store(false); Log("[texcompress] error - swapping off"); }
@@ -6483,6 +6753,9 @@ static void APIENTRY hkMdTexSub2D(GLenum target, GLint level, GLint x, GLint y, 
     }
 }
 static void APIENTRY hkMdDeleteTex(GLsizei n, const GLuint* ids) {
+    if (g_ltLive.load(std::memory_order_relaxed) && g_ltCount.load(std::memory_order_relaxed) && ids && n > 0 && n < (1 << 20)) {
+        try { LtOnDelete(n, ids); } catch (...) { g_ltLive.store(false); }
+    }
     // Recorded first, while the names still mean what the game meant by them.
     if (g_mdLive.load(std::memory_order_relaxed) && ids && n > 0 && n < (1 << 20)) {
         try {
@@ -6527,9 +6800,15 @@ static bool MdFlagSet() {
         else if (sscanf_s(line, "texcompress=%d", &v) == 1) g_texCompress.store(v != 0);
         else if (sscanf_s(line, "texcompressdebug=%d", &v) == 1) g_tcDebug.store(v != 0);
         else if (sscanf_s(line, "texcompressmin=%d", &v) == 1 && v >= 4 && v <= 16384) g_tcMinDim.store(v);
+        else if (sscanf_s(line, "laptimer=%d", &v) == 1) g_ltOn.store(v != 0);
+        else if (sscanf_s(line, "laptimerdebug=%d", &v) == 1) g_ltDebug.store(v != 0);
     }
     fclose(f);
     return g_memDiag.load() || g_texCompress.load();
+}
+static bool LtFlagSet() {
+    MdFlagSet();   // the same file; a missing file leaves the lap timer on
+    return g_ltOn.load();
 }
 
 // One report: the process counters, the GL totals, and (when asked, or when the texture
@@ -6610,9 +6889,10 @@ static void MdStop(bool canBlock) {
 
 // At Init: the three OPENGL32 exports the game imports, and the reporting thread.
 static void MdInstallCore() {
-    if (!MdFlagSet()) return;
+    const bool md = MdFlagSet(), lt = LtFlagSet();
+    if (!md && !lt) { Log("[laptimer] off (laptimer=0)"); return; }
     HMODULE gl = GetModuleHandleA("opengl32.dll");
-    if (!gl) { Log("[memdiag] opengl32 not loaded - memdiag / texcompress off"); return; }
+    if (!gl) { Log("[memdiag] opengl32 not loaded - memdiag / texcompress / laptimer off"); return; }
     if (g_texCompress.load()) {
         // Only uploads from the game itself are swapped: plugin HUD textures stay as they are.
         HMODULE exe = GetModuleHandleA(nullptr);
@@ -6634,6 +6914,12 @@ static void MdInstallCore() {
         ok += InstallHook((void*)p, (void*)&hkMdTexSub2D, (void**)&g_mdoTexSub2D, "memdiag opengl32!glTexSubImage2D");
     if (auto p = GetProcAddress(gl, "glDeleteTextures"))
         ok += InstallHook((void*)p, (void*)&hkMdDeleteTex, (void**)&g_mdoDeleteTex, "memdiag opengl32!glDeleteTextures");
+    if (lt) {
+        g_ltLive.store(ok == 3);
+        Log("[laptimer] %s", ok == 3 ? "on: model parts textured with a frost_* template show the lap data"
+                                     : "off: the texture hooks did not all go in");
+    }
+    if (!md) return;
     if (!g_mdThread) g_mdThread = CreateThread(nullptr, 0, MdThread, nullptr, 0, nullptr);
     if (!g_memDiag.load()) return;
     g_mdLive.store(true);
@@ -7429,6 +7715,7 @@ void Tick() {
     // ride past someone.
     SessionPublish();
     MdRenderTick();   // memdiag=1 only: one-time hook of the driver entry points
+    LtRenderTick();   // model lap timer: only while a model with the template is loaded
     SuRenderTick();   // shaders=1 only: first-frame catch-up and the A/B key
 
     // One int read per frame, watching for the server browser's login to wedge. Cheap enough
@@ -9702,6 +9989,7 @@ __declspec(dllexport) void RunTelemetry(void* _pData, int _iDataSize, float _fTi
     LogCallbackOnce("RunTelemetry", _iDataSize);
     RadStoreTelemetry(_pData, _iDataSize);
     g_lastTeleMs.store(GetTickCount64());
+    LtSample(_fTime, _fPos);
     petride::Sample ps;
     if (petride::Read(_pData, _iDataSize, &ps)) { std::lock_guard<std::mutex> lk(g_petMutex); g_petSample = ps; }
 }
@@ -9736,6 +10024,23 @@ __declspec(dllexport) void RaceClassification(void* _pData, int _iDataSize, void
     g_feed.RaceClassification(_pData, _iDataSize, _pArray, n, _iElemSize);
     if (g_sessionOnly) return;
     RadStoreClassification(_pArray, n, _iElemSize);
+    if (g_ltLive.load(std::memory_order_relaxed) && _pArray && _iElemSize >= g_abi->cls_entry_size && n > 0) {
+        if (n > 64) n = 64;
+        int myNum = -1;
+        {
+            std::lock_guard<std::mutex> lk(g_radMutex);
+            const int me = RadFindMe();
+            if (me >= 0) myNum = g_radRiders[me].raceNum;
+        }
+        int best = 0, pos = 0;
+        for (int k = 0; k < n; ++k) {
+            const char* c = (const char*)_pArray + (size_t)k * _iElemSize;
+            const int num = *(const int*)c, lap = *(const int*)(c + 8);   // m_iRaceNum, m_iBestLap
+            if (lap > 0 && (best == 0 || lap < best)) best = lap;
+            if (num == myNum) pos = k + 1;
+        }
+        LtClassification(*(const int*)_pData, best, pos, n);
+    }
 }
 // On MX Bikes, EventInit is where the client learns which server it joined. RaceEvent --
 // the obvious candidate -- does not reach the client there; it is a *race*-session
@@ -9753,6 +10058,7 @@ __declspec(dllexport) void RaceClassification(void* _pData, int _iDataSize, void
 __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
     if (g_standDown.load()) return;   // another FrostMod owns this game
     g_feed.EventInit(_pData, _iDataSize);
+    if (!g_sessionOnly) LtReset(true);   // a new event: last and best start over
     LogCallbackOnce("EventInit", _iDataSize);
     const PluginAbi* abi = g_abi;
     if (!_pData || _iDataSize < abi->ev_size) {
@@ -9768,6 +10074,12 @@ __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
     memcpy(rider, d + abi->ev_rider, 100);
     memcpy(track, d + abi->ev_track, 100);
     if (abi->ev_server >= 0) memcpy(server, d + abi->ev_server, 64);
+    if (!g_sessionOnly && g_ltOn.load()) {   // not g_ltLive: the event can open before the GL hooks are in
+        // The bike id follows the rider name in MX Bikes' and GP Bikes' event (not KRP's).
+        char bike[101] = {0};
+        if (strcmp(abi->sdk, "krp_example.c") != 0) memcpy(bike, d + abi->ev_rider + 100, 100);
+        LtPbLoad(std::string(track) + "|" + bike);
+    }
     if (abi->ev_guid   >= 0) memcpy(guid,   d + abi->ev_guid,   100);
 
     // A title's published example can lag its shipped build: MX Bikes' still describes the
@@ -9871,13 +10183,17 @@ __declspec(dllexport) void RaceDeinit() {
 // The rest of the plugin API, for the Game SDK feed only. Nothing else in FrostMod reads these;
 // each hands its payload to the feed and returns.
 __declspec(dllexport) void RunInit(void* _pData, int _iDataSize) {
-    if (!g_standDown.load()) g_feed.RunInit(_pData, _iDataSize);
+    if (g_standDown.load()) return;
+    g_feed.RunInit(_pData, _iDataSize);
+    if (!g_sessionOnly) LtReset(false);   // on track again: no lap until the line; last/best stay
 }
 __declspec(dllexport) void RunDeinit()  { g_simRunning.store(false); if (!g_standDown.load()) g_feed.RunDeinit(); }
 __declspec(dllexport) void RunStart()   { g_simRunning.store(true);  if (!g_standDown.load()) g_feed.RunStart(); }
 __declspec(dllexport) void RunStop()    { g_simRunning.store(false); if (!g_standDown.load()) g_feed.RunStop(); }
 __declspec(dllexport) void RunLap(void* _pData, int _iDataSize) {
-    if (!g_standDown.load()) g_feed.RunLap(_pData, _iDataSize);
+    if (g_standDown.load()) return;
+    g_feed.RunLap(_pData, _iDataSize);
+    if (!g_sessionOnly) LtLap(_pData, _iDataSize);
 }
 __declspec(dllexport) void RunSplit(void* _pData, int _iDataSize) {
     if (!g_standDown.load()) g_feed.RunSplit(_pData, _iDataSize);

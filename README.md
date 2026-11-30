@@ -33,6 +33,9 @@ GP Bikes down twice. Kart Racing Pro needs one capture run to close that gap —
   your list. Purely client-side, nobody else is affected.
 - **In-game overlay** - a small status hint that shows FrostMod is live and
   reports each reload.
+- **Lap data on a model** - a watch, dash or jersey display textured with a
+  `frost_*` template shows your live lap, last lap, PB, race best or position. For
+  modders: [docs/LAPTIMER.md](docs/LAPTIMER.md).
 - **Session block for MXB App** - publishes which server you are on and where every
   rider is, so the app can put you in voice with the people around you. Nobody
   installs anything else: MXB App does the voice itself, peer to peer.

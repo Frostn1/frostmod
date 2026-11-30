@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-11-30 - v0.55.0
+
+A live lap timer on a model.
+
+### Added
+- **Lap timer on a model part.** A modder textures a display part (a watch, a dash, a jersey
+  display) with the `frost_laptimer` template, and FrostMod draws the rider's live lap time on
+  it every frame, `m:ss.000`, with the last and best lap underneath. It counts the out-lap until
+  the first time across the line, stops while paused, and keeps the best valid lap of the event.
+  The template, the rules for the texture and a test model (the "Frost Lap Timer" protection,
+  displays on the chest and back) are in `docs/LAPTIMER.md`. On by default; `laptimer=0` in
+  `frostmod_radar.cfg` turns it off, `laptimerdebug=1` logs what it sees.
+
 ## 2026-11-27 - v0.54.2
 
 MX Bikes beta21g support.

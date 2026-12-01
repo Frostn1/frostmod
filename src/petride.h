@@ -154,9 +154,13 @@ struct Mood {
 
 // ---------------------------------------------------------------------------------------
 // Where it sits: a corner of the screen, kept clear of the game's own HUD (standings and lap
-// top-left, chat bottom-left). 0 hides it. F8 > P walks through them.
+// top-left, chat bottom-left), or anywhere (CUSTOM, at petx= / pety= in frostmod_radar.cfg,
+// fractions of the screen so any resolution works). 0 hides it. F8 > P moves it.
 
-enum Corner { OFF = 0, BOTTOM_RIGHT = 1, BOTTOM_LEFT = 2, TOP_RIGHT = 3, kCorners = 4 };
+enum Corner { OFF = 0, BOTTOM_RIGHT = 1, BOTTOM_LEFT = 2, TOP_RIGHT = 3, kCorners = 4, CUSTOM = 4 };
+
+/// A `pet=` value from the cfg: OFF, a corner or CUSTOM; anything else is OFF.
+inline Corner CornerFromCfg(int v) { return v >= 0 && v <= CUSTOM ? Corner(v) : OFF; }
 
 inline Corner NextCorner(Corner c) { return Corner((int(c) + 1) % kCorners); }
 
@@ -165,6 +169,7 @@ inline const char* CornerName(Corner c) {
         case BOTTOM_RIGHT: return "bottom right";
         case BOTTOM_LEFT:  return "bottom left";
         case TOP_RIGHT:    return "top right";
+        case CUSTOM:       return "custom";
         default:           return "off";
     }
 }
@@ -230,6 +235,9 @@ struct Look {
     int  size   = MEDIUM;
     bool show_name = false;
     char name[kNameMax + 1] = {};
+    // CUSTOM: where Pip stands, as fractions of the screen: x its middle, y under its feet.
+    // Kept inside the screen when drawn, so 0 and 1 mean "right at that edge".
+    float x = 0.5f, y = 0.9f;
 };
 
 /// Body, belly, wing shade of a feather colour (the same as the app's Pip).
@@ -278,6 +286,17 @@ inline bool ParseLookLine(const char* line, Look& l) {
     if (num("pethat", &v))      { l.hat    = Clamp(v, kHats, NO_HAT); return true; }
     if (num("petsize", &v))     { l.size   = Clamp(v, kSizes, MEDIUM); return true; }
     if (num("petnameshow", &v)) { l.show_name = v == 1;               return true; }
+    auto frac = [&](const char* key, float* out) {
+        const size_t k = std::strlen(key);
+        if (std::strncmp(line, key, k) != 0 || line[k] != '=') return false;
+        char* e = nullptr;
+        const float f = std::strtof(line + k + 1, &e);
+        if (e == line + k + 1 || !std::isfinite(f)) return true;   // ours, but unreadable: kept as it was
+        *out = std::fmax(0.0f, std::fmin(1.0f, f));
+        return true;
+    };
+    if (frac("petx", &l.x)) return true;
+    if (frac("pety", &l.y)) return true;
     if (std::strncmp(line, "petname=", 8) == 0) { SetName(l, line + 8); return true; }
     return false;
 }
@@ -385,6 +404,8 @@ inline float SizeScale(int size) { return size == SMALL ? 0.75f : size == LARGE 
 
 /// Room under Pip for its name, of the screen's height.
 constexpr float kNameH = 0.028f;
+/// The closest a CUSTOM spot comes to the screen's edge, of its height.
+constexpr float kEdge = 0.012f;
 
 inline Box Place(Corner c, float aspect, const Look& l = Look()) {
     if (!(aspect > 0.2f && aspect < 10.0f)) aspect = 16.0f / 9.0f;
@@ -393,6 +414,16 @@ inline Box Place(Corner c, float aspect, const Look& l = Look()) {
     b.w = b.h * float(kW) / float(kH) / aspect;
     const float mx = kMarginX / aspect;
     const float under = l.show_name && l.name[0] ? kNameH : 0.0f;
+    if (c == CUSTOM) {
+        // x the middle, y the feet; then pulled in so the hat, the body and the name all stay
+        // on screen whatever the size.
+        const float top = kEdge + b.h * kHopRows / kH                // room for a hop
+                        + (l.hat == NO_HAT || l.hat == SUNGLASSES ? 0.0f : b.h * kHatRows / kH);
+        const float ex = kEdge / aspect;
+        b.x0 = std::fmax(ex, std::fmin(1.0f - ex - b.w, l.x - b.w * 0.5f));
+        b.y0 = std::fmax(top, std::fmin(1.0f - kEdge - under - b.h, l.y - b.h));
+        return b;
+    }
     switch (c) {
         case BOTTOM_LEFT:  b.x0 = mx;              b.y0 = 1.0f - kMarginY - under - b.h; break;
         case TOP_RIGHT:    b.x0 = 1.0f - mx - b.w; b.y0 = kMarginY + (l.hat == NO_HAT || l.hat == SUNGLASSES ? 0.0f : b.h * kHatRows / kH); break;
@@ -433,7 +464,7 @@ inline void Build(std::vector<Quad>& out, Corner c, float aspect, const Mood& m,
 inline void ZPos(Corner c, float aspect, float* x, float* y, const Look& l = Look()) {
     const Box b = Place(c, aspect, l);
     *x = b.x0 + b.w * 0.55f;
-    *y = b.y0 - b.h * (l.hat != NO_HAT && l.hat != SUNGLASSES ? 0.55f : 0.35f);
+    *y = std::fmax(0.004f, b.y0 - b.h * (l.hat != NO_HAT && l.hat != SUNGLASSES ? 0.55f : 0.35f));
 }
 
 /// The name's text size (of the screen's height) and a generous width per character for it:
@@ -452,6 +483,76 @@ inline bool NamePos(Corner c, float aspect, const Look& l, float* x, float* y) {
     *x = std::fmax(edge + half, std::fmin(1.0f - edge - half, b.x0 + b.w * 0.5f));
     *y = b.y0 + b.h + 0.004f;
     return true;
+}
+
+// ---------------------------------------------------------------------------------------
+// Moving Pip (F8 > P on the pause screen): quick spots to jump between, arrows to nudge.
+
+struct Spot {
+    const char* name;
+    Corner corner;      // a corner, CUSTOM (at x, y) or OFF
+    float x, y;         // CUSTOM only: middle and feet, of the screen
+};
+
+/// The quick spots, in the order P walks them. The edge middles sit right at their edge (the
+/// draw keeps Pip on screen); "above the speedo" stands Pip on the game's gear display
+/// (misc/hud/hud.cfg: x 0.894..0.924, y 0.88..0.94).
+inline const Spot* Spots(int* n) {
+    static const Spot k[] = {
+        {"bottom right",     BOTTOM_RIGHT, 0.0f,  0.0f},
+        {"bottom left",      BOTTOM_LEFT,  0.0f,  0.0f},
+        {"top right",        TOP_RIGHT,    0.0f,  0.0f},
+        {"top middle",       CUSTOM,       0.5f,  0.0f},
+        {"bottom middle",    CUSTOM,       0.5f,  1.0f},
+        {"left middle",      CUSTOM,       0.0f,  0.55f},
+        {"right middle",     CUSTOM,       1.0f,  0.55f},
+        {"above the speedo", CUSTOM,       0.909f, 0.865f},
+        {"off",              OFF,          0.0f,  0.0f},
+    };
+    *n = int(sizeof(k) / sizeof(k[0]));
+    return k;
+}
+
+/// Which quick spot this is, or -1 for a spot of the player's own.
+inline int SpotIndex(Corner c, const Look& l) {
+    int n; const Spot* s = Spots(&n);
+    for (int i = 0; i < n; ++i) {
+        if (s[i].corner != c) continue;
+        if (c != CUSTOM) return i;
+        if (std::fabs(s[i].x - l.x) < 0.0005f && std::fabs(s[i].y - l.y) < 0.0005f) return i;
+    }
+    return -1;
+}
+
+/// The spot's name for the menu row and the move hint.
+inline const char* SpotName(Corner c, const Look& l) {
+    int n; const Spot* s = Spots(&n);
+    const int i = SpotIndex(c, l);
+    return i >= 0 ? s[i].name : CornerName(c);
+}
+
+/// P while moving: the next quick spot after where Pip is now.
+inline void NextSpot(Corner* c, Look* l) {
+    int n; const Spot* s = Spots(&n);
+    const int i = (SpotIndex(*c, *l) + 1) % n;   // a spot of one's own (-1) goes to the first
+    *c = s[i].corner;
+    if (*c == CUSTOM) { l->x = s[i].x; l->y = s[i].y; }
+}
+
+/// An arrow while moving: Pip goes `dx`, `dy` (of the screen) from where it is drawn now and
+/// becomes CUSTOM. From the edge it stays at the edge rather than drifting off past it, so the
+/// next arrow the other way moves it at once. Off: it comes back bottom right first.
+inline void Nudge(Corner* c, Look* l, float aspect, float dx, float dy) {
+    if (*c == OFF) *c = BOTTOM_RIGHT;
+    const Box b = Place(*c, aspect, *l);
+    *c = CUSTOM;
+    l->x = b.x0 + b.w * 0.5f;
+    l->y = b.y0 + b.h;
+    l->x = std::fmax(0.0f, std::fmin(1.0f, l->x + dx));
+    l->y = std::fmax(0.0f, std::fmin(1.0f, l->y + dy));
+    const Box nb = Place(CUSTOM, aspect, *l);      // and back to where it is drawn
+    l->x = nb.x0 + nb.w * 0.5f;
+    l->y = nb.y0 + nb.h;
 }
 
 }  // namespace petride

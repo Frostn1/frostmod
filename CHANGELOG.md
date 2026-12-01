@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-01 - v0.57.0
+
+Put Pip anywhere.
+
+### Added
+- **Move Pip anywhere.** F8 > P on the pause screen now lets you move Pip: the arrow keys
+  nudge it, Shift+arrows move it in bigger steps, P jumps between quick spots (the corners, the
+  middle of each edge, above the speedo, off), F8 (or riding on) keeps the spot and Backspace
+  puts Pip back. Enter isn't used: the game's pause menu takes it. The
+  spot is saved as a share of the screen, so it stays put at any resolution. MXB App 0.20.20 or
+  newer shows the same spots in Settings > Appearance > Pip.
+
 ## 2026-12-01 - v0.56.0
 
 Dress up Pip.

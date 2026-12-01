@@ -4704,6 +4704,13 @@ static std::atomic<int> g_petCorner{0};
 // Pip's look from MXB App (petcolor= pethat= petsize= petname= petnameshow=): read at load and
 // kept for the next save. Only the app writes it; the game reads it once per start.
 static petride::Look g_petLook;
+// F8 > P: Pip is being moved on the pause screen (arrows, Shift+arrows, P the quick spots,
+// the menu key or riding on keeps it, Backspace puts it back). Not Enter: the game's own pause
+// menu takes Enter too (it sends the rider to the pits). g_petMoveFrom* is where Pip was.
+static std::atomic<bool> g_petMove{false};
+static bool              g_petMovePrimed = false;
+static int               g_petMoveFromCorner = 0;
+static float             g_petMoveFromX = 0.5f, g_petMoveFromY = 0.9f;
 // The hang watchdog (src/hangwatch.h): on unless hangwatch=0.
 static std::atomic<bool> g_hwOn{true};
 
@@ -4759,6 +4766,7 @@ static void SaveOverlaySettings() {
             g_msgOn.load() ? 1 : 0, g_msgAnchor.load(), g_msgPort.load());
     fprintf(f, "modelsync=%d\n", g_rsOn.load() ? 1 : 0);
     fprintf(f, "pet=%d\n", g_petCorner.load());
+    if (g_petCorner.load() == petride::CUSTOM) fprintf(f, "petx=%.4f\npety=%.4f\n", g_petLook.x, g_petLook.y);
     if (g_petLook.colour) fprintf(f, "petcolor=%d\n", g_petLook.colour);
     if (g_petLook.hat) fprintf(f, "pethat=%d\n", g_petLook.hat);
     if (g_petLook.size != petride::MEDIUM) fprintf(f, "petsize=%d\n", g_petLook.size);
@@ -4808,7 +4816,7 @@ static void LoadOverlaySettings() {
     while (fgets(line, sizeof(line), f)) {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
-        else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store(v >= 0 && v < petride::kCorners ? v : 0);
+        else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store((int)petride::CornerFromCfg(v));
         else if (petride::ParseLookLine(line, g_petLook)) {}
         else if (sscanf_s(line, "gfxwatch=%d", &v) == 1) g_gfxWatch.store(v == 1);
         // A key that cannot be parsed, or one that may not open the menu, keeps F8: a
@@ -5041,7 +5049,7 @@ static void MenuRowText(int i, char* out, size_t n) {
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, mk);
     } else if (kMenu[i].action == 18) {              // the pet row shows where it sits
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
-                  petride::CornerName((petride::Corner)g_petCorner.load()));
+                  petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
     } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
     } else
@@ -5794,6 +5802,10 @@ static void BuildPetDrawList() {
     static petride::Mood mood;
     static uint64_t lastMs = 0;
     const int corner = g_petCorner.load();
+    if (corner == 0 && g_petMove.load() && g_drawState.load() == 0 && g_abi == &kAbiMxb) {   // moving, at "off"
+        DQuad(0.18f, 0.52f, 0.82f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));   // mid-screen: no spot is there
+        DText(0.5f, 0.528f, "Pip: off   P next spot   F8 keep (hidden)   Backspace cancel", ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
+    }
     if (corner == 0 || g_drawState.load() != 0 || g_abi != &kAbiMxb) { lastMs = 0; return; }
     const uint64_t now = GetTickCount64();
     const float dt = lastMs ? (float)(now - lastMs) / 1000.0f : 0.0f;
@@ -5813,6 +5825,21 @@ static void BuildPetDrawList() {
         float x, y; petride::ZPos((petride::Corner)corner, aspect, &x, &y, g_petLook);
         DText(x, y, "z z", ToABGR(0.85f, 0.88f, 0.95f, 0.9f), 0.022f);
     }
+    if (g_petMove.load()) {
+        char hint[160];
+        char mk[48]; MenuKeyName(mk, sizeof(mk));
+        sprintf_s(hint, "Pip: %s   arrows move (Shift faster)   P next spot   %s keep   Backspace cancel",
+                  petride::SpotName((petride::Corner)corner, g_petLook), mk);
+        DQuad(0.18f, 0.52f, 0.82f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));   // mid-screen: no spot is there
+        DText(0.5f, 0.528f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
+        const petride::Box b = petride::Place((petride::Corner)corner, aspect, g_petLook);
+        const float t = 0.002f, lift = b.h * petride::kHatRows / petride::kH;   // a frame round Pip
+        const unsigned long fc = ToABGR(1.0f, 0.85f, 0.2f, 0.9f);
+        DQuad(b.x0 - t * 3, b.y0 - lift - t * 3, b.x0 + b.w + t * 3, b.y0 - lift - t, fc);
+        DQuad(b.x0 - t * 3, b.y0 + b.h + t, b.x0 + b.w + t * 3, b.y0 + b.h + t * 3, fc);
+        DQuad(b.x0 - t * 3, b.y0 - lift - t * 3, b.x0 - t, b.y0 + b.h + t * 3, fc);
+        DQuad(b.x0 + b.w + t, b.y0 - lift - t * 3, b.x0 + b.w + t * 3, b.y0 + b.h + t * 3, fc);
+    }
     float nx, ny;
     if (petride::NamePos((petride::Corner)corner, aspect, g_petLook, &nx, &ny)) {
         DText(nx + 0.0012f, ny + 0.0018f, g_petLook.name, ToABGR(0.0f, 0.0f, 0.0f, 0.6f), petride::kNameSize, 1);  // shadow
@@ -5822,9 +5849,26 @@ static void BuildPetDrawList() {
 
 // While riding the panel stays shut: nothing of it draws, and what was open closes, so a
 // digit pressed on the bike can never run a menu row. Esc (the pause screen) brings it back.
+// Pip's move mode ends: kept (saved for the next start too) or put back where it was.
+static void KeepPetMove() {
+    if (!g_petMove.exchange(false)) return;
+    SaveOverlaySettings();
+    const petride::Corner c = (petride::Corner)g_petCorner.load();
+    char msg[96]; sprintf_s(msg, "Pip: %s", petride::SpotName(c, g_petLook));
+    SetStatus(msg, 2000);
+    Log("[pet] kept: %s (pet=%d x=%.4f y=%.4f)", petride::SpotName(c, g_petLook), (int)c, g_petLook.x, g_petLook.y);
+}
+static void CancelPetMove() {
+    if (!g_petMove.exchange(false)) return;
+    g_petCorner.store(g_petMoveFromCorner);
+    g_petLook.x = g_petMoveFromX; g_petLook.y = g_petMoveFromY;
+    Log("[pet] move cancelled");
+}
+
 static void ClosePanelsForRiding() {
     if (g_menuOpen.exchange(false)) Log("[overlay] riding - menu closed (it opens from the pause screen)");
     g_menuKeyCapture.store(false);
+    KeepPetMove();                                   // riding again (Esc): the spot is kept
     if (g_chOpen.load()) CloseChange();
     if (g_msOpen.load()) CloseModelSwap();
     if (g_trkOpen.load()) CloseTrackManager();
@@ -6208,10 +6252,15 @@ void MenuAction(int d) {   // d = the row's action, not its key
     case 9: g_menuOpen.store(false); RebuildRiders(); break;   // EXPERIMENTAL
     case 10: g_menuOpen.store(false); ClearClean(); OpenChange(); break;   // change bike / gear
     // Menu stays open: the next key pressed is the new menu key (Tick), Esc cancels.
-    // Menu stays open so the new place is visible in the row; walks the corners, then off.
-    case 18: { const int c = (int)petride::NextCorner((petride::Corner)g_petCorner.load());
-               g_petCorner.store(c); SaveOverlaySettings();
-               Log("[pet] %s", petride::CornerName((petride::Corner)c)); } break;
+    // Pip's move mode: the menu closes so Pip and the hint over it are in plain view.
+    case 18: g_menuOpen.store(false);
+             g_petMoveFromCorner = g_petCorner.load();
+             g_petMoveFromX = g_petLook.x; g_petMoveFromY = g_petLook.y;
+             if (g_petCorner.load() == petride::OFF) g_petCorner.store(petride::BOTTOM_RIGHT);
+             g_petMovePrimed = false;
+             g_petMove.store(true);
+             Log("[pet] move: arrows, Shift+arrows, P quick spots, menu key keeps, Backspace cancels");
+             break;
     case 16: g_menuKeyCapture.store(true);
              Log("[menu] change menu key: press the new key (Esc cancels)");
              break;
@@ -7876,6 +7925,8 @@ void Tick() {
             CloseSwitcher(); Log("[switch] switcher closed (menu key).");
         } else if (g_dcOpen.load()) {
             CloseDirectConnect(); Log("[connect] direct connect closed (menu key).");
+        } else if (g_petMove.load()) {                   // the menu key keeps Pip's new spot
+            KeepPetMove();
 
         } else {
             bool open = !g_menuOpen.load();
@@ -7964,6 +8015,41 @@ void Tick() {
             if (edge(VK_RETURN))      ApplyTrackChanges();    // moves + reload; closes the manager
             else if (edge(VK_ESCAPE)) { CloseTrackManager(); Log("[trklib] track manager closed (Esc)."); }
         }
+    }
+
+    // Moving Pip (F8 > P): arrows nudge (held-key repeat), Shift+arrows go further, P walks
+    // the quick spots, Backspace puts Pip back. The menu key (above) or riding on keeps it.
+    // The first frame latches held keys so the P that picked the row doesn't also jump a spot.
+    if (g_petMove.load()) {
+        static bool pmPrev[256] = {false};
+        static ULONGLONG pmNext[4] = {0, 0, 0, 0};
+        auto keyDown = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        if (!g_petMovePrimed) {
+            for (int vk = 0; vk < 256; ++vk) pmPrev[vk] = keyDown(vk);
+            g_petMovePrimed = true;
+        }
+        const ULONGLONG now = GetTickCount64();
+        auto edge = [&](int vk) { bool k = keyDown(vk); bool e = k && !pmPrev[vk]; pmPrev[vk] = k; return e; };
+        auto repeat = [&](int vk, ULONGLONG& nextAt) {
+            bool k = keyDown(vk), fire = false;
+            if (k && !pmPrev[vk])        { nextAt = now + 300; fire = true; }
+            else if (k && now >= nextAt) { nextAt = now + 40;  fire = true; }
+            pmPrev[vk] = k; return fire;
+        };
+        const float step = shiftDown ? 0.03f : 0.005f;
+        const float aspect = g_screenAspect.load();
+        petride::Corner c = (petride::Corner)g_petCorner.load();
+        float dx = 0, dy = 0;
+        if (repeat(VK_LEFT,  pmNext[0])) dx -= step * 9.0f / 16.0f;   // the same distance both ways
+        if (repeat(VK_RIGHT, pmNext[1])) dx += step * 9.0f / 16.0f;
+        if (repeat(VK_UP,    pmNext[2])) dy -= step;
+        if (repeat(VK_DOWN,  pmNext[3])) dy += step;
+        if (dx != 0 || dy != 0) {
+            petride::Nudge(&c, &g_petLook, aspect, dx * (16.0f / 9.0f) / aspect, dy);
+            g_petCorner.store(c);
+        }
+        if (edge('P')) { petride::NextSpot(&c, &g_petLook); g_petCorner.store(c); }
+        if (edge(VK_BACK)) CancelPetMove();
     }
 
     // Track switcher (F8 > 3): Up/Down move (held-key repeat), Enter loads the

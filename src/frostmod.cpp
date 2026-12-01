@@ -4701,6 +4701,9 @@ static void MenuKeyName(char* out, size_t n) { frostmod::hotkey::Format(MenuKey(
 // Pip (MXB App's pet) riding along: the corner it sits in, 0 = off. pet= in
 // frostmod_radar.cfg (MXB App writes it from its pet switch), F8 > P moves it.
 static std::atomic<int> g_petCorner{0};
+// Pip's look from MXB App (petcolor= pethat= petsize= petname= petnameshow=): read at load and
+// kept for the next save. Only the app writes it; the game reads it once per start.
+static petride::Look g_petLook;
 // The hang watchdog (src/hangwatch.h): on unless hangwatch=0.
 static std::atomic<bool> g_hwOn{true};
 
@@ -4756,6 +4759,11 @@ static void SaveOverlaySettings() {
             g_msgOn.load() ? 1 : 0, g_msgAnchor.load(), g_msgPort.load());
     fprintf(f, "modelsync=%d\n", g_rsOn.load() ? 1 : 0);
     fprintf(f, "pet=%d\n", g_petCorner.load());
+    if (g_petLook.colour) fprintf(f, "petcolor=%d\n", g_petLook.colour);
+    if (g_petLook.hat) fprintf(f, "pethat=%d\n", g_petLook.hat);
+    if (g_petLook.size != petride::MEDIUM) fprintf(f, "petsize=%d\n", g_petLook.size);
+    if (g_petLook.name[0]) fprintf(f, "petname=%s\n", g_petLook.name);
+    if (g_petLook.show_name) fprintf(f, "petnameshow=1\n");
     if (g_devMenu) fprintf(f, "devmenu=1\n");
     if (g_gfxWatch.load()) fprintf(f, "gfxwatch=1\n");
     if (MenuKey() != frostmod::hotkey::Default()) {
@@ -4801,6 +4809,7 @@ static void LoadOverlaySettings() {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store(v >= 0 && v < petride::kCorners ? v : 0);
+        else if (petride::ParseLookLine(line, g_petLook)) {}
         else if (sscanf_s(line, "gfxwatch=%d", &v) == 1) g_gfxWatch.store(v == 1);
         // A key that cannot be parsed, or one that may not open the menu, keeps F8: a
         // hand-edited typo must never leave the player with no way into the menu.
@@ -5768,12 +5777,12 @@ static void DQuad(float x0, float y0, float x1, float y1, unsigned long abgr) {
     q.m_ulColor = abgr;
 }
 
-static void DText(float x, float y, const char* s, unsigned long abgr, float size) {
+static void DText(float x, float y, const char* s, unsigned long abgr, float size, int justify = 0) {
     if (g_nDrawStrs >= (int)(sizeof(g_drawStrs) / sizeof(g_drawStrs[0])) || !s || !*s) return;
     SPluginString_t& t = g_drawStrs[g_nDrawStrs++];
     strncpy_s(t.m_szString, s, _TRUNCATE);
     t.m_afPos[0] = x * g_dScale; t.m_afPos[1] = y * g_dScale;
-    t.m_iFont = 1; t.m_fSize = size * g_dScale; t.m_iJustify = 0; t.m_ulColor = abgr;
+    t.m_iFont = 1; t.m_fSize = size * g_dScale; t.m_iJustify = justify; t.m_ulColor = abgr;
 }
 
 // Fill g_drawQuads/g_drawStrs from the same overlay state DrawOverlay() reads.
@@ -5795,14 +5804,19 @@ static void BuildPetDrawList() {
     static std::vector<petride::Quad> quads;
     quads.clear();
     const float aspect = g_screenAspect.load();
-    petride::Build(quads, (petride::Corner)corner, aspect, mood);
+    petride::Build(quads, (petride::Corner)corner, aspect, mood, g_petLook);
     for (const petride::Quad& q : quads)
         DQuad(q.x0, q.y0, q.x1, q.y1,
               ToABGR(((q.rgb >> 16) & 0xff) / 255.0f, ((q.rgb >> 8) & 0xff) / 255.0f,
                      (q.rgb & 0xff) / 255.0f, q.alpha));
     if (mood.face == petride::SLEEP) {
-        float x, y; petride::ZPos((petride::Corner)corner, aspect, &x, &y);
+        float x, y; petride::ZPos((petride::Corner)corner, aspect, &x, &y, g_petLook);
         DText(x, y, "z z", ToABGR(0.85f, 0.88f, 0.95f, 0.9f), 0.022f);
+    }
+    float nx, ny;
+    if (petride::NamePos((petride::Corner)corner, aspect, g_petLook, &nx, &ny)) {
+        DText(nx + 0.0012f, ny + 0.0018f, g_petLook.name, ToABGR(0.0f, 0.0f, 0.0f, 0.6f), petride::kNameSize, 1);  // shadow
+        DText(nx, ny, g_petLook.name, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), petride::kNameSize, 1);
     }
 }
 

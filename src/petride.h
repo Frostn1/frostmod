@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -213,11 +214,80 @@ inline const char* const* FaceRows(Face f) {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Pip's look, picked in MXB App (Settings > Appearance > Pip): a feather colour, something on
+// its head, a size and a name. petcolor= / pethat= / petsize= / petname= / petnameshow= in
+// frostmod_radar.cfg; anything missing or out of range is the stock yellow chick.
+
+constexpr int kColours = 8;   // yellow (stock), white, brown, grey, orange, blue, pink, green
+enum Hat { NO_HAT = 0, CAP = 1, HELMET = 2, CROWN = 3, SUNGLASSES = 4, kHats = 5 };
+enum Size { SMALL = 0, MEDIUM = 1, LARGE = 2, kSizes = 3 };
+constexpr int kNameMax = 16;
+
+struct Look {
+    int  colour = 0;
+    int  hat    = NO_HAT;
+    int  size   = MEDIUM;
+    bool show_name = false;
+    char name[kNameMax + 1] = {};
+};
+
+/// Body, belly, wing shade of a feather colour (the same as the app's Pip).
+struct Feathers { uint32_t body, belly, dark; };
+inline Feathers FeathersOf(int colour) {
+    static const Feathers k[kColours] = {
+        {0xffc93c, 0xffe48a, 0xf2b21f},  // yellow
+        {0xf4f1ea, 0xffffff, 0xd6cfc2},  // white
+        {0xa8693a, 0xd9a77a, 0x8a5129},  // brown
+        {0x8c8f99, 0xc4c7cf, 0x6d707a},  // grey
+        {0xff8a3d, 0xffc08a, 0xe8691a},  // orange
+        {0x5aa9ff, 0xa8d4ff, 0x3a86e0},  // blue
+        {0xff8fb8, 0xffc6dc, 0xe86c9a},  // pink
+        {0x6cc96a, 0xb4e6a8, 0x4ea84c},  // green
+    };
+    return k[colour >= 0 && colour < kColours ? colour : 0];
+}
+
+inline int Clamp(int v, int n, int def) { return v >= 0 && v < n ? v : def; }
+
+/// The name as the game's font can draw it: printable ASCII only, at most kNameMax, trimmed.
+inline void SetName(Look& l, const char* s) {
+    int n = 0;
+    for (; s && *s && n < kNameMax; ++s) {
+        const unsigned char c = (unsigned char)*s;
+        if (c == '\r' || c == '\n') break;
+        if (c >= 32 && c < 127 && !(n == 0 && c == ' ')) l.name[n++] = (char)c;
+    }
+    while (n > 0 && l.name[n - 1] == ' ') --n;
+    l.name[n] = 0;
+}
+
+/// Reads one cfg line into `l` if it is one of Pip's look keys.
+inline bool ParseLookLine(const char* line, Look& l) {
+    int v;
+    auto num = [&](const char* key, int* out) {
+        const size_t k = std::strlen(key);
+        if (std::strncmp(line, key, k) != 0 || line[k] != '=') return false;
+        char* e = nullptr;
+        const long x = std::strtol(line + k + 1, &e, 10);
+        if (e == line + k + 1) return false;
+        *out = (int)x;
+        return true;
+    };
+    if (num("petcolor", &v))    { l.colour = Clamp(v, kColours, 0);   return true; }
+    if (num("pethat", &v))      { l.hat    = Clamp(v, kHats, NO_HAT); return true; }
+    if (num("petsize", &v))     { l.size   = Clamp(v, kSizes, MEDIUM); return true; }
+    if (num("petnameshow", &v)) { l.show_name = v == 1;               return true; }
+    if (std::strncmp(line, "petname=", 8) == 0) { SetName(l, line + 8); return true; }
+    return false;
+}
+
 /// 0xRRGGBB of a pixel character; false for none.
-inline bool Colour(char c, uint32_t* rgb) {
+inline bool Colour(char c, const Feathers& f, uint32_t* rgb) {
     switch (c) {
-        case 'Y': *rgb = 0xffc93c; return true;  // body
-        case 'L': *rgb = 0xffe48a; return true;  // belly
+        case 'Y': *rgb = f.body;   return true;  // body
+        case 'L': *rgb = f.belly;  return true;  // belly
+        case 'D': *rgb = f.dark;   return true;  // tuft / wing shade
         case 'K': *rgb = 0x2b2b2b; return true;  // goggle strap
         case 'O': *rgb = 0xff7a1a; return true;  // goggle lens
         case 'E': *rgb = 0x1b1b1b; return true;  // eye
@@ -225,14 +295,80 @@ inline bool Colour(char c, uint32_t* rgb) {
         case 'M': *rgb = 0x7a2230; return true;  // mouth
         case 'P': *rgb = 0xff8a9a; return true;  // cheek
         case 'F': *rgb = 0xe8761a; return true;  // feet
+        case 'R': *rgb = 0xe53935; return true;  // cap, crown jewel
+        case 'r': *rgb = 0xa82020; return true;  // cap brim
+        case 'H': *rgb = 0xf4f4f4; return true;  // helmet
+        case 'B': *rgb = 0x2f6fe0; return true;  // helmet stripe
+        case 'G': *rgb = 0xffd23f; return true;  // crown
+        case 'g': *rgb = 0xc99a00; return true;  // crown band
+        case 'S': *rgb = 0x141414; return true;  // sunglasses
+        case 's': *rgb = 0x6a7a90; return true;  // sunglasses shine
         default:  return false;
     }
 }
+inline bool Colour(char c, uint32_t* rgb) { return Colour(c, FeathersOf(0), rgb); }
 
 inline const char* Row(int r, Face f, int stride) {
     if (r >= 5 && r <= 8) return FaceRows(f)[r - 5];
     if (r == kH - 1 && stride != 0) return stride > 0 ? "..F......F.." : "....F..F....";
     return Body()[r];
+}
+
+/// Rows above the head a hat may use; the composed sprite is kHatRows + kH tall.
+constexpr int kHatRows = 3;
+
+/// What a hat paints over rows -kHatRows..6 ('.' leaves what is under it).
+inline const char* const* HatRows(int hat) {
+    static const char* const none[kHatRows + 7] = {
+        "............", "............", "............", "............", "............",
+        "............", "............", "............", "............", "............"};
+    static const char* const cap[kHatRows + 7] = {
+        "............",
+        "....RRRR....",
+        "...RRRRRR...",
+        "..RRRRRRRR..",  // row 0: over the tuft
+        ".rrrrrrrrrr.",  // the brim
+        "............", "............", "............", "............", "............"};
+    static const char* const helmet[kHatRows + 7] = {
+        "............",
+        "...HHHHHH...",
+        "..HHBBBBHH..",
+        ".HHHHBBHHHH.",
+        ".HHHHHHHHHH.",
+        "HH........HH",  // the goggles stay on the front
+        "H..........H",
+        "............", "............", "............"};
+    static const char* const crown[kHatRows + 7] = {
+        "...G.GG.G...",
+        "...GGGGGG...",
+        "...GRGGRG...",
+        "...gggggg...",
+        "............", "............", "............", "............", "............", "............"};
+    static const char* const shades[kHatRows + 7] = {
+        "............", "............", "............", "............", "............",
+        "..YYYYYYYY..",  // no goggles: the forehead is bare
+        ".YYYYYYYYYY.",
+        "............",
+        ".SsSSSSSSsS.",  // row 5: over the eyes, whatever the face
+        ".SSSS..SSSS."};
+    switch (hat) {
+        case CAP:        return cap;
+        case HELMET:     return helmet;
+        case CROWN:      return crown;
+        case SUNGLASSES: return shades;
+        default:         return none;
+    }
+}
+
+/// One row of the composed sprite, r from -kHatRows to kH-1, into `out` (kW chars, no NUL needed).
+inline void ComposedRow(int r, Face f, int stride, int hat, char* out) {
+    if (r >= 0) std::memcpy(out, Row(r, f, stride), kW);
+    else std::memset(out, '.', kW);
+    if (r == 0 && hat != NO_HAT && hat != SUNGLASSES) std::memset(out, '.', kW);  // tuft under the hat
+    if (r <= 6) {
+        const char* over = HatRows(hat)[r + kHatRows];
+        for (int c = 0; c < kW; ++c) if (over[c] != '.') out[c] = over[c];
+    }
 }
 
 /// A screen rectangle in the plugin Draw() space: 0..1 both ways, top-left origin.
@@ -245,25 +381,32 @@ struct Quad {
 /// Where the sprite's box goes: `aspect` is the screen's width over its height.
 struct Box { float x0, y0, w, h; };
 
-inline Box Place(Corner c, float aspect) {
+inline float SizeScale(int size) { return size == SMALL ? 0.75f : size == LARGE ? 1.35f : 1.0f; }
+
+/// Room under Pip for its name, of the screen's height.
+constexpr float kNameH = 0.028f;
+
+inline Box Place(Corner c, float aspect, const Look& l = Look()) {
     if (!(aspect > 0.2f && aspect < 10.0f)) aspect = 16.0f / 9.0f;
     Box b;
-    b.h = kHeight;
-    b.w = kHeight * float(kW) / float(kH) / aspect;
+    b.h = kHeight * SizeScale(l.size);
+    b.w = b.h * float(kW) / float(kH) / aspect;
     const float mx = kMarginX / aspect;
+    const float under = l.show_name && l.name[0] ? kNameH : 0.0f;
     switch (c) {
-        case BOTTOM_LEFT:  b.x0 = mx;              b.y0 = 1.0f - kMarginY - b.h; break;
-        case TOP_RIGHT:    b.x0 = 1.0f - mx - b.w; b.y0 = kMarginY;              break;
-        default:           b.x0 = 1.0f - mx - b.w; b.y0 = 1.0f - kMarginY - b.h; break;
+        case BOTTOM_LEFT:  b.x0 = mx;              b.y0 = 1.0f - kMarginY - under - b.h; break;
+        case TOP_RIGHT:    b.x0 = 1.0f - mx - b.w; b.y0 = kMarginY + (l.hat == NO_HAT || l.hat == SUNGLASSES ? 0.0f : b.h * kHatRows / kH); break;
+        default:           b.x0 = 1.0f - mx - b.w; b.y0 = 1.0f - kMarginY - under - b.h; break;
     }
     return b;
 }
 
 /// Pip as quads, one per run of one colour in a row, plus a soft shadow under it. Nothing for
 /// Corner OFF. The shadow stays on the ground while Pip hops.
-inline void Build(std::vector<Quad>& out, Corner c, float aspect, const Mood& m) {
+inline void Build(std::vector<Quad>& out, Corner c, float aspect, const Mood& m, const Look& l = Look()) {
     if (c == OFF) return;
-    const Box   b  = Place(c, aspect);
+    const Box   b  = Place(c, aspect, l);
+    const Feathers fe = FeathersOf(l.colour);
     const float pw = b.w / float(kW), ph = b.h / float(kH);
     const float lift = m.hop * kHopRows * ph;
     const float dx   = m.shake * kShakeCols * pw;
@@ -271,12 +414,13 @@ inline void Build(std::vector<Quad>& out, Corner c, float aspect, const Mood& m)
     const float sy = b.y0 + b.h - ph * 0.35f;
     out.push_back({b.x0 + 2 * pw, sy, b.x0 + 10 * pw, sy + ph * 0.7f, 0x000000, m.hop > 0.5f ? 0.18f : 0.30f});
 
-    for (int r = 0; r < kH; ++r) {
-        const char* row = Row(r, m.face, m.stride);
+    char row[kW];
+    for (int r = -kHatRows; r < kH; ++r) {
+        ComposedRow(r, m.face, m.stride, l.hat, row);
         const float y0 = b.y0 + float(r) * ph - lift, y1 = y0 + ph;
         for (int col = 0; col < kW;) {
             uint32_t rgb;
-            if (!Colour(row[col], &rgb)) { ++col; continue; }
+            if (!Colour(row[col], fe, &rgb)) { ++col; continue; }
             int end = col;
             while (end < kW && row[end] == row[col]) ++end;
             out.push_back({b.x0 + float(col) * pw + dx, y0, b.x0 + float(end) * pw + dx, y1, rgb, 1.0f});
@@ -286,10 +430,28 @@ inline void Build(std::vector<Quad>& out, Corner c, float aspect, const Mood& m)
 }
 
 /// Where the sleeping "z z" goes, above Pip's head (top-left of the text).
-inline void ZPos(Corner c, float aspect, float* x, float* y) {
-    const Box b = Place(c, aspect);
+inline void ZPos(Corner c, float aspect, float* x, float* y, const Look& l = Look()) {
+    const Box b = Place(c, aspect, l);
     *x = b.x0 + b.w * 0.55f;
-    *y = b.y0 - b.h * 0.35f;
+    *y = b.y0 - b.h * (l.hat != NO_HAT && l.hat != SUNGLASSES ? 0.55f : 0.35f);
+}
+
+/// The name's text size (of the screen's height) and a generous width per character for it:
+/// the game's font runs about half its size wide.
+constexpr float kNameSize = 0.022f;
+constexpr float kNameCharW = 0.56f * kNameSize;
+
+/// Where Pip's name goes: centred under its feet, pulled in from the screen's edge when it is
+/// wider than Pip (the text is drawn centred on x). False when it has none to show.
+inline bool NamePos(Corner c, float aspect, const Look& l, float* x, float* y) {
+    if (c == OFF || !l.show_name || !l.name[0]) return false;
+    if (!(aspect > 0.2f && aspect < 10.0f)) aspect = 16.0f / 9.0f;
+    const Box b = Place(c, aspect, l);
+    const float half = float(std::strlen(l.name)) * kNameCharW / aspect * 0.5f;
+    const float edge = kMarginX / aspect;
+    *x = std::fmax(edge + half, std::fmin(1.0f - edge - half, b.x0 + b.w * 0.5f));
+    *y = b.y0 + b.h + 0.004f;
+    return true;
 }
 
 }  // namespace petride

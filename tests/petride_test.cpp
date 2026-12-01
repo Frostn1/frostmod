@@ -118,12 +118,77 @@ static void Build_() {
     CHECK(NextCorner(TOP_RIGHT) == OFF && NextCorner(OFF) == BOTTOM_RIGHT, "F8 > P walks round to off and back");
 }
 
+static void Look_() {
+    Look l;
+    CHECK(ParseLookLine("petcolor=5\n", l) && l.colour == 5, "colour read");
+    CHECK(ParseLookLine("petcolor=99\n", l) && l.colour == 0, "a colour out of range is the stock yellow");
+    CHECK(ParseLookLine("pethat=3\r\n", l) && l.hat == CROWN, "hat read");
+    CHECK(ParseLookLine("petsize=2\n", l) && l.size == LARGE, "size read");
+    CHECK(ParseLookLine("petsize=-1\n", l) && l.size == MEDIUM, "a bad size is medium");
+    CHECK(ParseLookLine("petnameshow=1\n", l) && l.show_name, "show name read");
+    CHECK(ParseLookLine("petname=  Cluck\xc3\xa9 Norris The Great Bird\r\n", l), "name read");
+    CHECK(std::strcmp(l.name, "Cluck Norris The") == 0, "name: printable ASCII, 16 at most (%s)", l.name);
+    CHECK(!ParseLookLine("pet=1\n", l) && !ParseLookLine("petcolorx=1\n", l), "other keys are not the look");
+
+    // Every hat row is the sprite's width; every pixel of every hat and face has a colour.
+    for (int h = 0; h < kHats; ++h)
+        for (int r = 0; r < kHatRows + 7; ++r) CHECK(std::strlen(HatRows(h)[r]) == (size_t)kW, "hat %d row %d is %d wide", h, r, kW);
+    for (int h = 0; h < kHats; ++h)
+        for (int f = IDLE; f <= SLEEP; ++f)
+            for (int r = -kHatRows; r < kH; ++r) {
+                char row[kW]; ComposedRow(r, (Face)f, 0, h, row);
+                for (char c : row) { uint32_t x; CHECK(c == '.' || Colour(c, FeathersOf(0), &x), "hat %d: '%c' has a colour", h, c); }
+            }
+    char row[kW];
+    ComposedRow(0, IDLE, 0, CAP, row);
+    CHECK(std::memchr(row, 'Y', kW) == nullptr, "the tuft is under the cap");
+    ComposedRow(2, IDLE, 0, SUNGLASSES, row);
+    CHECK(std::memchr(row, 'O', kW) == nullptr, "sunglasses take the goggles off");
+    ComposedRow(5, HAPPY, 0, SUNGLASSES, row);
+    CHECK(std::memchr(row, 'S', kW) != nullptr, "sunglasses stay on whatever the face");
+
+    // Colours change the feathers only.
+    uint32_t a, b;
+    Colour('Y', FeathersOf(5), &a); Colour('Y', FeathersOf(0), &b);
+    CHECK(a != b && b == 0xffc93c, "blue body, stock yellow by default");
+    Colour('E', FeathersOf(5), &a);
+    CHECK(a == 0x1b1b1b, "the eyes stay dark");
+
+    // Sizes, the name and every corner stay on screen and inside the draw budget.
+    for (int sz = 0; sz < kSizes; ++sz)
+        for (int h = 0; h < kHats; ++h)
+            for (Corner c = BOTTOM_RIGHT; c != OFF; c = NextCorner(c)) {
+                Look k; k.size = sz; k.hat = h; k.show_name = true; SetName(k, "Pip");
+                Mood m; m.hop = 1.0f;
+                std::vector<Quad> q;
+                Build(q, c, 16.0f / 9.0f, m, k);
+                CHECK(q.size() < 100, "size %d hat %d: %zu quads", sz, h, q.size());
+                for (const Quad& x : q) CHECK(x.x0 >= 0 && x.x1 <= 1 && x.y0 >= 0 && x.y1 <= 1, "size %d hat %d corner %d on screen", sz, h, (int)c);
+                float nx, ny;
+                CHECK(NamePos(c, 16.0f / 9.0f, k, &nx, &ny) && ny + kNameH <= 1.0f && ny > 0.0f, "name on screen");
+            }
+    CHECK(Place(BOTTOM_RIGHT, 1.7f, [] { Look k; k.size = LARGE; return k; }()).h > Place(BOTTOM_RIGHT, 1.7f).h, "large is bigger");
+    // A long name near the right edge is pulled in so all of it stays on screen.
+    {
+        Look k; k.size = LARGE; k.show_name = true; SetName(k, "Cluck Norris The");
+        float x, y;
+        CHECK(NamePos(BOTTOM_RIGHT, 16.0f / 9.0f, k, &x, &y), "named");
+        const float half = 16 * kNameCharW / (16.0f / 9.0f) * 0.5f;
+        CHECK(x + half <= 1.0f && x - half >= 0.0f, "the whole name on screen (%.3f +- %.3f)", x, half);
+        CHECK(NamePos(BOTTOM_LEFT, 16.0f / 9.0f, k, &x, &y) && x - half >= 0.0f, "left side too");
+    }
+    Look nameless; nameless.show_name = true;
+    float nx, ny;
+    CHECK(!NamePos(BOTTOM_RIGHT, 1.7f, nameless, &nx, &ny), "no name, nothing under Pip");
+}
+
 int main() {
     Riding_();
     Read_();
     Mood_();
     Place_();
     Build_();
+    Look_();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("petride: all passed\n");
     return 0;

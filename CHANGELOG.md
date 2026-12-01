@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-01 - v0.56.0
+
+Dress up Pip.
+
+### Added
+- **Pip's look in game.** The colour, hat, size and name picked in MXB App (Settings >
+  Appearance > Pip) now show on the Pip that rides along in game: eight feather colours, a cap,
+  helmet, crown or sunglasses, three sizes, and the name under Pip if you turn that on. Needs
+  MXB App 0.20.19 or newer; the game picks up a change on its next start.
+
 ## 2026-11-30 - v0.55.0
 
 Live lap data on a model.

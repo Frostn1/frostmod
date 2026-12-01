@@ -168,6 +168,15 @@ static void Look_() {
                 CHECK(NamePos(c, 16.0f / 9.0f, k, &nx, &ny) && ny + kNameH <= 1.0f && ny > 0.0f, "name on screen");
             }
     CHECK(Place(BOTTOM_RIGHT, 1.7f, [] { Look k; k.size = LARGE; return k; }()).h > Place(BOTTOM_RIGHT, 1.7f).h, "large is bigger");
+    // A long name near the right edge is pulled in so all of it stays on screen.
+    {
+        Look k; k.size = LARGE; k.show_name = true; SetName(k, "Cluck Norris The");
+        float x, y;
+        CHECK(NamePos(BOTTOM_RIGHT, 16.0f / 9.0f, k, &x, &y), "named");
+        const float half = 16 * kNameCharW / (16.0f / 9.0f) * 0.5f;
+        CHECK(x + half <= 1.0f && x - half >= 0.0f, "the whole name on screen (%.3f +- %.3f)", x, half);
+        CHECK(NamePos(BOTTOM_LEFT, 16.0f / 9.0f, k, &x, &y) && x - half >= 0.0f, "left side too");
+    }
     Look nameless; nameless.show_name = true;
     float nx, ny;
     CHECK(!NamePos(BOTTOM_RIGHT, 1.7f, nameless, &nx, &ny), "no name, nothing under Pip");

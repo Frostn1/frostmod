@@ -5815,8 +5815,8 @@ static void BuildPetDrawList() {
     }
     float nx, ny;
     if (petride::NamePos((petride::Corner)corner, aspect, g_petLook, &nx, &ny)) {
-        DText(nx + 0.0012f, ny + 0.0018f, g_petLook.name, ToABGR(0.0f, 0.0f, 0.0f, 0.6f), 0.022f, 1);  // shadow
-        DText(nx, ny, g_petLook.name, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
+        DText(nx + 0.0012f, ny + 0.0018f, g_petLook.name, ToABGR(0.0f, 0.0f, 0.0f, 0.6f), petride::kNameSize, 1);  // shadow
+        DText(nx, ny, g_petLook.name, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), petride::kNameSize, 1);
     }
 }
 

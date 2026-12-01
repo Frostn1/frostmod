@@ -436,11 +436,20 @@ inline void ZPos(Corner c, float aspect, float* x, float* y, const Look& l = Loo
     *y = b.y0 - b.h * (l.hat != NO_HAT && l.hat != SUNGLASSES ? 0.55f : 0.35f);
 }
 
-/// Where Pip's name goes: centred under its feet. False when it has none to show.
+/// The name's text size (of the screen's height) and a generous width per character for it:
+/// the game's font runs about half its size wide.
+constexpr float kNameSize = 0.022f;
+constexpr float kNameCharW = 0.56f * kNameSize;
+
+/// Where Pip's name goes: centred under its feet, pulled in from the screen's edge when it is
+/// wider than Pip (the text is drawn centred on x). False when it has none to show.
 inline bool NamePos(Corner c, float aspect, const Look& l, float* x, float* y) {
     if (c == OFF || !l.show_name || !l.name[0]) return false;
+    if (!(aspect > 0.2f && aspect < 10.0f)) aspect = 16.0f / 9.0f;
     const Box b = Place(c, aspect, l);
-    *x = b.x0 + b.w * 0.5f;
+    const float half = float(std::strlen(l.name)) * kNameCharW / aspect * 0.5f;
+    const float edge = kMarginX / aspect;
+    *x = std::fmax(edge + half, std::fmin(1.0f - edge - half, b.x0 + b.w * 0.5f));
     *y = b.y0 + b.h + 0.004f;
     return true;
 }

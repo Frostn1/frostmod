@@ -4,10 +4,10 @@
                             [--dir .]
 
 Writes frost_<kind>.png and .tga. Width and height must be powers of two, width >= 64 and
-height >= 32. The top and bottom sixteenths are the two checkered bands FrostMod looks for
+height >= 32. The top and bottom sixteenths are the two checkered bands the game integration looks for
 (16 cells; the top band starts black, the bottom one light). The bottom band's light shade says
 which value the part shows; keep both bands exactly as written. The face between them is yours
-to paint (FrostMod redraws it in game). See docs/LAPTIMER.md.
+to paint (the game integration redraws it in game). See docs/LAPTIMER.md.
 No dependencies beyond the standard library.
 """
 import argparse

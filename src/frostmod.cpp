@@ -5802,8 +5802,8 @@ static void BuildPetDrawList() {
     static uint64_t lastMs = 0;
     const int corner = g_petCorner.load();
     if (corner == 0 && g_petMove.load() && g_drawState.load() == 0 && g_abi == &kAbiMxb) {   // moving, at "off"
-        DQuad(0.18f, 0.035f, 0.82f, 0.075f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
-        DText(0.5f, 0.043f, "Pip: off   P next spot   Enter keep (hidden)   Esc cancel", ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
+        DQuad(0.18f, 0.52f, 0.82f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));   // mid-screen: no spot is there
+        DText(0.5f, 0.528f, "Pip: off   P next spot   Enter keep (hidden)   Esc cancel", ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
     }
     if (corner == 0 || g_drawState.load() != 0 || g_abi != &kAbiMxb) { lastMs = 0; return; }
     const uint64_t now = GetTickCount64();
@@ -5828,8 +5828,8 @@ static void BuildPetDrawList() {
         char hint[160];
         sprintf_s(hint, "Pip: %s   arrows move (Shift faster)   P next spot   Enter keep   Esc cancel",
                   petride::SpotName((petride::Corner)corner, g_petLook));
-        DQuad(0.18f, 0.035f, 0.82f, 0.075f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
-        DText(0.5f, 0.043f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
+        DQuad(0.18f, 0.52f, 0.82f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));   // mid-screen: no spot is there
+        DText(0.5f, 0.528f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
         const petride::Box b = petride::Place((petride::Corner)corner, aspect, g_petLook);
         const float t = 0.002f, lift = b.h * petride::kHatRows / petride::kH;   // a frame round Pip
         const unsigned long fc = ToABGR(1.0f, 0.85f, 0.2f, 0.9f);

@@ -5,7 +5,7 @@ so it carries no game files.
 
     python make_test_model.py --out "<Documents>/PiBoSo/MX Bikes/mods/rider/protections" [--second pb]
 
-Pick "Frost Lap Timer" in the rider's Protection slot; with FrostMod installed the displays show
+Pick "Frost Lap Timer" in the rider's Protection slot; with the game integration running the displays show
 the live values. A protection has two model slots (armour and neckbrace), each one .edf with one
 texture, so the two displays are two files. The EDF layout follows the one Frost Studio's track
 generator writes (crates/trackgen/src/edfwrite.rs in MXB App). See docs/LAPTIMER.md.

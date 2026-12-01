@@ -182,6 +182,63 @@ static void Look_() {
     CHECK(!NamePos(BOTTOM_RIGHT, 1.7f, nameless, &nx, &ny), "no name, nothing under Pip");
 }
 
+static void Move_() {
+    const float a = 16.0f / 9.0f;
+    // The cfg: pet=4 is a spot of one's own at petx / pety; old values keep their meaning.
+    CHECK(CornerFromCfg(4) == CUSTOM && CornerFromCfg(2) == BOTTOM_LEFT && CornerFromCfg(9) == OFF && CornerFromCfg(-1) == OFF, "pet= values");
+    Look l;
+    CHECK(ParseLookLine("petx=0.25\n", l) && l.x == 0.25f, "petx read");
+    CHECK(ParseLookLine("pety=1.7\r\n", l) && l.y == 1.0f, "pety kept on screen");
+    CHECK(ParseLookLine("petx=abc\n", l) && l.x == 0.25f, "an unreadable petx keeps the last one");
+
+    // A custom spot: x the middle, y the feet, and always fully on screen.
+    l = Look(); l.x = 0.5f; l.y = 0.5f;
+    Box b = Place(CUSTOM, a, l);
+    CHECK(std::fabs(b.x0 + b.w * 0.5f - 0.5f) < 1e-4f && std::fabs(b.y0 + b.h - 0.5f) < 1e-4f, "middle of the screen");
+    for (int sz = 0; sz < kSizes; ++sz)
+        for (int h = 0; h < kHats; ++h)
+            for (float x : {0.0f, 0.5f, 1.0f})
+                for (float y : {0.0f, 0.5f, 1.0f}) {
+                    Look k; k.size = sz; k.hat = h; k.x = x; k.y = y; k.show_name = true; SetName(k, "Pip");
+                    Mood m; m.hop = 1.0f;
+                    std::vector<Quad> q;
+                    Build(q, CUSTOM, a, m, k);
+                    for (const Quad& z : q) CHECK(z.x0 >= 0 && z.x1 <= 1 && z.y0 >= 0 && z.y1 <= 1, "custom %.1f,%.1f size %d hat %d on screen", x, y, sz, h);
+                    float nx, ny;
+                    CHECK(NamePos(CUSTOM, a, k, &nx, &ny) && ny + kNameH <= 1.0f, "its name too");
+                }
+
+    // The quick spots: P walks all of them and comes back; three of them are not corners.
+    int n; const Spot* sp = Spots(&n);
+    int custom = 0;
+    for (int i = 0; i < n; ++i) custom += sp[i].corner == CUSTOM;
+    CHECK(custom >= 3, "at least three spots away from the corners (%d)", custom);
+    Corner c = BOTTOM_RIGHT; l = Look();
+    for (int i = 1; i <= n; ++i) {
+        NextSpot(&c, &l);
+        CHECK(std::strcmp(SpotName(c, l), sp[i % n].name) == 0, "spot %d is %s (got %s)", i, sp[i % n].name, SpotName(c, l));
+    }
+    CHECK(c == BOTTOM_RIGHT, "and round to the start");
+    Box spd; c = CUSTOM; l.x = 0.909f; l.y = 0.865f;
+    spd = Place(c, a, l);
+    CHECK(spd.y0 + spd.h <= 0.88f && spd.x0 < 0.909f && spd.x0 + spd.w > 0.909f, "above the speedo stands on the gear box");
+    CHECK(std::strcmp(SpotName(CUSTOM, l), "above the speedo") == 0, "named");
+
+    // Arrows: from a corner Pip becomes a spot of its own and moves; at the edge it stops there.
+    c = BOTTOM_RIGHT; l = Look();
+    const Box from = Place(c, a, l);
+    Nudge(&c, &l, a, -0.01f, -0.02f);
+    const Box to = Place(c, a, l);
+    CHECK(c == CUSTOM && std::fabs((from.x0 - to.x0) - 0.01f) < 1e-4f && std::fabs((from.y0 - to.y0) - 0.02f) < 1e-4f, "nudged from the corner");
+    CHECK(std::strcmp(SpotName(c, l), "custom") == 0, "a spot of its own");
+    for (int i = 0; i < 200; ++i) Nudge(&c, &l, a, 0.03f, 0.0f);
+    const float rightX = l.x;
+    Nudge(&c, &l, a, -0.005f, 0.0f);
+    CHECK(l.x < rightX, "one arrow back from the edge moves it at once");
+    c = OFF; Nudge(&c, &l, a, 0.0f, -0.01f);
+    CHECK(c == CUSTOM, "an arrow while off brings Pip back");
+}
+
 int main() {
     Riding_();
     Read_();
@@ -189,6 +246,7 @@ int main() {
     Place_();
     Build_();
     Look_();
+    Move_();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("petride: all passed\n");
     return 0;

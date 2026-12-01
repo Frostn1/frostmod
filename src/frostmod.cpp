@@ -172,6 +172,8 @@ static void SessionClear() {
 #include "cmdchannel.h" // MXB App command files: which one is new, and what it says
 #include "version.h"    // FROSTMOD_VERSION
 #include "petride.h"    // riding vs paused (the panel waits for Esc) + Pip riding along
+#include "pip3d.h"      // Pip on the bike itself, in 3D (PIP3D section)
+#include "coachline.h"  // the game's camera from its GL matrices (MXB Coach's, shared)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
 
@@ -4704,6 +4706,12 @@ static std::atomic<int> g_petCorner{0};
 // Pip's look from MXB App (petcolor= pethat= petsize= petname= petnameshow=): read at load and
 // kept for the next save. Only the app writes it; the game reads it once per start.
 static petride::Look g_petLook;
+// petbike= (1 bars, 2 front fender, 3 rear fender): Pip rides on the bike in 3D (PIP3D section)
+// instead of sitting in a corner of the screen. Read at load, kept for the next save.
+static std::atomic<int> g_petBike{0};
+// Where Pip's name goes on screen while it rides on the bike (0..1), from the last swap.
+static std::atomic<bool>  g_pet3dNameOk{false};
+static std::atomic<float> g_pet3dNameX{0.5f}, g_pet3dNameY{0.5f};
 // F8 > P: Pip is being moved on the pause screen (arrows, Shift+arrows, P the quick spots,
 // the menu key or riding on keeps it, Backspace puts it back). Not Enter: the game's own pause
 // menu takes Enter too (it sends the rider to the pits). g_petMoveFrom* is where Pip was.
@@ -4767,6 +4775,7 @@ static void SaveOverlaySettings() {
     fprintf(f, "modelsync=%d\n", g_rsOn.load() ? 1 : 0);
     fprintf(f, "pet=%d\n", g_petCorner.load());
     if (g_petCorner.load() == petride::CUSTOM) fprintf(f, "petx=%.4f\npety=%.4f\n", g_petLook.x, g_petLook.y);
+    if (g_petBike.load()) fprintf(f, "petbike=%d\n", g_petBike.load());
     if (g_petLook.colour) fprintf(f, "petcolor=%d\n", g_petLook.colour);
     if (g_petLook.hat) fprintf(f, "pethat=%d\n", g_petLook.hat);
     if (g_petLook.size != petride::MEDIUM) fprintf(f, "petsize=%d\n", g_petLook.size);
@@ -4817,6 +4826,7 @@ static void LoadOverlaySettings() {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store((int)petride::CornerFromCfg(v));
+        else if (sscanf_s(line, "petbike=%d", &v) == 1) g_petBike.store((int)pip3d::MountFromCfg(v));
         else if (petride::ParseLookLine(line, g_petLook)) {}
         else if (sscanf_s(line, "gfxwatch=%d", &v) == 1) g_gfxWatch.store(v == 1);
         // A key that cannot be parsed, or one that may not open the menu, keeps F8: a
@@ -5805,6 +5815,16 @@ static void BuildPetDrawList() {
     if (corner == 0 && g_petMove.load() && g_drawState.load() == 0 && g_abi == &kAbiMxb) {   // moving, at "off"
         DQuad(0.18f, 0.52f, 0.82f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));   // mid-screen: no spot is there
         DText(0.5f, 0.528f, "Pip: off   P next spot   F8 keep (hidden)   Backspace cancel", ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
+    }
+    if (g_petBike.load() != 0 && !g_petMove.load()) {        // on the bike (PIP3D): just its name
+        if (g_drawState.load() == 0 && g_abi == &kAbiMxb && g_petLook.show_name && g_petLook.name[0] &&
+            g_pet3dNameOk.load()) {
+            const float nx = g_pet3dNameX.load(), ny = g_pet3dNameY.load();
+            DText(nx + 0.0012f, ny + 0.0018f, g_petLook.name, ToABGR(0.0f, 0.0f, 0.0f, 0.6f), petride::kNameSize, 1);
+            DText(nx, ny, g_petLook.name, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), petride::kNameSize, 1);
+        }
+        lastMs = 0;
+        return;
     }
     if (corner == 0 || g_drawState.load() != 0 || g_abi != &kAbiMxb) { lastMs = 0; return; }
     const uint64_t now = GetTickCount64();
@@ -8190,6 +8210,419 @@ void Tick() {
 }
 
 BOOL WINAPI hkSwapBuffers(HDC hdc)      { Tick(); return g_origSwapBuffers(hdc); }
+// ===========================================================================
+// PIP3D: Pip riding on the bike itself (petbike=1..3), a low-poly 3D chicken drawn into the
+// game's 3D view at swap time (src/pip3d.h has the mesh, the pose and the bike frame).
+//
+// The camera: the plugin API has none, so it is read off the game's own fixed-function GL calls
+// the way MXB Coach does (coachline.h). MX Bikes bakes the view into every GL_MODELVIEW load
+// (view * model, one per object); the track and terrain are loaded with an identity model, so
+// their load *is* the view, and its eye sits next to the bike. Every rigid modelview load of
+// the main 3D pass (the perspective projection with the window's shape) is offered to
+// coachline::ModelviewOffer against the bike's telemetry position; the nearest wins the frame,
+// and the GL <-> telemetry axes must win coachline::kLockFrames frames running before anything
+// is drawn (coachline::AxesLock). Only hooked while petbike= is set; read-only toward the game.
+// ===========================================================================
+namespace pip3dgl {
+using glMatrixMode_t   = void(WINAPI*)(GLenum);
+using glLoadMatrixf_t  = void(WINAPI*)(const GLfloat*);
+using glLoadMatrixd_t  = void(WINAPI*)(const GLdouble*);
+using glMultMatrixf_t  = void(WINAPI*)(const GLfloat*);
+using glMultMatrixd_t  = void(WINAPI*)(const GLdouble*);
+using glLoadIdentity_t = void(WINAPI*)();
+using glFrustum_t      = void(WINAPI*)(GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble);
+using glOrtho_t        = void(WINAPI*)(GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble);
+using glUseProgram_t   = void(APIENTRY*)(GLuint);
+using glActiveTexture_t = void(APIENTRY*)(GLenum);
+static glMatrixMode_t   o_mode = nullptr;
+static glLoadMatrixf_t  o_loadf = nullptr;
+static glLoadMatrixd_t  o_loadd = nullptr;
+static glMultMatrixf_t  o_multf = nullptr;
+static glMultMatrixd_t  o_multd = nullptr;
+static glLoadIdentity_t o_identity = nullptr;
+static glFrustum_t      o_frustum = nullptr;
+static glOrtho_t        o_ortho = nullptr;
+static glUseProgram_t   p_useProgram = nullptr;
+static glActiveTexture_t p_activeTexture = nullptr;
+
+static bool   g_tried = false, g_ok = false;
+static DWORD  g_thread = 0;          // the thread that presents frames
+static bool   g_own = false;         // our own GL calls, not the game's
+static GLenum g_mode = GL_MODELVIEW;
+static bool   g_world = false;       // in the main 3D pass (after its frustum, before an ortho)
+static coachline::Mat4 g_proj, g_extra;            // the projection being built: frustum * extra
+static coachline::ModelviewPick g_best;            // this frame's best modelview camera
+static coachline::Mat4 g_bestProj, g_bestExtra;    // the projection in effect at that pick
+static coachline::AxesLock g_lock;
+static float  g_bike[3] = {NAN, NAN, NAN};         // the bike, as of the last swap
+static float  g_aspect = 16.0f / 9.0f;
+static unsigned g_offers = 0, g_picks = 0, g_drawn = 0;
+// Every modelview load of the main 3D pass this frame (view * model): the bike's own is found
+// among them at the swap, and Pip is drawn on it. pip3ddebug=1 also logs the objects drawn near
+// the bike every 2 s (their pose against the telemetry's).
+static bool g_diag = false;
+static int  g_diagLevel = 0;                  // 2: no depth test (where is Pip at all?)
+static GLint g_worldDepthFunc = 0;            // the depth test of the main 3D pass, as last asked
+static std::vector<coachline::Mat4> g_frameLoads;
+static std::vector<coachline::Mat4> g_frameProjs;   // the projection (frustum * extra) in effect at each
+static unsigned g_onBike = 0, g_onTele = 0;
+
+// The bike, from the telemetry thread.
+static std::mutex          g_mu;
+static pip3d::BikeSample   g_sample;
+static float               g_turn = 0;               // heading change, rad/s, smoothed
+static float               g_lastHeading = NAN;
+static uint64_t            g_lastSampleMs = 0;
+
+inline bool Mine() { return !g_own && g_thread != 0 && GetCurrentThreadId() == g_thread; }
+
+static void Offer(const float* m) {
+    if (!g_world || !std::isfinite(g_bike[0])) return;
+    coachline::Mat4 a;
+    std::memcpy(a.m, m, sizeof(a.m));
+    ++g_offers;
+    if (g_frameLoads.size() < 8192) { g_frameLoads.push_back(a); g_frameProjs.push_back(coachline::Mul(g_proj, g_extra)); }
+    // MX Bikes' GL world is its telemetry's (x, y, z; measured, pip3ddebug=1). Searching all 48
+    // axes let a mirrored y win whenever the bike stands at height ~0, where flipping y moves it by
+    // a centimetre, so the axes are fixed, and the lock below only asks for 30 frames of camera.
+    if (coachline::ModelviewOffer(g_best, a, g_bike[0], g_bike[1], g_bike[2], 0))
+        g_bestProj = g_proj, g_bestExtra = g_extra;
+}
+static void ProjectionStart(const coachline::Mat4& p) {
+    g_proj  = p;
+    g_extra = coachline::Mat4{};
+    g_world = coachline::ValidProjection(p) && coachline::AspectMatches(p, g_aspect);
+}
+static void WINAPI hkMode(GLenum m) { if (Mine()) g_mode = m; o_mode(m); }
+static void WINAPI hkLoadf(const GLfloat* m) {
+    if (m && Mine()) {
+        if (g_mode == GL_MODELVIEW) Offer(m);
+        else if (g_mode == GL_PROJECTION) {
+            coachline::Mat4 a; std::memcpy(a.m, m, sizeof(a.m));
+            if (coachline::ValidProjection(a)) ProjectionStart(a); else g_world = false;
+        }
+    }
+    o_loadf(m);
+}
+static void WINAPI hkLoadd(const GLdouble* m) {
+    if (m && Mine() && (g_mode == GL_MODELVIEW || g_mode == GL_PROJECTION)) {
+        float f[16];
+        for (int i = 0; i < 16; ++i) f[i] = (float)m[i];
+        if (g_mode == GL_MODELVIEW) Offer(f);
+        else {
+            coachline::Mat4 a; std::memcpy(a.m, f, sizeof(a.m));
+            if (coachline::ValidProjection(a)) ProjectionStart(a); else g_world = false;
+        }
+    }
+    o_loadd(m);
+}
+static void Mult(const float* m) {
+    coachline::Mat4 a; std::memcpy(a.m, m, sizeof(a.m));
+    g_extra = coachline::Mul(g_extra, a);
+}
+static void WINAPI hkMultf(const GLfloat* m) { if (m && Mine() && g_mode == GL_PROJECTION) Mult(m); o_multf(m); }
+static void WINAPI hkMultd(const GLdouble* m) {
+    if (m && Mine() && g_mode == GL_PROJECTION) { float f[16]; for (int i = 0; i < 16; ++i) f[i] = (float)m[i]; Mult(f); }
+    o_multd(m);
+}
+static void WINAPI hkIdentity() { if (Mine() && g_mode == GL_PROJECTION) g_world = false; o_identity(); }
+static void WINAPI hkFrustum(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f) {
+    if (Mine() && g_mode == GL_PROJECTION) {
+        coachline::Mat4 p;
+        if (coachline::Frustum(l, r, b, t, n, f, p)) ProjectionStart(p); else g_world = false;
+        static ULONGLONG askMs = 0;   // the world pass's depth test, asked once a second
+        if (g_world && GetTickCount64() - askMs >= 1000) { askMs = GetTickCount64(); g_own = true; glGetIntegerv(GL_DEPTH_FUNC, &g_worldDepthFunc); g_own = false; }
+    }
+    o_frustum(l, r, b, t, n, f);
+}
+static void WINAPI hkOrtho(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f) {
+    if (Mine() && g_mode == GL_PROJECTION) g_world = false;
+    o_ortho(l, r, b, t, n, f);
+}
+
+static void Install() {
+    g_tried = true;
+    HMODULE gl = GetModuleHandleA("opengl32.dll");
+    if (!gl) { Log("[pip3d] opengl32 not loaded - Pip stays off the bike"); return; }
+    struct H { const char* n; void* d; void** o; } hs[] = {
+        {"glMatrixMode", (void*)&hkMode, (void**)&o_mode},       {"glLoadMatrixf", (void*)&hkLoadf, (void**)&o_loadf},
+        {"glLoadMatrixd", (void*)&hkLoadd, (void**)&o_loadd},    {"glMultMatrixf", (void*)&hkMultf, (void**)&o_multf},
+        {"glMultMatrixd", (void*)&hkMultd, (void**)&o_multd},    {"glLoadIdentity", (void*)&hkIdentity, (void**)&o_identity},
+        {"glFrustum", (void*)&hkFrustum, (void**)&o_frustum},    {"glOrtho", (void*)&hkOrtho, (void**)&o_ortho}};
+    for (const H& h : hs) {
+        void* t = (void*)GetProcAddress(gl, h.n);
+        if (!t || !InstallHook(t, h.d, h.o, h.n)) { Log("[pip3d] could not hook %s - Pip stays off the bike", h.n); return; }
+    }
+    {
+        char cp[MAX_PATH]; OverlaySettingsPath(cp, sizeof(cp));
+        FILE* f = nullptr;
+        if (cp[0] && !fopen_s(&f, cp, "r") && f) {
+            char line[128]; int v;
+            while (fgets(line, sizeof(line), f)) if (sscanf_s(line, "pip3ddebug=%d", &v) == 1) g_diag = v >= 1, g_diagLevel = v;
+            fclose(f);
+        }
+        if (g_diag) Log("[pip3d] debug: logging the objects drawn near the bike every 2 s");
+    }
+    p_useProgram    = (glUseProgram_t)wglGetProcAddress("glUseProgram");
+    p_activeTexture = (glActiveTexture_t)wglGetProcAddress("glActiveTexture");
+    g_ok = true;
+    Log("[pip3d] camera hooks in: Pip rides %s", pip3d::MountName(pip3d::MountFromCfg(g_petBike.load())));
+}
+
+/// The telemetry thread: the bike's pose, its forward axis learnt, and how fast it turns.
+static void Telemetry(const void* data, int size) {
+    pip3d::BikeSample b;
+    if (!pip3d::ReadBike(data, size, &b)) return;
+    const uint64_t now = GetTickCount64();
+    std::lock_guard<std::mutex> lk(g_mu);
+    const float sp = std::sqrt(b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]);
+    if (sp > 1.5f) {
+        const float h = std::atan2(b.vel[2], b.vel[0]);
+        if (std::isfinite(g_lastHeading) && g_lastSampleMs && now > g_lastSampleMs) {
+            float d = h - g_lastHeading;
+            while (d > 3.14159265f) d -= 6.2831853f;
+            while (d < -3.14159265f) d += 6.2831853f;
+            const float rate = d / ((float)(now - g_lastSampleMs) / 1000.0f);
+            if (std::isfinite(rate)) g_turn += (std::fmax(-3.0f, std::fmin(3.0f, rate)) - g_turn) * 0.3f;
+        }
+        g_lastHeading = h;
+    } else {
+        g_turn *= 0.7f;
+        g_lastHeading = NAN;
+    }
+    g_lastSampleMs = now;
+    g_sample = b;
+}
+
+static coachline::Mat4 AxesMatrix(const coachline::Axes& ax) {
+    coachline::Mat4 m;
+    for (float& v : m.m) v = 0;
+    for (int i = 0; i < 3; ++i) m.m[ax.src[i] * 4 + i] = ax.sgn[i];
+    m.m[15] = 1;
+    return m;
+}
+
+/// At the swap, before the game's own: pick this frame's camera, then draw Pip through it.
+static void Swap(HDC hdc) {
+    if (!g_tried) Install();
+    if (!g_ok) return;
+    if (!g_thread) g_thread = GetCurrentThreadId();
+    if (GetCurrentThreadId() != g_thread) return;
+    static ULONGLONG aspectMs = 0, checkMs = 0;
+    static bool fbo = false;
+    const ULONGLONG now = GetTickCount64();
+    if (now - aspectMs >= 1000) {
+        aspectMs = now;
+        RECT rc{};
+        const HWND wnd = WindowFromDC(hdc);
+        if (wnd && GetClientRect(wnd, &rc) && rc.bottom > rc.top) g_aspect = float(rc.right - rc.left) / float(rc.bottom - rc.top);
+    }
+
+    pip3d::BikeSample bike;
+    float turn = 0;
+    uint64_t age = ~0ull;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        bike = g_sample; turn = g_turn;
+        age = g_lastSampleMs ? now - g_lastSampleMs : ~0ull;
+    }
+    // This frame's camera, then the next frame's search starts again.
+    const coachline::ModelviewPick pick = g_best;
+    const coachline::Mat4 proj = g_bestProj, extra = g_bestExtra;
+    g_best = coachline::ModelviewPick{};
+    g_world = false;
+    const bool live = bike.ok && age < 2000;
+    if (live) { g_bike[0] = bike.pos[0], g_bike[1] = bike.pos[1], g_bike[2] = bike.pos[2]; }
+    else      { g_bike[0] = NAN; g_pet3dNameOk.store(false); return; }
+    if (pick.ok) ++g_picks;
+    if (g_lock.vote(pick.ok ? pick.axes : -1))
+        Log("[pip3d] camera locked: GL = telemetry %s, eye %.2f m from the bike", coachline::AxesName(coachline::AxesAt(pick.axes)).c_str(), pick.dist);
+    const int locked = g_lock.locked();
+    static ULONGLONG diagMs = 0;
+    if (g_diag && locked >= 0 && pick.ok && pick.axes == locked && now - diagMs >= 2000) {
+        diagMs = now;
+        coachline::Mat4 vi;
+        const coachline::Axes ax = coachline::AxesAt(locked);
+        if (coachline::Inverse(pick.view, vi)) {
+            GLint sw = 0; glGetIntegerv(GL_DEPTH_FUNC, &sw);
+            GLfloat dr[2] = {0, 0}; glGetFloatv(GL_DEPTH_RANGE, dr);
+            Log("[pip3d.dbg] depth func world 0x%x swap 0x%x range %.2f..%.2f bikeLoadSearch", (unsigned)g_worldDepthFunc, (unsigned)sw, dr[0], dr[1]);
+            Log("[pip3d.dbg] tele pos %.3f %.3f %.3f vel %.2f %.2f %.2f rot %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f loads %zu eye %.2f",
+                bike.pos[0], bike.pos[1], bike.pos[2], bike.vel[0], bike.vel[1], bike.vel[2], bike.rot[0], bike.rot[1], bike.rot[2],
+                bike.rot[3], bike.rot[4], bike.rot[5], bike.rot[6], bike.rot[7], bike.rot[8], g_frameLoads.size(), pick.dist);
+            float gx, gy, gz; ax.apply(bike.pos[0], bike.pos[1], bike.pos[2], gx, gy, gz);
+            int n = 0;
+            for (size_t i = 0; i < g_frameLoads.size() && n < 24; ++i) {
+                const coachline::Mat4 mw = coachline::Mul(vi, g_frameLoads[i]);   // model -> GL world
+                const float dx = mw.m[12] - gx, dy = mw.m[13] - gy, dz = mw.m[14] - gz;
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (!(d < 2.5f)) continue;
+                ++n;
+                Log("[pip3d.dbg]  #%zu d %.3f off(GL) %.3f %.3f %.3f X %.3f %.3f %.3f Y %.3f %.3f %.3f Z %.3f %.3f %.3f", i, d, dx, dy, dz,
+                    mw.m[0], mw.m[1], mw.m[2], mw.m[4], mw.m[5], mw.m[6], mw.m[8], mw.m[9], mw.m[10]);
+            }
+        }
+    }
+    if (locked < 0 || !pick.ok || pick.axes != locked) { g_frameLoads.clear(); g_frameProjs.clear(); g_pet3dNameOk.store(false); return; }
+    const coachline::Axes ax = coachline::AxesAt(locked);
+    const pip3d::Frame frame = pip3d::BikeFrame(bike.rot);
+
+    // The bike's own model matrix as the game drew it this frame: the load whose object sits
+    // nearest the telemetry position (within 3 m: the render can trail the physics) with the
+    // bike's orientation (its Y along the bike's up, its -Z along forward). Drawn through it, Pip
+    // stays on the bike the screen shows, with no lag; the telemetry only says which object.
+    int bikeLoad = -1;
+    {
+        coachline::Mat4 vi;
+        if (coachline::Inverse(pick.view, vi)) {
+            float gx, gy, gz, ux, uy, uz, fx, fy, fz;
+            ax.apply(bike.pos[0], bike.pos[1], bike.pos[2], gx, gy, gz);
+            ax.apply(frame.up.x, frame.up.y, frame.up.z, ux, uy, uz);
+            ax.apply(frame.fwd.x, frame.fwd.y, frame.fwd.z, fx, fy, fz);
+            float best = 3.0f;
+            for (size_t i = 0; i < g_frameLoads.size(); ++i) {
+                const float* L = g_frameLoads[i].m;
+                const float* V = vi.m;
+                auto col = [&](int c, float w, float* o) {   // vi * (L column c)
+                    for (int r = 0; r < 3; ++r)
+                        o[r] = V[0 * 4 + r] * L[c * 4 + 0] + V[1 * 4 + r] * L[c * 4 + 1] + V[2 * 4 + r] * L[c * 4 + 2] + V[3 * 4 + r] * w;
+                };
+                float o[3]; col(3, 1.0f, o);
+                const float d = std::sqrt((o[0] - gx) * (o[0] - gx) + (o[1] - gy) * (o[1] - gy) + (o[2] - gz) * (o[2] - gz));
+                if (!(d < best)) continue;
+                float y[3], z[3]; col(1, 0.0f, y); col(2, 0.0f, z);
+                const float ly = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]), lz = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+                if (!(ly > 0.9f && ly < 1.1f && lz > 0.9f && lz < 1.1f)) continue;   // unscaled, like the bike
+                if ((y[0] * ux + y[1] * uy + y[2] * uz) / ly < 0.8f) continue;
+                if ((z[0] * fx + z[1] * fy + z[2] * fz) / lz > -0.8f) continue;   // the bike's -Z is forward
+                best = d, bikeLoad = (int)i;
+            }
+        }
+    }
+
+    // Pip's pose: the 2D Pip's mood plus the 3D extras.
+    static petride::Mood mood;
+    static pip3d::Motion motion;
+    static ULONGLONG lastMs = 0;
+    const float dt = lastMs ? (float)(now - lastMs) / 1000.0f : 0.0f;
+    lastMs = now;
+    petride::Sample ps;
+    { std::lock_guard<std::mutex> lk(g_petMutex); ps = g_petSample; }
+    mood.step(ps, RidingNow(), dt);
+    // Turned round on the bars and the rear fender: its right is the bike's left there.
+    const float turnPip = pip3d::FacesBack(pip3d::MountFromCfg(g_petBike.load())) ? -turn : turn;
+    const pip3d::Pose pose = motion.step(mood, turnPip, ps.speed, dt);
+    static std::vector<pip3d::Tri> tris;
+    pip3d::BuildMesh(tris, g_petLook, pose);
+
+    const pip3d::Mount mount = pip3d::MountFromCfg(g_petBike.load());
+    // The modelview Pip is drawn with: on the bike's own matrix when found, else from the
+    // telemetry (the view, the axes, the bike's pose).
+    coachline::Mat4 mv;
+    // The projection: the one the bike itself was drawn with (the cockpit has its own near and far
+    // planes, so only its depth matches the bike's), else the camera's.
+    coachline::Mat4 drawProj = coachline::Mul(proj, extra);
+    if (bikeLoad >= 0) {
+        drawProj = g_frameProjs[(size_t)bikeLoad];
+        float local[16];
+        pip3d::ModelToBike(mount, g_petLook.size, local);
+        coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
+        mv = coachline::Mul(g_frameLoads[(size_t)bikeLoad], lm);
+        ++g_onBike;
+    } else {
+        float model[16];
+        pip3d::ModelToWorld(bike.pos, frame, mount, g_petLook.size, model);
+        coachline::Mat4 mm; std::memcpy(mm.m, model, sizeof(mm.m));
+        mv = coachline::Mul(coachline::Mul(pick.view, AxesMatrix(ax)), mm);
+        ++g_onTele;
+    }
+    g_frameLoads.clear();
+    g_frameProjs.clear();
+
+    // Its name on screen, for the Draw() list (BuildPetDrawList): the point above its head
+    // (1.35 Pip heights up, in Pip's own units) through the same matrices.
+    {
+        const float* M = mv.m;
+        const float hx = 0, hy = 1.35f, hz = 0;
+        const float ex = M[0] * hx + M[4] * hy + M[8] * hz + M[12], ey = M[1] * hx + M[5] * hy + M[9] * hz + M[13],
+                    ez = M[2] * hx + M[6] * hy + M[10] * hz + M[14];
+        coachline::Screen sc = coachline::Project(drawProj, coachline::Mat4{}, ex, ey, ez);
+        g_pet3dNameOk.store(sc.ok && sc.x > 0 && sc.x < 1 && sc.y > 0 && sc.y < 1);
+        g_pet3dNameX.store(sc.x); g_pet3dNameY.store(sc.y);
+    }
+
+    // Drawn into the window only, never an offscreen target (asked once a second).
+    if (now - checkMs >= 1000) {
+        checkMs = now;
+        GLint fb = 0;
+        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fb);
+        fbo = fb != 0;
+        while (glGetError() != GL_NO_ERROR) {}
+    }
+    if (fbo) return;
+    if (g_diag) {   // the depth buffer under Pip's middle against Pip's own depth there
+        static ULONGLONG dMs = 0;
+        if (now - dMs >= 2000) {
+            dMs = now;
+            const float* M = mv.m; const float* P = drawProj.m;
+            const float hy = 0.5f;
+            const float e[4] = {M[4] * hy + M[12], M[5] * hy + M[13], M[6] * hy + M[14], 1};
+            float c[4];
+            for (int r = 0; r < 4; ++r) c[r] = P[0 * 4 + r] * e[0] + P[1 * 4 + r] * e[1] + P[2 * 4 + r] * e[2] + P[3 * 4 + r] * e[3];
+            GLint vp[4] = {0, 0, 0, 0}; glGetIntegerv(GL_VIEWPORT, vp);
+            GLint bits = 0; glGetIntegerv(GL_DEPTH_BITS, &bits);
+            if (c[3] > 0) {
+                const float nx = c[0] / c[3], ny = c[1] / c[3], nz = c[2] / c[3];
+                const int px = vp[0] + (int)((nx * 0.5f + 0.5f) * vp[2]), py = vp[1] + (int)((ny * 0.5f + 0.5f) * vp[3]);
+                GLfloat d = -1; glReadPixels(px, py, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &d);
+                Log("[pip3d.dbg] depth at Pip (%d,%d): buffer %.6f pip %.6f (w %.3f m) bits %d vp %d %d %d %d", px, py, d, nz * 0.5f + 0.5f, c[3], bits, vp[0], vp[1], vp[2], vp[3]);
+            }
+            while (glGetError() != GL_NO_ERROR) {}
+        }
+    }
+
+    g_own = true;
+    GLint prog = 0, depthFunc = GL_LEQUAL, activeTex = 0x84C0;
+    glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &prog);
+    glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    if (p_activeTexture) glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &activeTex);
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT | GL_LIGHTING_BIT |
+                 GL_CURRENT_BIT | GL_TEXTURE_BIT | GL_TRANSFORM_BIT);
+    if (p_useProgram) p_useProgram(0);
+    if (p_activeTexture)
+        for (int u = 3; u >= 0; --u) { p_activeTexture(0x84C0 + u); glDisable(GL_TEXTURE_2D); }
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_FOG); glDisable(GL_ALPHA_TEST);
+    glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glDisable(GL_SCISSOR_TEST);
+    if (g_diagLevel == 2) glDisable(GL_DEPTH_TEST); else glEnable(GL_DEPTH_TEST);
+    // The game's depth test, reversed or not, so the bike and the rider cover Pip where they should.
+    glDepthFunc(depthFunc == GL_GREATER || depthFunc == GL_GEQUAL ? GL_GEQUAL : GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -4.0f);   // a hair toward the camera: never lost in the bar it stands on
+    o_mode(GL_PROJECTION); glPushMatrix(); o_loadf(drawProj.m);
+    o_mode(GL_MODELVIEW);  glPushMatrix(); o_loadf(mv.m);
+    glBegin(GL_TRIANGLES);
+    for (const pip3d::Tri& t : tris) {
+        glColor3ub((GLubyte)(t.rgb >> 16), (GLubyte)(t.rgb >> 8), (GLubyte)t.rgb);
+        glVertex3f(t.a.x, t.a.y, t.a.z); glVertex3f(t.b.x, t.b.y, t.b.z); glVertex3f(t.c.x, t.c.y, t.c.z);
+    }
+    glEnd();
+    o_mode(GL_MODELVIEW);  glPopMatrix();
+    o_mode(GL_PROJECTION); glPopMatrix();
+    glPopAttrib();
+    if (p_activeTexture) p_activeTexture((GLenum)activeTex);
+    if (p_useProgram) p_useProgram((GLuint)prog);
+    g_own = false;
+    if ((++g_drawn % 600) == 1)
+        Log("[pip3d] drawn %u frames (%u on the bike's own matrix, %u from telemetry; %u camera picks), %zu triangles, eye %.2f m",
+            g_drawn, g_onBike, g_onTele, g_picks, tris.size(), pick.dist);
+}
+}  // namespace pip3dgl
+
+static void Pip3dTelemetry(const void* data, int size) { pip3dgl::Telemetry(data, size); }
+
 BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
     Tick();
     // Draw the GL overlay only when the sanctioned Draw() path is NOT feeding the
@@ -8206,6 +8639,7 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         glGetIntegerv(GL_VIEWPORT, vp);
         if (vp[2] > 0 && vp[3] > 0) g_screenAspect.store((float)vp[2] / (float)vp[3]);
     }
+    if (g_petBike.load() != 0) pip3dgl::Swap(hdc);   // Pip on the bike: part of the world, graded with it
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded
     if (now == lastDraw) DrawOverlay(hdc);
     lastDraw = now;
@@ -10092,6 +10526,7 @@ __declspec(dllexport) void RunTelemetry(void* _pData, int _iDataSize, float _fTi
     LtSample(_fTime, _fPos);
     petride::Sample ps;
     if (petride::Read(_pData, _iDataSize, &ps)) { std::lock_guard<std::mutex> lk(g_petMutex); g_petSample = ps; }
+    if (g_petBike.load() != 0) Pip3dTelemetry(_pData, _iDataSize);
 }
 // Every vehicle's live world position + yaw, once per update. The radar + outlines.
 __declspec(dllexport) void RaceTrackPosition(int _iNumVehicles, void* _pArray, int _iElemSize) {

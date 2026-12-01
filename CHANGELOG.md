@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-01 - v0.58.0
+
+Pip rides on your bike.
+
+### Added
+- **Pip on the bike, in 3D.** Pick "Rides on: Bars / Front fender / Rear fender" in MXB App
+  (Settings > Appearance > Pip, 0.20.21 or newer) and Pip rides along as a small 3D chicken on
+  your own bike, with your colour, hat, size and name. It bounces when you land, flaps in the air,
+  leans and holds on in turns, and nods off when you stop. On the bars it faces you, on the rear
+  fender it faces the chase camera. Only you see it. Under 600 triangles, drawn once a frame.
+
 ## 2026-12-01 - v0.57.0
 
 Put Pip anywhere.

@@ -172,6 +172,8 @@ static void SessionClear() {
 #include "cmdchannel.h" // MXB App command files: which one is new, and what it says
 #include "version.h"    // FROSTMOD_VERSION
 #include "petride.h"    // riding vs paused (the panel waits for Esc) + Pip riding along
+#include "dyncam.h"     // camon=1: the dynamic first-person camera (F8 > C, MXB App's Camera section)
+#include <Xinput.h>     // XINPUT_STATE (the camera's right-stick look; xinput is loaded at run time)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
 
@@ -4744,6 +4746,9 @@ static void ProtTick();                     // PROTECTION section: write what wa
 // shaders=1 and its strengths (SHADERS section, src/shaderup.h); off by default. Read once at
 // load; F8 > S and the A/B key change it, and the live state, on the render thread only.
 static shaderup::Config  g_suCfg;
+// camon=, camx=, ... (DYNAMIC CAMERA section, src/dyncam.h). Read at load, then re-read when
+// MXB App changes the file; F8 > C changes it live. Render thread after load.
+static dyncam::Config    g_camCfg;
 // shaderkey=: the live A/B key (upgraded <-> the game's own shading). Ctrl+Shift+S unless set.
 static frostmod::hotkey::Hotkey SuDefaultKey() {
     frostmod::hotkey::Hotkey k; k.vk = 'S'; k.ctrl = true; k.shift = true; return k;
@@ -4795,6 +4800,7 @@ static void SaveOverlaySettings() {
     if (!guards::animguard_on.load()) fprintf(f, "animguard=0\n");
     if (!guards::nanrecover_on.load()) fprintf(f, "nanrecover=0\n");
     fputs(shaderup::CfgLines(g_suCfg).c_str(), f);
+    fputs(dyncam::CfgLines(g_camCfg).c_str(), f);
     if (frostmod::hotkey::Unpack(g_suKey.load()) != SuDefaultKey()) {
         char sk[48]; frostmod::hotkey::Format(frostmod::hotkey::Unpack(g_suKey.load()), sk, sizeof(sk));
         fprintf(f, "shaderkey=%s\n", sk);
@@ -4808,6 +4814,7 @@ static void LoadOverlaySettings() {
     while (fgets(line, sizeof(line), f)) {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
+        else if (dyncam::ParseCfgLine(line, g_camCfg)) {}
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store(v >= 0 && v < petride::kCorners ? v : 0);
         else if (petride::ParseLookLine(line, g_petLook)) {}
         else if (sscanf_s(line, "gfxwatch=%d", &v) == 1) g_gfxWatch.store(v == 1);
@@ -4965,6 +4972,502 @@ static void SessionPublish() {
     frostmod::session::EndWrite(*block);
 }
 
+// ===========================================================================
+// DYNAMIC CAMERA (src/dyncam.h) - camon=1, off by default. F8 > C in the pause menu tweaks it
+// live; MXB App's Camera section writes the same keys, and a change to the file is picked up
+// within a second.
+//
+// What goes in: opengl32's glMatrixMode, glLoadIdentity, glLoadMatrixf/d, glMultMatrixf,
+// glScalef, glFrustum, glOrtho and glPush/PopMatrix, the first time the camera is turned on.
+// Every hook forwards to the original. The only arguments changed: a GL_MODELVIEW load in the
+// world pass of a first-person frame goes on as D * m (dyncam.h, "WHERE THE CAMERA IS"), and
+// with camfov= the world pass's glFrustum is widened in place. Nothing in the game's memory
+// is written. Off, or in any other view, every hook is a compare and a jump.
+// ===========================================================================
+static std::atomic<bool> g_camOpen{false};   // the F8 > C panel
+namespace camfp {
+using Mode_t     = void(APIENTRY*)(GLenum);
+using Loadf_t    = void(APIENTRY*)(const GLfloat*);
+using Loadd_t    = void(APIENTRY*)(const GLdouble*);
+using Void_t     = void(APIENTRY*)();
+using Scalef_t   = void(APIENTRY*)(GLfloat, GLfloat, GLfloat);
+using Frustum_t  = void(APIENTRY*)(GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble);
+Mode_t    oMode = nullptr;
+Void_t    oIdentity = nullptr, oPush = nullptr, oPop = nullptr;
+Loadf_t   oLoadf = nullptr, oMultf = nullptr;
+Loadd_t   oLoadd = nullptr;
+Scalef_t  oScalef = nullptr;
+Frustum_t oFrustum = nullptr, oOrtho = nullptr;
+
+bool  tried = false, hooked = false;
+DWORD thread = 0;               // the thread that presents frames
+// The pass, followed on the render thread only.
+GLenum mode = GL_MODELVIEW;
+struct Pass { bool world = false, flip = false; };
+Pass   pass;
+Pass   stack[16];
+int    depth = 0;
+// This frame's decision, made at the swap before it.
+bool  apply = false;            // first person and on: world loads get D
+float dNo[16], dFlip[16];       // D for an eye looking down -z, and down +z
+float fov = 0;                  // camfov for this frame's frustum, 0 = the game's
+// The first-person test, from the original loads.
+float bikeGl[3] = {0, 0, 1e9f}; // the bike, telemetry world (render-thread copy)
+bool  haveBike = false;
+float minEye = 1e9f;            // this frame's nearest eye to the bike
+bool  fp = false;               // the verdict with hysteresis
+int   fpIn = 0, fpOut = 0;
+unsigned nLoads = 0, nMoved = 0;
+// The telemetry, from the game's data thread.
+std::mutex      mtx;
+dyncam::Bike    bike;
+ULONGLONG       bikeMs = 0;
+dyncam::Rig     rig;
+dyncam::Pose    pose;
+LARGE_INTEGER   lastQpc = {};
+
+inline bool Mine() { return GetCurrentThreadId() == thread; }
+
+void APIENTRY hkMode(GLenum m) {
+    if (Mine()) mode = m;
+    oMode(m);
+}
+void APIENTRY hkIdentity() {
+    if (mode == GL_PROJECTION && Mine()) pass = Pass{};
+    oIdentity();
+}
+void APIENTRY hkPush() {
+    if (mode == GL_PROJECTION && Mine() && depth < 16) stack[depth++] = pass;
+    oPush();
+}
+void APIENTRY hkPop() {
+    if (mode == GL_PROJECTION && Mine() && depth > 0) pass = stack[--depth];
+    oPop();
+}
+void APIENTRY hkFrustum(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f) {
+    if (mode == GL_PROJECTION && Mine()) {
+        const double w = r - l, h = t - b;
+        pass.world = h != 0 && std::fabs(std::fabs(w / h) - 1) > 0.05;
+        pass.flip  = false;
+        if (pass.world && apply && fov > 0) dyncam::WidenFrustum(l, r, b, t, n, fov);
+    }
+    oFrustum(l, r, b, t, n, f);
+}
+void APIENTRY hkOrtho(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f) {
+    if (mode == GL_PROJECTION && Mine()) pass = Pass{};
+    oOrtho(l, r, b, t, n, f);
+}
+void APIENTRY hkScalef(GLfloat x, GLfloat y, GLfloat z) {
+    if (mode == GL_PROJECTION && pass.world && z < 0 && Mine()) pass.flip = !pass.flip;
+    oScalef(x, y, z);
+}
+void APIENTRY hkMultf(const GLfloat* m) {
+    // The game's constant z flip, multiplied onto the frustum.
+    if (m && mode == GL_PROJECTION && pass.world && Mine() && m[10] < 0 && m[0] > 0 && m[5] > 0 &&
+        m[1] == 0 && m[2] == 0 && m[4] == 0 && m[6] == 0 && m[8] == 0 && m[9] == 0 &&
+        m[12] == 0 && m[13] == 0 && m[14] == 0)
+        pass.flip = !pass.flip;
+    oMultf(m);
+}
+/// A load: on GL_PROJECTION it says which pass this is; on GL_MODELVIEW in the world pass it
+/// is watched for the first-person eye and, in a first-person frame, moved by D.
+inline const GLfloat* Load(const GLfloat* m, GLfloat* out) {
+    if (!m || !Mine()) return m;
+    if (mode == GL_PROJECTION) {
+        bool flip = false;
+        pass.world = dyncam::WorldProjection(m, &flip);
+        pass.flip  = flip;
+        return m;
+    }
+    if (mode != GL_MODELVIEW || !pass.world) return m;
+    ++nLoads;
+    if (haveBike && minEye > 0.2f) {
+        const float e = dyncam::EyeToBike(m, bikeGl);
+        if (e < minEye) minEye = e;
+    }
+    if (!apply) return m;
+    dyncam::Mul(pass.flip ? dFlip : dNo, m, out);
+    ++nMoved;
+    return out;
+}
+void APIENTRY hkLoadf(const GLfloat* m) {
+    GLfloat t[16];
+    oLoadf(Load(m, t));
+}
+void APIENTRY hkLoadd(const GLdouble* m) {
+    if (m && Mine() && (mode == GL_PROJECTION || (mode == GL_MODELVIEW && pass.world))) {
+        GLfloat f[16], t[16];
+        for (int i = 0; i < 16; ++i) f[i] = GLfloat(m[i]);
+        const GLfloat* r = Load(f, t);
+        if (r == t) {
+            GLdouble d[16];
+            for (int i = 0; i < 16; ++i) d[i] = t[i];
+            oLoadd(d);
+            return;
+        }
+    }
+    oLoadd(m);
+}
+
+/// The hooks, once, the first time the camera is on. On the render thread.
+void EnsureHooks() {
+    if (tried) return;
+    tried = true;
+    HMODULE gl = GetModuleHandleA("opengl32.dll");
+    if (!gl) { Log("[cam] opengl32.dll is not loaded - the camera stays the game's"); return; }
+    struct H { const char* name; void* d; void** o; } hs[] = {
+        {"glMatrixMode", (void*)&hkMode, (void**)&oMode},
+        {"glLoadIdentity", (void*)&hkIdentity, (void**)&oIdentity},
+        {"glPushMatrix", (void*)&hkPush, (void**)&oPush},
+        {"glPopMatrix", (void*)&hkPop, (void**)&oPop},
+        {"glFrustum", (void*)&hkFrustum, (void**)&oFrustum},
+        {"glOrtho", (void*)&hkOrtho, (void**)&oOrtho},
+        {"glScalef", (void*)&hkScalef, (void**)&oScalef},
+        {"glMultMatrixf", (void*)&hkMultf, (void**)&oMultf},
+        {"glLoadMatrixd", (void*)&hkLoadd, (void**)&oLoadd},
+        {"glLoadMatrixf", (void*)&hkLoadf, (void**)&oLoadf},   // last: the one that moves the view
+    };
+    int ok = 0;
+    for (const H& h : hs) {
+        void* p = (void*)GetProcAddress(gl, h.name);
+        char label[64];
+        sprintf_s(label, "camera opengl32!%s", h.name);
+        if (p && InstallHook(p, h.d, h.o, label)) ++ok;
+        else break;   // in order: the view is never moved without the pass being followed
+    }
+    hooked = ok == (int)(sizeof(hs) / sizeof(hs[0]));
+    Log("[cam] %s", hooked ? "hooks in: the first-person view follows F8 > C / MXB App's Camera settings"
+                           : "not every hook went in - the camera stays the game's");
+}
+
+// ---- OpenTrack: UDP on 127.0.0.1 only ----------------------------------------
+using socket_t      = SOCKET(WSAAPI*)(int, int, int);
+using bind_t        = int(WSAAPI*)(SOCKET, const sockaddr*, int);
+using ioctl_t       = int(WSAAPI*)(SOCKET, long, u_long*);
+using recvfrom2_t   = int(WSAAPI*)(SOCKET, char*, int, int, sockaddr*, int*);
+using close_t       = int(WSAAPI*)(SOCKET);
+using startup_t     = int(WSAAPI*)(WORD, LPWSADATA);
+SOCKET   otSock = INVALID_SOCKET;
+int      otPort = 0;
+ULONGLONG otRetry = 0, otLastMs = 0;
+dyncam::HeadPose ot;
+unsigned otPackets = 0;
+recvfrom2_t pRecv = nullptr;
+close_t     pClose = nullptr;
+
+void OtClose() {
+    if (otSock != INVALID_SOCKET && pClose) pClose(otSock);
+    if (otSock != INVALID_SOCKET) Log("[cam] OpenTrack: stopped listening on 127.0.0.1:%d", otPort);
+    otSock = INVALID_SOCKET;
+    otPort = 0;
+}
+void OtOpen(int port) {
+    HMODULE ws = LoadLibraryA("ws2_32.dll");
+    if (!ws) return;
+    auto pStartup = (startup_t)(void*)GetProcAddress(ws, "WSAStartup");
+    auto pSocket  = (socket_t)(void*)GetProcAddress(ws, "socket");
+    auto pBind    = (bind_t)(void*)GetProcAddress(ws, "bind");
+    auto pIoctl   = (ioctl_t)(void*)GetProcAddress(ws, "ioctlsocket");
+    pRecv  = (recvfrom2_t)(void*)GetProcAddress(ws, "recvfrom");
+    pClose = (close_t)(void*)GetProcAddress(ws, "closesocket");
+    if (!pStartup || !pSocket || !pBind || !pIoctl || !pRecv || !pClose) return;
+    WSADATA wd;
+    if (pStartup(MAKEWORD(2, 2), &wd) != 0) return;
+    SOCKET s = pSocket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return;
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port   = _byteswap_ushort((u_short)port);   // network order, without ws2_32's htons
+    a.sin_addr.s_addr = _byteswap_ulong(0x7F000001u);  // 127.0.0.1 only: no other interface, no firewall prompt
+    u_long nb = 1;
+    if (pBind(s, (sockaddr*)&a, sizeof(a)) != 0 || pIoctl(s, FIONBIO, &nb) != 0) {
+        pClose(s);
+        Log("[cam] OpenTrack: 127.0.0.1:%d is taken - retrying every 5 s", port);
+        return;
+    }
+    otSock = s;
+    otPort = port;
+    Log("[cam] OpenTrack: listening on 127.0.0.1:%d (UDP over network)", port);
+}
+/// The newest head pose, if one came in the last half second.
+bool OtPoll(const dyncam::Config& c, dyncam::HeadPose* out) {
+    const ULONGLONG now = GetTickCount64();
+    if (!c.on || !c.opentrack) { OtClose(); return false; }
+    if (otSock != INVALID_SOCKET && otPort != c.otport) OtClose();
+    if (otSock == INVALID_SOCKET) {
+        if (now < otRetry) return false;
+        otRetry = now + 5000;
+        OtOpen(c.otport);
+        if (otSock == INVALID_SOCKET) return false;
+    }
+    char buf[256];
+    for (int i = 0; i < 64; ++i) {
+        const int n = pRecv(otSock, buf, sizeof(buf), 0, nullptr, nullptr);
+        if (n <= 0) break;
+        dyncam::HeadPose p;
+        if (dyncam::ParseOpenTrack(buf, n, &p)) {
+            ot = p;
+            otLastMs = now;
+            if (otPackets++ == 0) Log("[cam] OpenTrack: first head pose received");
+        }
+    }
+    if (now - otLastMs > 500) return false;
+    *out = ot;
+    return true;
+}
+
+// ---- look: right stick or mouse (right button held) -------------------------
+using XInputGetState_t = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+XInputGetState_t xget = nullptr;
+bool xtried = false;
+float mouseX = 0, mouseY = 0;
+POINT lastCur = {};
+bool  mouseHeld = false;
+void LookInput(const dyncam::Config& c, float* lx, float* ly) {
+    *lx = *ly = 0;
+    if (c.look == dyncam::LOOK_STICK) {
+        if (!xtried) {
+            xtried = true;
+            HMODULE m = LoadLibraryA("xinput1_4.dll");
+            if (!m) m = LoadLibraryA("xinput9_1_0.dll");
+            if (m) xget = (XInputGetState_t)(void*)GetProcAddress(m, "XInputGetState");
+        }
+        if (!xget) return;
+        for (DWORD i = 0; i < 4; ++i) {
+            XINPUT_STATE st = {};
+            if (xget(i, &st) != ERROR_SUCCESS) continue;
+            auto axis = [](SHORT v) {
+                float f = v / 32767.0f;
+                const float dz = 0.15f;
+                if (std::fabs(f) < dz) return 0.0f;
+                f = (std::fabs(f) - dz) / (1 - dz) * (f < 0 ? -1 : 1);
+                return dyncam::Clamp(f, -1, 1);
+            };
+            *lx = axis(st.Gamepad.sThumbRX);
+            *ly = axis(st.Gamepad.sThumbRY);
+            return;
+        }
+    } else if (c.look == dyncam::LOOK_MOUSE) {
+        POINT p;
+        const bool held = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0 && GetCursorPos(&p);
+        if (held) {
+            if (mouseHeld) {
+                mouseX = dyncam::Clamp(mouseX + (p.x - lastCur.x) / 300.0f, -1, 1);
+                mouseY = dyncam::Clamp(mouseY - (p.y - lastCur.y) / 300.0f, -1, 1);
+            }
+            lastCur = p;
+        } else {
+            mouseX = mouseY = 0;   // let go: back to straight ahead (smoothed)
+        }
+        mouseHeld = held;
+        *lx = mouseX, *ly = mouseY;
+    }
+}
+}  // namespace camfp
+
+/// RunTelemetry: the bike as the game reports it.
+static void CamTelemetry(const void* data, int size) {
+    dyncam::Bike b;
+    if (!dyncam::ReadBike(data, size, &b)) return;
+    std::lock_guard<std::mutex> lk(camfp::mtx);
+    camfp::bike   = b;
+    camfp::bikeMs = GetTickCount64();
+}
+
+// The cfg file changing under us (MXB App's Camera section): the camera's keys re-read.
+static ULONGLONG g_camFileCheck = 0;
+static FILETIME  g_camFileTime = {};
+static bool      g_camDirty = false;
+static ULONGLONG g_camDirtyMs = 0;
+static FILETIME CamFileTime() {
+    char p[MAX_PATH]; OverlaySettingsPath(p, sizeof(p));
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (!p[0] || !GetFileAttributesExA(p, GetFileExInfoStandard, &fa)) return FILETIME{};
+    return fa.ftLastWriteTime;
+}
+static void CamSave() {
+    SaveOverlaySettings();
+    g_camFileTime = CamFileTime();
+    g_camDirty = false;
+}
+static void CamReloadFromFile() {
+    char p[MAX_PATH]; OverlaySettingsPath(p, sizeof(p)); if (!p[0]) return;
+    FILE* f = nullptr; if (fopen_s(&f, p, "r") || !f) return;
+    dyncam::Config c;
+    c.debug = g_camCfg.debug;
+    char line[128];
+    while (fgets(line, sizeof(line), f)) dyncam::ParseCfgLine(line, c);
+    fclose(f);
+    if (c != g_camCfg) {
+        Log("[cam] settings changed on disk (MXB App): %s", c.on ? "on" : "off");
+        g_camCfg = c;
+    }
+}
+
+/// Once a frame, at the swap, on the render thread: decide the next frame's camera.
+static void CamFrame() {
+    using namespace camfp;
+    thread = GetCurrentThreadId();
+    const ULONGLONG now = GetTickCount64();
+    if (now >= g_camFileCheck) {
+        g_camFileCheck = now + 1000;
+        const FILETIME ft = CamFileTime();
+        if (CompareFileTime(&ft, &g_camFileTime) != 0) {
+            const bool first = g_camFileTime.dwLowDateTime == 0 && g_camFileTime.dwHighDateTime == 0;
+            g_camFileTime = ft;
+            if (!first && !g_camDirty) CamReloadFromFile();
+        }
+    }
+    if (g_camDirty && now - g_camDirtyMs > 600) CamSave();
+    const dyncam::Config c = g_camCfg;
+    if (c.on) EnsureHooks();
+    // The verdict on the frame just drawn: was its eye at the rider's head?
+    // A swap with no world pass (a menu, a second present of one frame) says nothing either way.
+    const float seen = minEye;
+    const unsigned loads = nLoads, moved = nMoved;
+    if (loads > 0) {
+        if (seen < dyncam::kFirstPersonM) { fpOut = 0; if (!fp && ++fpIn >= 2) { fp = true; Log("[cam] first-person view (eye %.2f m from the bike): the camera settings apply", seen); } }
+        else { fpIn = 0; if (fp && ++fpOut >= 3) { fp = false; Log("[cam] left the first-person view (nearest eye %.1f m): the game's camera", seen < 1e8f ? seen : -1.0f); } }
+    }
+    minEye = 1e9f;
+    nLoads = nMoved = 0;
+    pass = Pass{};
+    depth = 0;
+    // Time and input.
+    LARGE_INTEGER q, fq;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&fq);
+    float dt = lastQpc.QuadPart ? float(double(q.QuadPart - lastQpc.QuadPart) / double(fq.QuadPart)) : 0;
+    lastQpc = q;
+    dyncam::Input in;
+    in.dt = dt;
+    {
+        std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
+        if (lk.owns_lock() && bikeMs) {
+            in.bike = bike;
+            haveBike = true;
+            bikeGl[0] = bike.pos[0], bikeGl[1] = bike.pos[1], bikeGl[2] = bike.pos[2];
+            in.have_bike = now - bikeMs <= petride::kTelemetryFreshMs;
+        }
+    }
+    if (!c.on || !hooked) {
+        apply = false;
+        rig.reset();
+        OtPoll(c, &in.ot);   // closes the socket when off
+        return;
+    }
+    LookInput(c, &in.look_x, &in.look_y);
+    in.have_ot = OtPoll(c, &in.ot);
+    pose = rig.step(c, in);
+    dyncam::EyeDelta(pose, false, dNo);
+    dyncam::EyeDelta(pose, true, dFlip);
+    fov   = c.fov;
+    apply = fp && (!dyncam::Identity(pose) || c.fov > 0);
+    if (c.debug) {
+        static ULONGLONG next = 0;
+        if (now >= next) {
+            next = now + 1000;
+            Log("[cam] fp=%d eye=%.2f apply=%d loads=%u moved=%u | accel %.2f %.2f %.2f steer %.1f roll %.1f | "
+                "pose yaw %.1f pitch %.1f roll %.1f xyz %.3f %.3f %.3f | ot=%d look %.2f %.2f",
+                fp ? 1 : 0, seen < 1e8f ? seen : -1.0f, apply ? 1 : 0, loads, moved, in.bike.accel[0],
+                in.bike.accel[1], in.bike.accel[2], in.bike.steer, in.bike.roll, pose.yaw, pose.pitch,
+                pose.roll, pose.x, pose.y, pose.z, in.have_ot ? 1 : 0, in.look_x, in.look_y);
+        }
+    }
+}
+
+// ---- the F8 > C panel ---------------------------------------------------------
+enum CamRow { CR_ON, CR_PRESET, CR_Z, CR_Y, CR_X, CR_PITCH, CR_FOV, CR_STEER, CR_LEAN, CR_SMOOTH,
+              CR_MOTION, CR_LOOK, CR_LOOKDEG, CR_OT, CR_COUNT };
+static int g_camCursor = 0;
+static void OpenCam()  { g_camOpen.store(true); g_camCursor = 0; Log("[cam] panel opened"); }
+static void CloseCam() {
+    if (!g_camOpen.exchange(false)) return;
+    if (g_camDirty) CamSave();
+    Log("[cam] panel closed: %s", dyncam::CfgLines(g_camCfg).empty() ? "stock" : "saved");
+}
+static void CamStep(int row, int dir) {
+    dyncam::Config& c = g_camCfg;
+    auto f = [&](float& v, float step) { v += dir * step; };
+    switch (row) {
+    case CR_ON:      c.on = !c.on; break;
+    case CR_PRESET:  { int p = dyncam::PresetOf(c); p = p == dyncam::PRESET_CUSTOM ? (dir > 0 ? 0 : 2) : (p + dir + 3) % 3;
+                       dyncam::ApplyPreset(c, p); } break;
+    case CR_Z:       f(c.z, 0.01f); break;
+    case CR_Y:       f(c.y, 0.01f); break;
+    case CR_X:       f(c.x, 0.01f); break;
+    case CR_PITCH:   f(c.pitch, 1); break;
+    case CR_FOV:     if (c.fov == 0) c.fov = dir > 0 ? 70.0f : 0.0f;
+                     else { c.fov += dir; if (c.fov < 40) c.fov = 0; } break;
+    case CR_STEER:   f(c.steer, 0.05f); break;
+    case CR_LEAN:    f(c.lean, 0.05f); break;
+    case CR_SMOOTH:  f(c.smooth, 0.05f); break;
+    case CR_MOTION:  f(c.motion, 0.1f); break;
+    case CR_LOOK:    c.look = (c.look + dir + 3) % 3; break;
+    case CR_LOOKDEG: f(c.lookdeg, 5); break;
+    case CR_OT:      c.opentrack = !c.opentrack; break;
+    default: break;
+    }
+    // Rounded to the step so the file reads cleanly.
+    auto r = [](float& v, float s) { v = std::round(v / s) * s; };
+    r(c.x, 0.01f); r(c.y, 0.01f); r(c.z, 0.01f); r(c.steer, 0.05f); r(c.lean, 0.05f); r(c.smooth, 0.05f);
+    r(c.motion, 0.1f);
+    dyncam::Sanitize(c);
+    g_camDirty = true;
+    g_camDirtyMs = GetTickCount64();
+}
+// Keys while the panel is open: Up/Down row, Left/Right change (held: repeats), Esc close.
+static void HandleCamKeys() {
+    if (!g_camOpen.load()) return;
+    static bool pU, pD, pX;
+    static int  heldDir = 0;
+    static ULONGLONG nextRep = 0;
+    auto edge = [](int vk, bool& prev) {
+        const bool k = (GetAsyncKeyState(vk) & 0x8000) != 0;
+        const bool e = k && !prev; prev = k; return e;
+    };
+    if (edge(VK_UP, pU))   g_camCursor = (g_camCursor - 1 + CR_COUNT) % CR_COUNT;
+    if (edge(VK_DOWN, pD)) g_camCursor = (g_camCursor + 1) % CR_COUNT;
+    const bool l = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0, r = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+    const int dir = r && !l ? 1 : l && !r ? -1 : 0;
+    const ULONGLONG now = GetTickCount64();
+    if (dir == 0) heldDir = 0;
+    else if (dir != heldDir) { heldDir = dir; nextRep = now + 400; CamStep(g_camCursor, dir); }
+    else if (now >= nextRep && g_camCursor != CR_ON && g_camCursor != CR_OT && g_camCursor != CR_LOOK &&
+             g_camCursor != CR_PRESET) { nextRep = now + 60; CamStep(g_camCursor, dir); }
+    if (edge(VK_ESCAPE, pX)) CloseCam();
+}
+static int CamLines(char (*out)[160], int max) {
+    const dyncam::Config& c = g_camCfg;
+    int k = 0;
+    sprintf_s(out[k++], 160, "Camera   (first-person view; Shift+C to it)%s",
+              c.on && camfp::tried && !camfp::hooked ? "  - not available on this setup" : "");
+    static const char* const looks[] = {"off", "right stick", "mouse (hold right button)"};
+    char v[CR_COUNT][64];
+    sprintf_s(v[CR_ON], "%s", c.on ? "on" : "off");
+    sprintf_s(v[CR_PRESET], "%s", dyncam::PresetName(dyncam::PresetOf(c)));
+    sprintf_s(v[CR_Z], "%+.0f cm", c.z * 100);
+    sprintf_s(v[CR_Y], "%+.0f cm", c.y * 100);
+    sprintf_s(v[CR_X], "%+.0f cm", c.x * 100);
+    sprintf_s(v[CR_PITCH], "%+.0f deg", c.pitch);
+    if (c.fov > 0) sprintf_s(v[CR_FOV], "%.0f deg", c.fov); else sprintf_s(v[CR_FOV], "the game's");
+    sprintf_s(v[CR_STEER], "%.0f%%", c.steer * 100);
+    sprintf_s(v[CR_LEAN], "%.0f%%", c.lean * 100);
+    sprintf_s(v[CR_SMOOTH], "%.0f%%", c.smooth * 100);
+    sprintf_s(v[CR_MOTION], "%.0f%%", c.motion * 100);
+    sprintf_s(v[CR_LOOK], "%s", looks[c.look]);
+    sprintf_s(v[CR_LOOKDEG], "%.0f deg", c.lookdeg);
+    sprintf_s(v[CR_OT], c.opentrack ? "on (UDP 127.0.0.1:%d)" : "off", c.otport);
+    static const char* const names[CR_COUNT] = {
+        "Dynamic camera", "Preset", "Forward / back", "Up / down", "Left / right", "Pitch", "FOV",
+        "Look into turns", "Tilt with the bike", "Smoothing", "G-forces and bumps", "Look with",
+        "Look range", "OpenTrack"};
+    for (int i = 0; i < CR_COUNT && k < max - 1; ++i)
+        sprintf_s(out[k++], 160, "%s %-19s < %s >", i == g_camCursor ? ">" : " ", names[i], v[i]);
+    sprintf_s(out[k++], 160, "  Up/Down row   Left/Right change   Esc close");
+    return k;
+}
+
 // ---------------------------------------------------------------------------
 // in-game overlay - a corner hint drawn with immediate-mode GL inside the
 // wglSwapBuffers hook, plus the F8 menu and a transient post-reload status line.
@@ -5021,6 +5524,7 @@ static const MenuItem kMenu[] = {
     { '0', "Rebuild riders (new gear)", false, 9 },
     { 'K', "Change menu key",               false, 16 },
     { 'P', "Pet",                           false, 18 },
+    { 'C', "Camera",                        false, 19 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
     // Track list, Direct connect. Re-add a row here to expose one again.
 };
@@ -5042,6 +5546,8 @@ static void MenuRowText(int i, char* out, size_t n) {
     } else if (kMenu[i].action == 18) {              // the pet row shows where it sits
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
                   petride::CornerName((petride::Corner)g_petCorner.load()));
+    } else if (kMenu[i].action == 19) {              // the camera row shows on / off
+        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_camCfg.on ? "on" : "off");
     } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
     } else
@@ -5244,6 +5750,23 @@ static void DrawDirectConnect(int w, int h, int lh) {
 
 // The model-swap panel: two-level scrolled list. Level 0 lists bikes; level 1 lists the
 // chosen bike's variants with row 0 = the active one (green "(active)"). Switcher styling.
+static void DrawCamGL(int w, int h, int lh) {
+    (void)w;
+    char lines[18][160];
+    const int n = CamLines(lines, 18);
+    const int bw = 560, bh = n * lh + 8;
+    const int x0 = 10, x1 = x0 + bw, y1 = h - 10, y0 = y1 - bh;
+    glColor4f(0.04f, 0.05f, 0.08f, 0.90f);
+    FillRect(x0, y0, x1, y1);
+    int y = y1 - 17;
+    for (int i = 0; i < n; ++i) {
+        if (i - 1 == g_camCursor) { glColor4f(0.47f, 0.78f, 1.0f, 0.18f); FillRect(x0 + 4, y - 3, x1 - 4, y + lh - 4); }
+        if (i == 0) glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
+        else if (i == n - 1) glColor4f(0.6f, 0.66f, 0.76f, 1.0f);
+        else glColor4f(0.90f, 0.94f, 1.0f, 1.0f);
+        GlText(x0 + 8, y, lines[i]); y -= lh;
+    }
+}
 static void DrawChangeGL(int w, int h, int lh) {
     char lines[16][160];
     const int n = ChangeLines(lines, 16);
@@ -5616,7 +6139,7 @@ void DrawOverlay(HDC hdc) {
     // possible to hide the overlay and lose the way back to it.
     if (!g_overlayOn.load() && !g_menuOpen.load() && !g_reloadActive.load()
         && !g_trkOpen.load() && !g_swOpen.load() && !g_dcOpen.load() && !g_msOpen.load()
-        && !g_chOpen.load() && !MsgFeedLive()) return;
+        && !g_chOpen.load() && !g_camOpen.load() && !MsgFeedLive()) return;
 
     // glGetIntegerv is a round trip to the driver's worker thread (the CPU waits for the frame's
     // queued GL): the viewport is asked on the first frame and every 32nd, not each one (v0.48.2).
@@ -5666,7 +6189,9 @@ void DrawOverlay(HDC hdc) {
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     const int lh = 18;                           // line height
-    if (g_chOpen.load() && !reloading) {
+    if (g_camOpen.load() && !reloading) {
+        DrawCamGL(w, h, lh);
+    } else if (g_chOpen.load() && !reloading) {
         DrawChangeGL(w, h, lh);
     } else if (ms) {
         DrawModelSwap(w, h, lh);
@@ -5826,6 +6351,7 @@ static void ClosePanelsForRiding() {
     if (g_menuOpen.exchange(false)) Log("[overlay] riding - menu closed (it opens from the pause screen)");
     g_menuKeyCapture.store(false);
     if (g_chOpen.load()) CloseChange();
+    if (g_camOpen.load()) CloseCam();
     if (g_msOpen.load()) CloseModelSwap();
     if (g_trkOpen.load()) CloseTrackManager();
     if (g_swOpen.load()) CloseSwitcher();
@@ -5839,7 +6365,7 @@ static void BuildOverlayDrawLists() {
     if (RidingNow()) return;             // the panel is for the pause screen only
     if (!g_overlayOn.load() && !g_menuOpen.load() && !g_reloadActive.load()
         && !g_trkOpen.load() && !g_swOpen.load() && !g_dcOpen.load() && !g_msOpen.load()
-        && !g_chOpen.load()) return;
+        && !g_chOpen.load() && !g_camOpen.load()) return;
 
     // HUD overlays draw first (independent of the modal panel chain below), so the
     // panels' quads sit on top of them and both share the 64-quad budget.
@@ -5865,6 +6391,19 @@ static void BuildOverlayDrawLists() {
     const unsigned long cAmber = ToABGR(1.0f,  0.85f, 0.45f, 1.0f);
     const unsigned long cHi    = ToABGR(0.47f, 0.78f, 1.0f, 0.18f);
 
+    if (g_camOpen.load() && !reloading) {
+        char lines[18][160];
+        const int n = CamLines(lines, 18);
+        const float w = 0.44f, h = n * LH + 0.010f;
+        DQuad(MX, MY, MX + w, MY + h, cPanel);
+        float y = MY + 0.006f;
+        for (int i = 0; i < n; ++i) {
+            if (i - 1 == g_camCursor) DQuad(MX + 0.003f, y - 0.002f, MX + w - 0.003f, y + LH - 0.004f, cHi);
+            DText(MX + PADX, y, lines[i], i == 0 ? cBlue : i == n - 1 ? cGray : cWhite, FS);
+            y += LH;
+        }
+        return;
+    }
     if (g_chOpen.load() && !reloading) {
         char lines[16][160];
         const int n = ChangeLines(lines, 16);
@@ -6207,6 +6746,7 @@ void MenuAction(int d) {   // d = the row's action, not its key
     case 17: g_menuOpen.store(false); SuMenuToggle(); break;     // upgraded material shaders
     case 9: g_menuOpen.store(false); RebuildRiders(); break;   // EXPERIMENTAL
     case 10: g_menuOpen.store(false); ClearClean(); OpenChange(); break;   // change bike / gear
+    case 19: g_menuOpen.store(false); ClearClean(); OpenCam(); break;      // the dynamic camera
     // Menu stays open: the next key pressed is the new menu key (Tick), Esc cancels.
     // Menu stays open so the new place is visible in the row; walks the corners, then off.
     case 18: { const int c = (int)petride::NextCorner((petride::Corner)g_petCorner.load());
@@ -7698,6 +8238,7 @@ static void HangWatchStop(bool canBlock) {
 }
 
 void Tick() {
+    CamFrame();   // the dynamic camera: the next frame's view (before anything can return early)
     HangBeat();
     // Heartbeat: proves the render hook fires. No [tick] line in the log => the game
     // isn't calling the SwapBuffers we hooked, so F8 / reload can't run.
@@ -7866,7 +8407,9 @@ void Tick() {
     if (riding && menuKeyDown && !prevMenuKey) Log("[menu] menu key while riding - press Esc first");
     if (menuKeyDown && !prevMenuKey && !g_menuKeyCapture.load() && !riding) {
         ClearClean();                                    // never open something invisible
-        if (g_chOpen.load()) {
+        if (g_camOpen.load()) {
+            CloseCam();
+        } else if (g_chOpen.load()) {
             CloseChange(); Log("[change] panel closed (menu key)");
         } else if (g_msOpen.load()) {                    // the menu key also closes an open list
             CloseModelSwap(); Log("[model] model swap closed (menu key).");
@@ -8020,6 +8563,7 @@ void Tick() {
     }
 
     HandleChangeKeys();
+    HandleCamKeys();
     PollChange();
 
     // Bike model swap (F8 > 3): two-level list. Up/Down move (held-key repeat); Enter picks
@@ -10004,6 +10548,7 @@ __declspec(dllexport) void RunTelemetry(void* _pData, int _iDataSize, float _fTi
     RadStoreTelemetry(_pData, _iDataSize);
     g_lastTeleMs.store(GetTickCount64());
     LtSample(_fTime, _fPos);
+    CamTelemetry(_pData, _iDataSize);
     petride::Sample ps;
     if (petride::Read(_pData, _iDataSize, &ps)) { std::lock_guard<std::mutex> lk(g_petMutex); g_petSample = ps; }
 }

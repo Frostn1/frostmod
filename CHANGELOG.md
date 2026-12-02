@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-01 - v0.57.0
+
+A first-person camera that moves with you.
+
+### Added
+- **Dynamic first-person camera.** In the helmet view you can now move your eyes forward,
+  back, up, down and sideways, tilt the view up or down, and set your own field of view. The
+  view looks into turns as you steer and tilts with the bike, and your head moves with the
+  bike: it dips forward under braking, rocks back on the gas and drops on a landing or a big
+  bump. Three presets (Subtle, Racing, Cinematic) or your own mix, each with a strength
+  slider. Shift+C to a chase or TV view and the game's own camera is back; back to the helmet
+  and yours returns.
+- **Look around** with the right stick, or with the mouse while you hold the right button, in
+  any direction, up and down too.
+- **OpenTrack head tracking.** Set OpenTrack's output to "UDP over network", 127.0.0.1, port
+  4242, and your head moves the view. Off until you turn it on.
+- Set it all in MXB App (Settings > Camera), or in game from the pause menu: F8 > C, then
+  Up/Down to pick a row and Left/Right to change it. A change in the app shows in a running
+  game within a second.
+
 ## 2026-12-01 - v0.56.0
 
 Dress up Pip.

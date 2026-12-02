@@ -5301,10 +5301,45 @@ void OtOpen(int port) {
     otPort = port;
     Log("[cam] OpenTrack: listening on 127.0.0.1:%d (UDP over network)", port);
 }
-/// The newest head pose, if one came in the last half second.
+// OpenTrack's freetrack 2.0 output: the FT_SharedMem mapping, opened read only while it exists.
+HANDLE    ftMap = nullptr;
+const void* ftView = nullptr;
+ULONGLONG ftRetry = 0, ftLastMs = 0;
+int       ftLastId = INT_MIN;
+dyncam::HeadPose ftPose;
+void FtClose() {
+    if (ftView) UnmapViewOfFile(ftView);
+    if (ftMap) CloseHandle(ftMap);
+    ftView = nullptr, ftMap = nullptr, ftLastId = INT_MIN;
+}
+/// The freetrack pose, while its DataID keeps moving (the tracker is running).
+bool FtPoll(ULONGLONG now, dyncam::HeadPose* out) {
+    if (!ftView) {
+        if (now < ftRetry) return false;
+        ftRetry = now + 2000;
+        ftMap = OpenFileMappingA(FILE_MAP_READ, FALSE, "FT_SharedMem");
+        if (!ftMap) return false;
+        ftView = MapViewOfFile(ftMap, FILE_MAP_READ, 0, 0, 0);
+        if (!ftView) { CloseHandle(ftMap); ftMap = nullptr; return false; }
+        Log("[cam] OpenTrack: freetrack output found (FT_SharedMem)");
+    }
+    MEMORY_BASIC_INFORMATION mi = {};
+    if (!VirtualQuery(ftView, &mi, sizeof(mi)) || mi.RegionSize < 36) { FtClose(); return false; }
+    dyncam::HeadPose p;
+    int id = 0;
+    if (dyncam::ParseFreeTrack(ftView, 36, &p, &id) && id != ftLastId) {
+        if (ftLastId != INT_MIN) { ftPose = p; ftLastMs = now; }
+        ftLastId = id;
+    }
+    if (now - ftLastMs > 500) return false;
+    *out = ftPose;
+    return true;
+}
+/// The newest head pose from either OpenTrack output, if one came in the last half second.
 bool OtPoll(const dyncam::Config& c, dyncam::HeadPose* out) {
     const ULONGLONG now = GetTickCount64();
-    if (!c.on || !c.opentrack) { OtClose(); return false; }
+    if (!c.on || !c.opentrack) { OtClose(); FtClose(); return false; }
+    if (FtPoll(now, out)) return true;
     if (otSock != INVALID_SOCKET && otPort != c.otport) OtClose();
     if (otSock == INVALID_SOCKET) {
         if (now < otRetry) return false;
@@ -5569,7 +5604,7 @@ static int CamLines(char (*out)[160], int max) {
     sprintf_s(v[CR_MOTION], "%.0f%%", c.motion * 100);
     sprintf_s(v[CR_LOOK], "%s", looks[c.look]);
     sprintf_s(v[CR_LOOKDEG], "%.0f deg", c.lookdeg);
-    sprintf_s(v[CR_OT], c.opentrack ? "on (UDP 127.0.0.1:%d)" : "off", c.otport);
+    sprintf_s(v[CR_OT], c.opentrack ? "on (freetrack 2.0, or UDP 127.0.0.1:%d)" : "off", c.otport);
     static const char* const names[CR_COUNT] = {
         "Dynamic camera", "Preset", "Forward / back", "Up / down", "Left / right", "Pitch", "FOV",
         "Look into turns", "Tilt with the bike", "Smoothing", "G-forces and bumps", "Look with",

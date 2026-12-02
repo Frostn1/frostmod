@@ -60,6 +60,13 @@ static void OpenTrack_() {
     CHECK(!ParseOpenTrack(d, 47, &p), "short refused");
     d[3] = NAN;
     CHECK(!ParseOpenTrack(d, 48, &p), "nan refused");
+    // FreeTrack: radians and millimetres, yaw and pitch negated by OpenTrack.
+    struct { int id, w, h; float yaw, pitch, roll, x, y, z; } ft = {7, 0, 0, -0.5236f, 0.1745f, 0.0873f, 10, -20, 30};
+    int id = 0;
+    CHECK(ParseFreeTrack(&ft, sizeof(ft), &p, &id) && id == 7, "freetrack parses");
+    CHECK(Close(p.yaw, 30, 0.05f) && Close(p.pitch, -10, 0.05f) && Close(p.roll, 5, 0.05f), "freetrack angles: %f %f %f", p.yaw, p.pitch, p.roll);
+    CHECK(Close(p.x, 0.01f) && Close(p.y, -0.02f) && Close(p.z, 0.03f), "freetrack mm to m");
+    CHECK(!ParseFreeTrack(&ft, 20, &p, &id), "short refused");
 }
 
 static void Bike_() {

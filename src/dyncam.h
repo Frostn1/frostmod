@@ -26,8 +26,11 @@
 //   * head motion from the bike's acceleration (braking, throttle, landings, bumps): a
 //     spring-damper per axis driven by the high-passed telemetry acceleration, strength
 //     cammotion;
-//   * OpenTrack's "UDP over network" output (camopentrack=1): 6 little-endian doubles, x y z in
-//     centimetres and yaw pitch roll in degrees, read from 127.0.0.1:camotport only.
+//   * OpenTrack (camopentrack=1), from either of its outputs: "freetrack 2.0 Enhanced" (the
+//     FT_SharedMem mapping, read only) or "UDP over network" (6 little-endian doubles, x y z in
+//     centimetres and yaw pitch roll in degrees, from 127.0.0.1:camotport only). The game itself
+//     loads a FreeTrack client and polls it, but its helmet view does not move with the pose
+//     (seen on a hidden copy: a 30-degree yaw changed nothing), so the pose is applied here.
 //
 // No Win32 or GL here, so tests/dyncam_test.cpp runs anywhere. The hooks, the panel and the
 // UDP socket are in frostmod.cpp (DYNAMIC CAMERA section).
@@ -230,6 +233,30 @@ inline bool ParseOpenTrack(const void* buf, int len, HeadPose* out) {
     out->yaw   = Clamp(float(d[3]), -180, 180);
     out->pitch = Clamp(float(d[4]), -90, 90);
     out->roll  = Clamp(float(d[5]), -90, 90);
+    return true;
+}
+
+/// OpenTrack's "freetrack 2.0 Enhanced" output: the FT_SharedMem mapping starts with FreeTrack's
+/// data block (int DataID, CamWidth, CamHeight, then float Yaw Pitch Roll in radians and X Y Z in
+/// millimetres). OpenTrack writes yaw and pitch negated against its own axes; they are turned
+/// back here so both outputs give the same head pose. `id` is DataID: it only moves while the
+/// tracker is running.
+inline bool ParseFreeTrack(const void* mem, size_t len, HeadPose* out, int* id) {
+    if (!mem || len < 36 || !out) return false;
+    int   did;
+    float v[6];
+    std::memcpy(&did, mem, 4);
+    std::memcpy(v, (const char*)mem + 12, 24);
+    for (float f : v)
+        if (!std::isfinite(f)) return false;
+    const float r2d = 180 / kPi;
+    out->yaw   = Clamp(-v[0] * r2d, -180, 180);
+    out->pitch = Clamp(-v[1] * r2d, -90, 90);
+    out->roll  = Clamp(v[2] * r2d, -90, 90);
+    out->x     = Clamp(v[3] / 1000, -0.5f, 0.5f);
+    out->y     = Clamp(v[4] / 1000, -0.5f, 0.5f);
+    out->z     = Clamp(v[5] / 1000, -0.5f, 0.5f);
+    if (id) *id = did;
     return true;
 }
 

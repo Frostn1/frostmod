@@ -9842,7 +9842,8 @@ DWORD WINAPI Init(LPVOID) {
 
         // Resolve the content-load routine (fcn.1400ef210) - the reload target. It has
         // no signature, so apply the same delta the scanner moved by (best-effort) and
-        // only accept it if it lands inside .text.
+        // only accept it if it lands inside .text and still calls every step of the table
+        // (see StepsCalledFrom): a reload with a stale step crashes the game.
         if (!g_game->content_init) {
             // Not an error: this title's addresses have not been derived, and the scan
             // hook installed just above is what collects them.
@@ -9852,9 +9853,17 @@ DWORD WINAPI Init(LPVOID) {
             uintptr_t ci = g_base + g_game->content_init + delta;
             uint8_t *cb, *ce;
             if (GetExecRange(g_base, &cb, &ce) && (uint8_t*)ci >= cb && (uint8_t*)ci < ce) {
-                g_contentInit = (ContentInit_t)ci;
-                Log("[init] content-load routine @ RVA 0x%zx - reload ready (R / the menu key).",
-                    (size_t)(ci - g_base));
+                const size_t len = (size_t)(ce - (uint8_t*)ci) < 0x1000 ? (size_t)(ce - (uint8_t*)ci) : 0x1000;
+                if (StepsCalledFrom((const uint8_t*)ci, len, ci - g_base,
+                                    g_game->reload_steps, g_game->reload_count)) {
+                    g_contentInit = (ContentInit_t)ci;
+                    Log("[init] content-load routine @ RVA 0x%zx - reload ready (R / the menu key).",
+                        (size_t)(ci - g_base));
+                } else {
+                    Log("[init] content-load routine @ RVA 0x%zx does not call every reload step "
+                        "- this game build is not the one the table is for; reload disabled.",
+                        (size_t)(ci - g_base));
+                }
             } else {
                 Log("[init] WARNING: content-load RVA 0x%zx outside .text; reload disabled.",
                     (size_t)g_game->content_init);

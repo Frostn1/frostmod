@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-02 - v0.58.1
+
+No more crash when a mod is installed while the game is running on a build FrostMod doesn't know.
+
+### Fixed
+- **Live mod reload after a game update.** When MXB App installs a mod with the game open,
+  FrostMod rebuilds the game's content lists in place. It only checked that the content-load
+  routine it found was inside the game's code, not that the routine still calls the loaders the
+  reload replays. After a game update one of those loaders can move, and the reload then called
+  into the middle of another function and the game closed (seen with FrostMod 0.52.2 on
+  beta21g, right after a track install). FrostMod now checks that the routine calls every step
+  before it turns the reload on. On a build it doesn't match, the reload stays off and the new
+  mod shows up the next time the game starts.
+
 ## 2026-12-01 - v0.58.0
 
 Pip rides on your bike.

@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.58.1")
+set(FROSTMOD_VERSION "0.59.0")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
@@ -235,6 +235,9 @@ add_test(NAME gamefeed COMMAND gamefeed_test)
 # Which uploads are the frost_laptimer template, which way up, the lap clock and the face.
 add_executable(laptimer_test tests/laptimer_test.cpp)
 add_test(NAME laptimer COMMAND laptimer_test)
+# The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
+add_executable(displayfeed_test tests/displayfeed_test.cpp)
+add_test(NAME displayfeed COMMAND displayfeed_test)
 
 # --- per-rider bike model sync -------------------------------------------------
 # Pure naming, hashing and remap rules shared by disk setup and the render-thread hooks.

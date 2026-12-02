@@ -40,8 +40,16 @@ enum Orient { NOT_A_TIMER = 0, TOP_FIRST = 1, BOTTOM_FIRST = 2 };
 enum Kind { K_LAP = 0, K_LAST, K_PB, K_RACEBEST, K_POSITION, K_COUNT };
 /// The bottom band's light shade for each kind: 40 apart, so kTol never confuses two.
 constexpr uint8_t kShade[K_COUNT] = {240, 200, 160, 120, 80};
+/// frost_custom1..8: a face the game integration doesn't fill itself. Its pixels come from user
+/// code (an MXB App extension) through the display channel of the same number. The bottom band's
+/// light cells are (240, 20 * channel, 240): off the grey line every built-in kind is on, so the
+/// two can never be confused, and still the same in RGB or BGR.
+constexpr Kind K_CUSTOM = Kind(100);
+constexpr int kChannels = 8;
+constexpr uint8_t CustomGreen(int ch) { return uint8_t(20 * ch); }
 inline const char* KindName(int k) {
     static const char* n[K_COUNT] = {"laptimer", "lastlap", "pb", "racebest", "position"};
+    if (k == K_CUSTOM) return "custom";
     return k >= 0 && k < K_COUNT ? n[k] : "?";
 }
 
@@ -61,9 +69,34 @@ inline bool BandRow(const uint8_t* row, int w, int bpp, bool darkFirst, uint8_t 
     return true;
 }
 
+/// A custom band row: 16 cells alternating dark and (240, 20 * channel, 240), the channel the same
+/// in every light cell. Gives the channel (1..8) or 0.
+inline int CustomBandRow(const uint8_t* row, int w, int bpp, bool darkFirst) {
+    int ch = 0;
+    for (int c = 0; c < kCells; ++c) {
+        const int x = (2 * c + 1) * w / (2 * kCells);
+        const uint8_t* p = row + size_t(x) * bpp;
+        if (bpp == 4 && p[3] < 200) return 0;
+        const bool dark = ((c & 1) == 0) == darkFirst;
+        if (dark) {
+            if (!Near(p[0], kDark) || !Near(p[1], kDark) || !Near(p[2], kDark)) return 0;
+            continue;
+        }
+        if (!Near(p[0], kLight) || !Near(p[2], kLight)) return 0;
+        const int n = (p[1] + 10) / 20;
+        if (n < 1 || n > kChannels) return 0;
+        const int d = int(p[1]) - int(CustomGreen(n));
+        if (d < -8 || d > 8) return 0;
+        if (ch && ch != n) return 0;
+        ch = n;
+    }
+    return ch;
+}
+
 /// Is this upload a face, which way up, and (in `kind`) which one? Checks the middle row of each
 /// band: the top band is dark/240 starting dark, the bottom one dark/kShade[kind] starting light.
-inline Orient Detect(const uint8_t* px, int w, int h, int bpp, size_t stride, Kind* kind = nullptr) {
+inline Orient Detect(const uint8_t* px, int w, int h, int bpp, size_t stride, Kind* kind = nullptr,
+                     int* channel = nullptr) {
     if (!px || w < 64 || h < 32 || (bpp != 3 && bpp != 4) || w > 8192 || h > 8192) return NOT_A_TIMER;
     const int band = h / kBandDiv;
     const int r0 = band / 2, r1 = h - 1 - band / 2;
@@ -78,7 +111,16 @@ inline Orient Detect(const uint8_t* px, int w, int h, int bpp, size_t stride, Ki
             return o;
         }
     }
-    return NOT_A_TIMER;
+    // frost_custom1..8: the top band as always, the bottom one in the channel's colour.
+    int ch = 0;
+    Orient o = NOT_A_TIMER;
+    if (BandRow(a, w, bpp, true) && (ch = CustomBandRow(b, w, bpp, false))) o = TOP_FIRST;
+    else if (BandRow(b, w, bpp, true) && (ch = CustomBandRow(a, w, bpp, false))) o = BOTTOM_FIRST;
+    if (o != NOT_A_TIMER) {
+        if (kind) *kind = K_CUSTOM;
+        if (channel) *channel = ch;
+    }
+    return o;
 }
 
 /// "m:ss.000", or "--:--.---" for a negative time. Minutes grow past 9 as needed.
@@ -333,6 +375,42 @@ inline void ToUpload(std::vector<uint8_t>& px, int w, int h, Orient o) {
         std::memcpy(tmp.data(), a, row);
         std::memcpy(a, b, row);
         std::memcpy(b, tmp.data(), row);
+    }
+}
+
+/// A custom face with nothing on its channel yet: the bands in the channel's colour, "CUSTOM n"
+/// and "NO SIGNAL", so a modder sees the part is found and which channel feeds it.
+inline void RenderCustomIdle(Image& im, int w, int h, int ch) {
+    im.init(w, h);
+    const int band = h / kBandDiv;
+    const Rgba dark{kDark, kDark, kDark, 255}, light{kLight, kLight, kLight, 255};
+    const Rgba tint{kLight, CustomGreen(ch), kLight, 255};
+    for (int c = 0; c < kCells; ++c) {
+        const int x0 = c * w / kCells, x1 = (c + 1) * w / kCells;
+        im.fill(x0, 0, x1, band, (c & 1) ? light : dark);
+        im.fill(x0, h - band, x1, h, (c & 1) ? dark : tint);
+    }
+    im.fill(0, band, w, h - band, Rgba{8, 10, 12, 255});
+    const std::string big = "CUSTOM " + std::to_string(ch), row2 = "NO SIGNAL";
+    const int fh = h - 2 * band, pad = w / 24, bigH = fh * 60 / 100;
+    const int k1 = FitScale(big, w - 2 * pad, bigH - fh / 10);
+    Text(im, big, (w - TextCols(big) * k1) / 2, band + (bigH - 7 * k1) / 2 + fh / 20, k1, Rgba{250, 250, 245, 255});
+    const int k2 = FitScale(row2, w - 2 * pad, (fh - bigH) * 70 / 100);
+    Text(im, row2, (w - TextCols(row2) * k2) / 2, band + bigH + (fh - bigH - 7 * k2) / 2, k2, Rgba{150, 160, 170, 255});
+}
+
+/// A user frame (RGBA, `sw` x `sh`, top row first) stretched over the whole face (`w` x `h`):
+/// nearest texel, so text drawn at the face's own size stays sharp.
+inline void Scale(const uint8_t* src, int sw, int sh, Image& dst, int w, int h) {
+    dst.init(w, h);
+    if (!src || sw <= 0 || sh <= 0) return;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = src + size_t(y * sh / h) * sw * 4;
+        uint8_t* out = &dst.px[size_t(y) * w * 4];
+        for (int x = 0; x < w; ++x) {
+            std::memcpy(out + size_t(x) * 4, row + size_t(x * sw / w) * 4, 4);
+            out[x * 4 + 3] = 255;   // a display is opaque, whatever the canvas had behind it
+        }
     }
 }
 

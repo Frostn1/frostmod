@@ -66,7 +66,8 @@
 #include "worldwatch.h" // when a timed-out master login is the wedge, and when it is an outage
 #include "memdiag.h"    // memdiag=1: where the game's RAM goes (GL uploads vs the process)
 #include "texcompress.h" // texcompress=1: which texture uploads are stored as DXT
-#include "laptimer.h"    // the lap time drawn onto a model part textured with the frost_laptimer template
+#include "laptimer.h"
+#include "displayfeed.h"  // the display channels MXB App writes for frost_custom faces    // the lap time drawn onto a model part textured with the frost_laptimer template
 #include "gfxcfg.h"     // live bike gfx.cfg: the keys, their descriptor offsets, the parser
 #include "bikesync.h"   // per-rider visual bike models: pure ids, markers and remap rules
 #include "nantrap.h"     // nantrap=1: where the first physics NaN is made (diagnostic, off by default)
@@ -6504,6 +6505,7 @@ struct LtFace {
     GLuint id = 0; int w = 0, h = 0, levels = 1;
     laptimer::Orient o = laptimer::TOP_FIRST;
     laptimer::Kind   kind = laptimer::K_LAP;   // which value: from the template's bottom band
+    int              channel = 0;              // frost_custom<n>: the display channel that feeds it
 };
 static std::mutex             g_ltMutex;  // guards everything below
 static std::vector<LtFace>    g_ltFaces;
@@ -6559,6 +6561,7 @@ static bool LtOnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum 
     }
     laptimer::Orient o = laptimer::NOT_A_TIMER;
     laptimer::Kind kind = laptimer::K_LAP;
+    int channel = 0;
     if (px && bpp && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32) {
         GLint pbo = 0, rowLen = 0, align = 4, skipR = 0, skipP = 0;
         glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
@@ -6569,7 +6572,7 @@ static bool LtOnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum 
         if (pbo == 0 && skipR == 0 && skipP == 0 && align > 0) {
             size_t stride = size_t(rowLen > 0 ? rowLen : w) * bpp;
             stride = (stride + align - 1) / align * align;
-            o = laptimer::Detect((const uint8_t*)px, w, h, bpp, stride, &kind);
+            o = laptimer::Detect((const uint8_t*)px, w, h, bpp, stride, &kind, &channel);
         }
     }
     std::lock_guard<std::mutex> lk(g_ltMutex);
@@ -6583,12 +6586,13 @@ static bool LtOnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum 
     if (o == laptimer::NOT_A_TIMER) return false;
     if (g_ltFaces.size() >= 32) return false;
     LtFace f;
-    f.id = (GLuint)bound; f.w = w; f.h = h; f.o = o; f.kind = kind;
+    f.id = (GLuint)bound; f.w = w; f.h = h; f.o = o; f.kind = kind; f.channel = channel;
     g_ltFaces.push_back(f);
     g_ltChanges.fetch_add(1);
     g_ltCount.store(g_ltFaces.size());
-    Log("[laptimer] model texture %u (%dx%d, %s) is a frost_%s face - drawing it every frame",
-        f.id, w, h, o == laptimer::TOP_FIRST ? "top row first" : "bottom row first", laptimer::KindName(kind));
+    Log("[laptimer] model texture %u (%dx%d, %s) is a frost_%s%s face - drawing it every frame",
+        f.id, w, h, o == laptimer::TOP_FIRST ? "top row first" : "bottom row first", laptimer::KindName(kind),
+        kind == laptimer::K_CUSTOM ? std::to_string(channel).c_str() : "");
     return true;
 }
 
@@ -6684,15 +6688,58 @@ static void LtReset(bool all) {
 }
 
 // Tick(), render thread, context current: draw the face and upload it into every face texture.
+// The display channels (src/displayfeed.h): MXB App's block, opened read-only when a custom face
+// exists, and looked for again every 2 s while it isn't there.
+static HANDLE         g_dfMap = nullptr;
+static const uint8_t* g_dfView = nullptr;
+static uint64_t       g_dfNextTry = 0;
+static const uint8_t* DfView() {
+    if (g_dfView) return g_dfView;
+    const uint64_t now = GetTickCount64();
+    if (now < g_dfNextTry) return nullptr;
+    g_dfNextTry = now + 2000;
+    g_dfMap = OpenFileMappingA(FILE_MAP_READ, FALSE, displayfeed::kMappingName);
+    if (!g_dfMap) return nullptr;
+    g_dfView = (const uint8_t*)MapViewOfFile(g_dfMap, FILE_MAP_READ, 0, 0, displayfeed::kBytes);
+    if (!g_dfView || !displayfeed::Valid(g_dfView, displayfeed::kBytes)) {
+        if (g_dfView) UnmapViewOfFile(g_dfView);
+        CloseHandle(g_dfMap);
+        g_dfView = nullptr; g_dfMap = nullptr;
+        return nullptr;
+    }
+    Log("[laptimer] display channels found: custom faces now show what MXB App draws");
+    return g_dfView;
+}
+
+// One face's pixels (row 0 = image top) into its texture and every mip we saw.
+static void LtUpload(const LtFace& f, laptimer::Image& im) {
+    static std::vector<uint8_t> a, b;
+    laptimer::ToUpload(im.px, f.w, f.h, f.o);
+    glBindTexture(GL_TEXTURE_2D, f.id);
+    g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, im.px.data());
+    a = im.px;
+    int w = f.w, h = f.h;
+    for (int lvl = 1; lvl < f.levels; ++lvl) {
+        int ow, oh;
+        laptimer::Half(a, w, h, b, ow, oh);
+        g_mdoTexSub2D(GL_TEXTURE_2D, lvl, 0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
+        a.swap(b); w = ow; h = oh;
+    }
+}
+
+// Tick(), render thread, context current: draw the faces and upload them. A built-in face is
+// redrawn when its text changes; a custom face when its channel has a new frame (or once, idle,
+// while nothing has drawn on it).
 static void LtRenderTick() {
     if (!g_ltLive.load(std::memory_order_relaxed)) return;
     static std::vector<LtFace> faces;
     static std::string lastKey;
     static uint64_t lastChanges = ~0ull;
+    static std::map<GLuint, uint32_t> customSeq;   // face -> the channel frame it shows (0 = idle face)
     laptimer::View v;
     {
         std::lock_guard<std::mutex> lk(g_ltMutex);
-        if (g_ltFaces.empty()) { lastChanges = ~0ull; return; }
+        if (g_ltFaces.empty()) { lastChanges = ~0ull; customSeq.clear(); return; }
         faces = g_ltFaces;
         double ahead = 0;
         if (g_simRunning.load(std::memory_order_relaxed) && g_ltSampleAt.QuadPart) {
@@ -6707,13 +6754,37 @@ static void LtRenderTick() {
     const std::string key = laptimer::Format(v.live) + laptimer::Format(v.last) + laptimer::Format(v.best) +
                             laptimer::Format(v.pb) + laptimer::Format(v.racebest) + laptimer::Position(v.pos, v.of);
     const uint64_t ch = g_ltChanges.load();
-    if (key == lastKey && ch == lastChanges) return;   // nothing new to show
-    lastKey = key; lastChanges = ch;
+    const bool faceSetChanged = ch != lastChanges;
+    if (faceSetChanged) {
+        std::map<GLuint, uint32_t> keep;   // a face that is still there keeps its frame
+        for (const LtFace& f : faces)
+            if (f.kind == laptimer::K_CUSTOM) {
+                auto it = customSeq.find(f.id);
+                keep[f.id] = it == customSeq.end() ? ~0u : it->second;
+            }
+        customSeq.swap(keep);
+    }
+    const bool builtinDue = key != lastKey || faceSetChanged;
+    const uint8_t* dview = customSeq.empty() ? nullptr : DfView();
+
+    // What each custom channel has new this frame, read once however many faces show it.
+    struct Frame { uint32_t seq = 0; int w = 0, h = 0; std::vector<uint8_t> px; };
+    static Frame frames[displayfeed::kChannels + 1];
+    bool anyCustom = false;
+    for (const LtFace& f : faces) {
+        if (f.kind != laptimer::K_CUSTOM) continue;
+        const uint32_t shown = customSeq[f.id];
+        if (shown == ~0u) { anyCustom = true; continue; }   // new: idle face, or the current frame
+        if (dview && displayfeed::Seq(dview, f.channel) != shown && displayfeed::Seq(dview, f.channel) != 0)
+            anyCustom = true;
+    }
+    if (!builtinDue && !anyCustom) return;   // nothing new to show
 
     GLint prevTex = 0, pbo = 0;
     glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &prevTex);
     glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
-    if (pbo != 0) { lastKey.clear(); return; }   // the game has an unpack buffer bound: next frame
+    if (pbo != 0) return;   // the game has an unpack buffer bound: next frame
+    lastKey = key; lastChanges = ch;
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -6722,21 +6793,33 @@ static void LtRenderTick() {
     glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
     glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
     static laptimer::Image im;
-    static std::vector<uint8_t> a, b;
+    bool read[displayfeed::kChannels + 1] = {};
     std::vector<GLuint> gone;
     for (const LtFace& f : faces) {
         if (!glIsTexture(f.id)) { gone.push_back(f.id); continue; }
-        laptimer::Render(im, f.w, f.h, v, f.kind);
-        laptimer::ToUpload(im.px, f.w, f.h, f.o);
-        glBindTexture(GL_TEXTURE_2D, f.id);
-        g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, im.px.data());
-        a = im.px;
-        int w = f.w, h = f.h;
-        for (int lvl = 1; lvl < f.levels; ++lvl) {
-            int ow, oh;
-            laptimer::Half(a, w, h, b, ow, oh);
-            g_mdoTexSub2D(GL_TEXTURE_2D, lvl, 0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
-            a.swap(b); w = ow; h = oh;
+        if (f.kind != laptimer::K_CUSTOM) {
+            if (!builtinDue) continue;
+            laptimer::Render(im, f.w, f.h, v, f.kind);
+            LtUpload(f, im);
+            continue;
+        }
+        if (f.channel < 1 || f.channel > displayfeed::kChannels) continue;
+        Frame& fr = frames[f.channel];
+        if (dview && !read[f.channel]) {
+            read[f.channel] = true;
+            int w = 0, h = 0;
+            if (const uint32_t s = displayfeed::Read(dview, displayfeed::kBytes, f.channel, fr.seq, fr.px, w, h))
+                fr.seq = s, fr.w = w, fr.h = h;
+        }
+        uint32_t& shown = customSeq[f.id];
+        if (fr.seq != 0 && fr.seq != shown) {
+            laptimer::Scale(fr.px.data(), fr.w, fr.h, im, f.w, f.h);
+            LtUpload(f, im);
+            shown = fr.seq;
+        } else if (shown == ~0u) {   // nothing on the channel yet: show which one feeds it
+            laptimer::RenderCustomIdle(im, f.w, f.h, f.channel);
+            LtUpload(f, im);
+            shown = 0;
         }
     }
     glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);

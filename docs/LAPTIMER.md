@@ -72,6 +72,29 @@ Install the bike, pick it in the game and go on track with the game integration 
 display counts your lap from the moment you go on track, starts again at 0 each time you
 cross the line, and shows your last and best lap underneath.
 
+## Make your own display
+
+Eight more templates, [`frost_custom1.png`](laptimer/frost_custom1.png) to
+[`frost_custom8.png`](laptimer/frost_custom8.png), show whatever your own code draws: a dash with
+the readouts you choose, a video, a GIF. Each template is a channel. Put `frost_custom1` on a part
+(the Blender steps are the same), and an MXB App extension with the `display.write` permission
+draws on channel 1:
+
+```js
+mxb.display.draw(1, canvas); // a canvas, image, video or ImageData; 512 x 256 at most
+```
+
+The frame covers the whole part, 30 times a second at most per channel, while MXB App runs. Until
+something draws, the part shows `CUSTOM 1` and `NO SIGNAL`. Three samples come with the SDK:
+
+- **Metrics Dash** (channel 1): rpm bar with a shift light, gear, speed, lap time, place and the
+  gap to the rider ahead, from the same live data as `mxb.game`.
+- **Video Player** (channel 2): an MP4 or WebM from the extension, looped and muted.
+- **Meme** (channel 3): an animated GIF or a picture.
+
+The API, and how to keep drawing while you ride, are in the SDK's
+[extensions docs](https://github.com/Frostn1/mxb-sdk/blob/main/docs/sdk/extensions.md#displays-in-the-game).
+
 ## Why doesn't it show?
 
 - **The texture is DDS or another compressed format.** Use PNG or TGA. A compressed picture

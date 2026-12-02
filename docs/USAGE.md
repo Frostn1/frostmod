@@ -108,11 +108,25 @@ back.
 | G-forces and bumps | The head dips under braking, rocks back on the gas, drops on landings |
 | Look with | Off, the right stick, or the mouse while the right button is held |
 | Look range | How far the look turns |
-| OpenTrack | Reads OpenTrack's "UDP over network" output on 127.0.0.1:4242 |
+| OpenTrack | Your head moves the view (see "Head tracking with OpenTrack" below) |
 
 In `frostmod_radar.cfg` these are `camon=`, `camx=`/`camy=`/`camz=` (metres), `campitch=`,
 `camfov=`, `camsteer=`, `camlean=`, `camsmooth=`, `cammotion=`, `camlook=` (0/1/2),
 `camlookdeg=`, `camopentrack=` and `camotport=`.
+
+#### Head tracking with OpenTrack
+
+1. Install [OpenTrack](https://github.com/opentrack/opentrack/releases) and set up your tracker
+   (webcam, phone, TrackIR-style clip) in it as usual.
+2. In OpenTrack set **Output** to **freetrack 2.0 Enhanced** and press Start. ("UDP over
+   network" to `127.0.0.1`, port `4242`, works too.)
+3. Turn on the dynamic camera and its **OpenTrack** row (F8 > C, or MXB App > Settings > Camera).
+
+The game itself loads OpenTrack's FreeTrack client, but its helmet view does not turn with it,
+so the camera does that. Your head pose is added on top of everything else: your eye position,
+pitch and FOV, the look into turns, the tilt, the g-force motion and the stick or mouse look all
+still apply. To flip an axis that turns the wrong way, use OpenTrack's own Options > Output
+(invert yaw/pitch/roll); to recentre, use OpenTrack's centre key.
 
 #### Changing the menu key
 

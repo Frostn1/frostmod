@@ -14,8 +14,9 @@ A first-person camera that moves with you.
   and yours returns.
 - **Look around** with the right stick, or with the mouse while you hold the right button, in
   any direction, up and down too.
-- **OpenTrack head tracking.** Set OpenTrack's output to "UDP over network", 127.0.0.1, port
-  4242, and your head moves the view. Off until you turn it on.
+- **OpenTrack head tracking.** Set OpenTrack's output to "freetrack 2.0 Enhanced" (or "UDP
+  over network" to 127.0.0.1, port 4242), turn on the OpenTrack row, and your head moves the
+  view, on top of all the settings above. Off until you turn it on.
 - Set it all in MXB App (Settings > Camera), or in game from the pause menu: F8 > C, then
   Up/Down to pick a row and Left/Right to change it. A change in the app shows in a running
   game within a second.

@@ -32,6 +32,27 @@
 /// nothing behind but the last line written. Optional: null means "unlabelled".
 struct RLStep { uint8_t dir; uintptr_t z1, z2, z3, rva; const char* what; };
 
+/// Does the content-load routine (`code`, `len` bytes loaded at `codeRva`) make a direct
+/// `call rel32` to every step? The table was transcribed from those calls, so on the build
+/// it belongs to they all are there. On any other build some are not, and replaying the
+/// table calls into the middle of whatever moved: FrostMod 0.52.2 on beta21g found the
+/// routine by the scanner's drift, passed the old "inside .text" check, and took the game
+/// down on step 2 (0x1CE00) the moment MXB App asked for a reload after a track install.
+inline bool StepsCalledFrom(const uint8_t* code, size_t len, uintptr_t codeRva,
+                            const RLStep* steps, int count) {
+    for (int s = 0; s < count; ++s) {
+        bool called = false;
+        for (size_t i = 0; i + 5 <= len && !called; ++i) {
+            if (code[i] != 0xE8) continue;
+            const int32_t rel = (int32_t)((uint32_t)code[i + 1] | (uint32_t)code[i + 2] << 8 |
+                                          (uint32_t)code[i + 3] << 16 | (uint32_t)code[i + 4] << 24);
+            called = codeRva + i + 5 + (intptr_t)rel == steps[s].rva;
+        }
+        if (!called) return false;
+    }
+    return true;
+}
+
 namespace mxb {
 
 // ---- content loading (RE'd from IDA - see CHANGELOG 2026-07-05) ---------------

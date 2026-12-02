@@ -458,6 +458,41 @@ static void world_session_constants_agree() {
     CHECK(mxb::WORLD_STATE_MAX == 4, "the highest world state moved");
 }
 
+// A routine that calls each step at `at` (call rel32, one every 8 bytes), as boot init does.
+static void emit_calls(uint8_t* code, size_t len, uintptr_t at, const RLStep* steps, int n) {
+    std::memset(code, 0x90, len);
+    for (int i = 0; i < n; ++i) {
+        const size_t off = (size_t)i * 8;
+        const int32_t rel = (int32_t)(steps[i].rva - (at + off + 5));
+        code[off] = 0xE8;
+        std::memcpy(code + off + 1, &rel, 4);
+    }
+}
+
+// The reload is only allowed when the routine on this build still calls every step.
+// FrostMod 0.52.2 replayed beta21e's table on beta21g and died on the one loader that
+// had moved; the check has to catch a single moved step, not just a wholesale shift.
+static void reload_needs_every_step_called() {
+    static uint8_t code[0x400];
+    const RLStep* steps = mxb::kReloadSteps;
+    const int n = mxb::kReloadStepCount;
+    CHECK((size_t)n * 8 <= sizeof(code), "test buffer too small for %d steps", n);
+
+    emit_calls(code, sizeof(code), mxb::RVA_CONTENT_INIT, steps, n);
+    CHECK(StepsCalledFrom(code, sizeof(code), mxb::RVA_CONTENT_INIT, steps, n),
+          "the build's own routine was refused");
+
+    CHECK(!StepsCalledFrom(code, sizeof(code), mxb::RVA_CONTENT_INIT - 0x670, steps, n),
+          "a routine found by the scanner's drift was accepted");
+
+    RLStep moved[64];
+    std::memcpy(moved, steps, sizeof(RLStep) * (size_t)n);
+    moved[1].rva += 0x130;                          // one loader moved, the rest did not
+    emit_calls(code, sizeof(code), mxb::RVA_CONTENT_INIT, moved, n);
+    CHECK(!StepsCalledFrom(code, sizeof(code), mxb::RVA_CONTENT_INIT, steps, n),
+          "a table with one moved step was accepted");
+}
+
 int main() {
     terrain_guard_constants_agree();
     terrain_guard2_constants_agree();
@@ -467,6 +502,7 @@ int main() {
     detours_are_recognised_before_the_signature_check();
     mx_table_is_unchanged();
     live_paints_match_the_paints_row();
+    reload_needs_every_step_called();
     track_and_bike_kinds_are_table_rows();
     gp_table_is_all_self_contained();
     unconfirmed_tables_label_every_step();

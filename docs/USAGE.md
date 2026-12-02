@@ -85,6 +85,34 @@ F-key per feature.
 | `9` | Hide overlay — everything FrostMod draws, for recording (see below) |
 | `0` | Rebuild riders (load new gear models) |
 | `K` | Change menu key (see below) |
+| `C` | Camera — the dynamic first-person camera: position, FOV, movement, look and OpenTrack (see below) |
+
+#### The dynamic first-person camera
+
+`F8` > **`C`** in the pause menu opens the camera panel. Up/Down picks a row, Left/Right changes
+it (hold to step faster), `Esc` closes it; the change shows straight away on the paused view.
+MXB App's Settings > Camera writes the same settings, and a running game picks them up within
+a second. It only changes the helmet view: Shift+C to another camera and the game's own is
+back.
+
+| Row | What it does |
+|-----|--------------|
+| Dynamic camera | On or off (off by default) |
+| Preset | Subtle, Racing or Cinematic: how much the view moves |
+| Forward / back, Up / down, Left / right | Where your eyes sit, in cm |
+| Pitch | Tilt the view up (+) or down (-) |
+| FOV | Vertical field of view; "the game's" leaves it alone |
+| Look into turns | The view turns with the steering |
+| Tilt with the bike | The view leans further with the bike |
+| Smoothing | How gently the view follows |
+| G-forces and bumps | The head dips under braking, rocks back on the gas, drops on landings |
+| Look with | Off, the right stick, or the mouse while the right button is held |
+| Look range | How far the look turns |
+| OpenTrack | Reads OpenTrack's "UDP over network" output on 127.0.0.1:4242 |
+
+In `frostmod_radar.cfg` these are `camon=`, `camx=`/`camy=`/`camz=` (metres), `campitch=`,
+`camfov=`, `camsteer=`, `camlean=`, `camsmooth=`, `cammotion=`, `camlook=` (0/1/2),
+`camlookdeg=`, `camopentrack=` and `camotport=`.
 
 #### Changing the menu key
 

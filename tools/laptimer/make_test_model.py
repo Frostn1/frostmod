@@ -122,13 +122,15 @@ def edf(node, parts, textures):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, help="the mods/rider/protections folder")
-    ap.add_argument("--second", default="pb", choices=["lastlap", "pb", "racebest", "position"])
+    kinds = ["laptimer", "lastlap", "pb", "racebest", "position"] + ["custom%d" % n for n in range(1, 9)]
+    ap.add_argument("--first", default="laptimer", choices=kinds)
+    ap.add_argument("--second", default="pb", choices=kinds)
     a = ap.parse_args()
     dst = os.path.join(a.out, FOLDER)
     os.makedirs(os.path.join(dst, "Paints"), exist_ok=True)
     files = {FOLDER + ".ini": "[info]%sname = %s%s%s[data]%scode = 0%s" % (NL, NAME, NL, NL, NL, NL)}
     gfx = ""
-    for (slot, cx, hw, hh), kind in zip(PANEL, ["laptimer", a.second]):
+    for (slot, cx, hw, hh), kind in zip(PANEL, [a.first, a.second]):
         gfx += "%s%s{%s	model = %s.hrc%s}%s%s" % (slot, NL, NL, slot, NL, NL, NL)
         files[slot + ".hrc"] = "level0%s{%s	scene = %s.edf%s	switch = 0%s}%s" % (NL, NL, slot, NL, NL, NL)
         textures = [("frost_" + kind, TW, TH, b"".join(pixels(TW, TH, kind)))]
@@ -138,7 +140,7 @@ def main():
     for fn, text in files.items():
         with open(os.path.join(dst, fn), "w", newline="") as fh:
             fh.write(text)
-    print("wrote", dst, "(laptimer + %s)" % a.second)
+    print("wrote", dst, "(%s + %s)" % (a.first, a.second))
 
 
 if __name__ == "__main__":

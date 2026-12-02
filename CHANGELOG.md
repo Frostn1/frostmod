@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-02 - v0.59.0
+
+Displays you program.
+
+### Added
+- **frost_custom1 to frost_custom8 displays.** A part textured with one of the eight custom
+  templates shows what an MXB App extension draws on that channel (`mxb.display.draw`), up to
+  512 x 256 and 30 frames a second: a dash of your own, a video, a GIF. Until something draws, the
+  part shows its channel and `NO SIGNAL`. Samples and the API are in the SDK; the templates and
+  the Blender steps are in `docs/LAPTIMER.md`.
+
 ## 2026-12-02 - v0.58.1
 
 No more crash when a mod is installed while the game is running on a build FrostMod doesn't know.

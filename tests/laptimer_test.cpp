@@ -118,6 +118,42 @@ static void race() {
     CHECK(l.view().racebest < 0, "a new session starts the race best over");
 }
 
+static void custom() {
+    for (int ch = 1; ch <= kChannels; ++ch) {
+        Image im;
+        RenderCustomIdle(im, 256, 128, ch);
+        Kind k = K_LAP; int got = 0;
+        CHECK(Detect(im.px.data(), 256, 128, 4, 256 * 4, &k, &got) == TOP_FIRST && k == K_CUSTOM && got == ch,
+              "custom %d found as kind %d channel %d", ch, int(k), got);
+        ToUpload(im.px, 256, 128, BOTTOM_FIRST);
+        got = 0;
+        CHECK(Detect(im.px.data(), 256, 128, 4, 256 * 4, &k, &got) == BOTTOM_FIRST && k == K_CUSTOM && got == ch,
+              "custom %d flipped", ch);
+        Image a;
+        RenderCustomIdle(a, 1024, 512, ch);
+        std::vector<uint8_t> x = a.px, y;
+        int w = 1024, h = 512, ow, oh;
+        for (int i = 0; i < 2; ++i) { Half(x, w, h, y, ow, oh); x = y; w = ow; h = oh; }
+        got = 0;
+        CHECK(Detect(x.data(), w, h, 4, size_t(w) * 4, &k, &got) == TOP_FIRST && got == ch, "custom %d downscaled", ch);
+    }
+    // The built-in kinds never read as custom, and the other way round.
+    for (int kk = 0; kk < K_COUNT; ++kk) {
+        Image im;
+        Render(im, 256, 128, View{}, Kind(kk));
+        Kind k = K_CUSTOM; int got = -1;
+        Detect(im.px.data(), 256, 128, 4, 256 * 4, &k, &got);
+        CHECK(k == Kind(kk) && got == -1, "kind %d stays itself", kk);
+    }
+    // A frame is stretched over the face, opaque.
+    std::vector<uint8_t> f(4 * 2 * 4, 0);
+    for (int i = 0; i < 8; ++i) f[i * 4] = uint8_t(i * 30), f[i * 4 + 3] = 0;
+    Image out;
+    Scale(f.data(), 4, 2, out, 8, 4);
+    CHECK(out.px[0] == 0 && out.px[3] == 255, "top-left texel, opaque");
+    CHECK(out.px[(size_t(3) * 8 + 7) * 4] == 7 * 30, "bottom-right texel from the source's last one");
+}
+
 static void format() {
     CHECK(Format(0) == "0:00.000", "%s", Format(0).c_str());
     CHECK(Format(83.456) == "1:23.456", "%s", Format(83.456).c_str());
@@ -180,6 +216,7 @@ int main() {
     detect();
     kinds();
     race();
+    custom();
     format();
     clock();
     face();

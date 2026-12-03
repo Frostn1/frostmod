@@ -107,7 +107,7 @@ static void Seat_() {
     // Objects near FROST_TACH_TEST in its own space (rig, pip3ddebug=1): the rider's hands are
     // the pair mirrored at grip width; the levers beside them are narrower and off-centre.
     std::vector<V3> pts = {{0, 0.03f, 0.01f}, {0, 0.89f, -0.43f}, {-0.23f, 1.24f, -0.26f}, {-0.27f, 1.22f, -0.33f},
-                           {-0.26f, 1.22f, -0.28f}, {0.28f, 1.22f, -0.28f}, {0, 1.31f, -0.29f}, {0, 0.62f, 0.02f}};
+                           {-0.26f, 1.22f, -0.28f}, {0.28f, 1.22f, -0.28f}, {0, 1.31f, -0.29f}, {0, 0.62f, 0.02f}, {-0.34f, 0.92f, -0.58f}, {0.34f, 0.92f, -0.58f}};
     V3 g;
     CHECK(Grips(pts, &g) && std::fabs(g.y - 1.22f) < 0.01f && std::fabs(g.z + 0.28f) < 0.01f && g.x == 0,
           "grips: middle of the bars (%.2f up, %.2f fwd)", g.y, -g.z);

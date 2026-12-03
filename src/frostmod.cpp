@@ -8361,6 +8361,7 @@ static GLint g_worldDepthFunc = 0;            // the depth test of the main 3D p
 static std::vector<coachline::Mat4> g_frameLoads;
 static std::vector<coachline::Mat4> g_frameProjs;   // the projection (frustum * extra) in effect at each
 static unsigned g_onBike = 0, g_onTele = 0;
+static std::atomic<bool> g_barsReset{false};   // a new event: maybe another bike, find its bars again
 
 // The bike, from the telemetry thread.
 static std::mutex          g_mu;
@@ -8623,9 +8624,9 @@ static void Swap(HDC hdc) {
         pip3d::ModelToBike(mount, g_petLook.size, local);
         coachline::Mat4 fix; std::memcpy(fix.m, bikeFix, sizeof(fix.m));
         const coachline::Mat4 bikeMv = coachline::Mul(g_frameLoads[(size_t)bikeLoad], fix);
-        // On the bars: between the rider's hands (pip3d::Grips), on top of whatever is there. The
-        // top is probed once, from a near view, up the bars' middle through the depth buffer
-        // (pip3d::SeatUp): a fixed spot sat inside one bike's crossbar pad and over another's clamp.
+        // On the bars: in the middle, kBarsAhead in front of the rider's hands (pip3d::Grips), on
+        // top of whatever is there. The top is probed once, from a near view, up that line through
+        // the depth buffer (pip3d::SeatUp): a fixed spot sat inside one bike's crossbar pad.
         static pip3d::V3 grip{NAN, NAN, NAN};
         static float seat = NAN;
         static ULONGLONG probeMs = 0;
@@ -8639,10 +8640,14 @@ static void Swap(HDC hdc) {
                 for (int r = 0; r < 3; ++r) q[r] = B[r] * l.m[12] + B[4 + r] * l.m[13] + B[8 + r] * l.m[14] + B[12 + r];
                 around.push_back({q[0], q[1], q[2]});
             }
+            if (g_barsReset.exchange(false)) grip = pip3d::V3{NAN, NAN, NAN}, seat = NAN;
+            // Kept for the event: a frame where the hands aren't a clean pair (steering, leaning)
+            // finds only a lower pair, which must not move Pip. A higher pair can only be the hands.
             pip3d::V3 g;
-            if (pip3d::Grips(around, &g) && !(std::fabs(g.y - grip.y) < 0.05f && std::fabs(g.z - grip.z) < 0.05f)) {
-                grip = g, seat = NAN;   // the first look at this bike's bars, or another bike
-                Log("[pip3d] bars: grips %.3f m up, %.3f m forward", grip.y, -grip.z);
+            if (pip3d::Grips(around, &g) && !(g.y < grip.y + 0.05f)) {
+                g.z -= pip3d::kBarsAhead;
+                grip = g, seat = NAN;
+                Log("[pip3d] bars: grips %.3f m up, Pip %.3f m forward", grip.y, -grip.z);
             }
             if (std::isfinite(grip.y) && !std::isfinite(seat) && pick.dist < 2.5f && !fbo && now - probeMs >= 1000) {
                 probeMs = now;
@@ -10769,6 +10774,7 @@ __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
         if (strcmp(abi->sdk, "krp_example.c") != 0) memcpy(bike, d + abi->ev_rider + 100, 100);
         LtPbLoad(std::string(track) + "|" + bike);
     }
+    pip3dgl::g_barsReset = true;
     if (abi->ev_guid   >= 0) memcpy(guid,   d + abi->ev_guid,   100);
 
     // A title's published example can lag its shipped build: MX Bikes' still describes the

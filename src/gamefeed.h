@@ -162,6 +162,29 @@ static_assert(sizeof(Block) == 64 + 8 + 4 + kTelemetryCap + 4 + kEventCap + 4 + 
                                    kMaxRiders * sizeof(Entry) + kRingSize * sizeof(Record),
               "Block layout changed - update the app's reader");
 
+// ## The track
+//
+// TrackCenterline hands the track's centreline once an event: the straights and arcs it is
+// made of, from which the app draws the track. It is bigger than everything above put
+// together and changes once an event, so it has a block of its own, under its own name, that
+// an app which doesn't know it never opens. Same seqlock at offset 4.
+constexpr uint32_t kTrackVersion = 1;
+constexpr const char kTrackMappingName[] = "Local\\FrostModTrack";
+constexpr int kMaxSegments = 4096;
+constexpr int kSegmentSize = 28;   // SPluginsTrackSegment_t: i32 type, f32 length, radius, angle, start[2], height
+
+struct TrackBlock {
+    uint32_t version;
+    uint32_t seq;            // seqlock: odd while a write is in flight
+    uint32_t tick;           // bumped on every write
+    uint32_t count;          // segments; 0 outside an event
+    float startLine;         // the start/finish line's distance along the centreline, m
+    uint32_t reserved[3];
+    uint8_t segments[kMaxSegments * kSegmentSize];   // raw, kSegmentSize apart
+};
+static_assert(offsetof(TrackBlock, segments) == 32, "TrackBlock header moved - update the app's reader");
+static_assert(sizeof(TrackBlock) == 32 + kMaxSegments * kSegmentSize, "TrackBlock layout changed - update the app's reader");
+
 namespace detail {
 inline uint32_t Copy(uint8_t* dst, size_t cap, const void* src, int len) {
     if (!src || len <= 0) return 0;
@@ -187,6 +210,26 @@ public:
         block_->dataVersion = dataVersion;
     }
     bool attached() const { return block_ != nullptr; }
+
+    void AttachTrack(TrackBlock* track) {
+        std::lock_guard<std::mutex> lock(mu_);
+        track_ = track;
+        if (!track_) return;
+        std::memset(track_, 0, sizeof(TrackBlock));
+        track_->version = kTrackVersion;
+    }
+
+    /// `segments`: `count` SPluginsTrackSegment_t; `race`: the race-data floats, the start
+    /// line's distance along the centreline first, or null. A track with more segments than
+    /// the block holds is left out rather than cut: half a track draws a wrong one.
+    void TrackCenterline(int count, const void* segments, const float* race) {
+        WriteTrack([&](TrackBlock& t) {
+            if (!segments || count < 0 || count > kMaxSegments) count = 0;
+            if (count) std::memcpy(t.segments, segments, (size_t)count * kSegmentSize);
+            t.count = (uint32_t)count;
+            t.startLine = race ? race[0] : 0.0f;
+        });
+    }
 
     void Telemetry(const void* data, int len, float time, float pos) {
         Write([&](Block& b) {
@@ -214,6 +257,7 @@ public:
             b.eventLen = 0; b.runLen = 0; b.telemetryLen = 0; ++b.telemetryTick;
             Ring(b, EVENT_DEINIT, nullptr, 0);
         });
+        WriteTrack([](TrackBlock& t) { t.count = 0; });
     }
     void RunInit(const void* data, int len) {
         Write([&](Block& b) {
@@ -326,6 +370,19 @@ private:
         b.seq = (b.seq + 1u) & ~1u;
     }
 
+    template <class F>
+    void WriteTrack(F&& change) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!track_) return;
+        TrackBlock& t = *track_;
+        t.seq |= 1u;
+        std::atomic_thread_fence(std::memory_order_release);
+        change(t);
+        ++t.tick;
+        std::atomic_thread_fence(std::memory_order_release);
+        t.seq = (t.seq + 1u) & ~1u;
+    }
+
     void Event(Kind kind, const void* data, int len) {
         Write([&](Block& b) { Ring(b, kind, data, len); });
     }
@@ -352,6 +409,7 @@ private:
 
     std::mutex mu_;
     Block* block_ = nullptr;
+    TrackBlock* track_ = nullptr;
 };
 
 // Reader: take a whole copy, or fail and try again later (the writer was mid-update).

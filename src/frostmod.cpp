@@ -8564,9 +8564,11 @@ static void Swap(HDC hdc) {
 
     // The bike's own model matrix as the game drew it this frame: the load whose object sits
     // nearest the telemetry position (within 3 m: the render can trail the physics) with the
-    // bike's orientation (its Y along the bike's up, its -Z along forward). Drawn through it, Pip
-    // stays on the bike the screen shows, with no lag; the telemetry only says which object.
+    // bike's orientation (pip3d::BikeAxes, whatever axes the model was exported with). Drawn
+    // through it, Pip stays on the bike the screen shows, with no lag; the telemetry only says
+    // which object.
     int bikeLoad = -1;
+    float bikeFix[16];
     {
         coachline::Mat4 vi;
         if (coachline::Inverse(pick.view, vi)) {
@@ -8585,11 +8587,9 @@ static void Swap(HDC hdc) {
                 float o[3]; col(3, 1.0f, o);
                 const float d = std::sqrt((o[0] - gx) * (o[0] - gx) + (o[1] - gy) * (o[1] - gy) + (o[2] - gz) * (o[2] - gz));
                 if (!(d < best)) continue;
-                float y[3], z[3]; col(1, 0.0f, y); col(2, 0.0f, z);
-                const float ly = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]), lz = std::sqrt(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
-                if (!(ly > 0.9f && ly < 1.1f && lz > 0.9f && lz < 1.1f)) continue;   // unscaled, like the bike
-                if ((y[0] * ux + y[1] * uy + y[2] * uz) / ly < 0.8f) continue;
-                if ((z[0] * fx + z[1] * fy + z[2] * fz) / lz > -0.8f) continue;   // the bike's -Z is forward
+                pip3d::V3 axis[3];
+                for (int c = 0; c < 3; ++c) { float a[3]; col(c, 0.0f, a); axis[c] = {a[0], a[1], a[2]}; }
+                if (!pip3d::BikeAxes(axis, {ux, uy, uz}, {fx, fy, fz}, bikeFix)) continue;
                 best = d, bikeLoad = (int)i;
             }
         }
@@ -8622,7 +8622,8 @@ static void Swap(HDC hdc) {
         float local[16];
         pip3d::ModelToBike(mount, g_petLook.size, local);
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
-        mv = coachline::Mul(g_frameLoads[(size_t)bikeLoad], lm);
+        coachline::Mat4 fix; std::memcpy(fix.m, bikeFix, sizeof(fix.m));
+        mv = coachline::Mul(coachline::Mul(g_frameLoads[(size_t)bikeLoad], fix), lm);
         ++g_onBike;
     } else {
         float model[16];

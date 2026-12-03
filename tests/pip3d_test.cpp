@@ -78,6 +78,31 @@ static void Bike_() {
           "on the bike, not the ground (the origin is at ground level)");
 }
 
+static void Axes_() {
+    // Model axes in the world as the rig logged them (pip3ddebug=1), the bike's up and forward
+    // from the same frame's telemetry. Through `fix` both must come out Y up, -Z forward.
+    auto through = [](const V3 (&a)[3], const float* f, int c) {
+        return a[0] * f[c * 4] + a[1] * f[c * 4 + 1] + a[2] * f[c * 4 + 2];
+    };
+    const V3 stock[3] = {{-0.848f, 0, -0.530f}, {0.010f, 1.000f, -0.016f}, {0.530f, -0.019f, -0.848f}};
+    const V3 blend[3] = {{0.848f, 0, 0.530f}, {-0.529f, 0.063f, 0.846f}, {-0.033f, -0.998f, 0.053f}};
+    struct { const V3 (&a)[3]; V3 up, fwd; const char* name; } cases[] = {
+        {stock, {0.010f, 1.000f, -0.016f}, {-0.530f, 0.019f, 0.848f}, "stock bike"},
+        {blend, {0.034f, 0.998f, -0.054f}, {-0.529f, 0.064f, 0.847f}, "FROST_TACH_TEST (Blender export)"},
+    };
+    for (const auto& k : cases) {
+        float f[16];
+        CHECK(BikeAxes(k.a, k.up, k.fwd, f), "%s: matched", k.name);
+        CHECK(Dot(through(k.a, f, 1), k.up) > 0.99f && Dot(through(k.a, f, 2), k.fwd) < -0.99f, "%s: Y up, -Z forward", k.name);
+        CHECK(Dot(through(k.a, f, 0), Cross(k.fwd, k.up)) > 0.99f, "%s: X right, not mirrored", k.name);
+    }
+    float f[16];
+    const V3 scaled[3] = {{1.108f, 0, 0}, {0, 0, 1.108f}, {0, -1.108f, 0}};
+    CHECK(!BikeAxes(scaled, {0, 1, 0}, {0, 0, -1}, f), "a scaled object is not the bike");
+    const V3 tilted[3] = {{-0.848f, 0, -0.529f}, {-0.466f, 0.473f, 0.748f}, {0.251f, 0.881f, -0.401f}};
+    CHECK(!BikeAxes(tilted, {0.010f, 1.000f, -0.016f}, {-0.530f, 0.019f, 0.848f}, f), "a part turned off the bike's axes is not the bike");
+}
+
 static void Place_() {
     Frame f;   // fwd +x, up +y, right +z
     const float pos[3] = {10, 1, 5};
@@ -143,6 +168,7 @@ int main(int argc, char** argv) {
     Mesh_();
     Frame_();
     Bike_();
+    Axes_();
     Place_();
     Motion_();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }

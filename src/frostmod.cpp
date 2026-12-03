@@ -4718,6 +4718,8 @@ static petride::Look g_petLook;
 // petbike= (1 bars, 2 front fender, 3 rear fender): Pip rides on the bike in 3D (PIP3D section)
 // instead of sitting in a corner of the screen. Read at load, kept for the next save.
 static std::atomic<int> g_petBike{0};
+// pet=0 is Pip off, on the bike too: the hooks only go in once it is on.
+static bool PipOnBike() { return g_petBike.load() != 0 && g_petCorner.load() != petride::OFF; }
 // Where Pip's name goes on screen while it rides on the bike (0..1), from the last swap.
 static std::atomic<bool>  g_pet3dNameOk{false};
 static std::atomic<float> g_pet3dNameX{0.5f}, g_pet3dNameY{0.5f};
@@ -5825,7 +5827,7 @@ static void BuildPetDrawList() {
         DQuad(0.18f, 0.52f, 0.82f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));   // mid-screen: no spot is there
         DText(0.5f, 0.528f, "Pip: off   P next spot   F8 keep (hidden)   Backspace cancel", ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.022f, 1);
     }
-    if (g_petBike.load() != 0 && !g_petMove.load()) {        // on the bike (PIP3D): just its name
+    if (PipOnBike() && !g_petMove.load()) {        // on the bike (PIP3D): just its name
         if (g_drawState.load() == 0 && g_abi == &kAbiMxb && g_petLook.show_name && g_petLook.name[0] &&
             g_pet3dNameOk.load()) {
             const float nx = g_pet3dNameX.load(), ny = g_pet3dNameY.load();
@@ -8797,7 +8799,7 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         glGetIntegerv(GL_VIEWPORT, vp);
         if (vp[2] > 0 && vp[3] > 0) g_screenAspect.store((float)vp[2] / (float)vp[3]);
     }
-    if (g_petBike.load() != 0) pip3dgl::Swap(hdc);   // Pip on the bike: part of the world, graded with it
+    if (PipOnBike()) pip3dgl::Swap(hdc);   // Pip on the bike: part of the world, graded with it
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded
     if (now == lastDraw) DrawOverlay(hdc);
     lastDraw = now;
@@ -10693,7 +10695,7 @@ __declspec(dllexport) void RunTelemetry(void* _pData, int _iDataSize, float _fTi
     LtSample(_fTime, _fPos);
     petride::Sample ps;
     if (petride::Read(_pData, _iDataSize, &ps)) { std::lock_guard<std::mutex> lk(g_petMutex); g_petSample = ps; }
-    if (g_petBike.load() != 0) Pip3dTelemetry(_pData, _iDataSize);
+    if (PipOnBike()) Pip3dTelemetry(_pData, _iDataSize);
 }
 // Every vehicle's live world position + yaw, once per update. The radar + outlines.
 __declspec(dllexport) void RaceTrackPosition(int _iNumVehicles, void* _pArray, int _iElemSize) {

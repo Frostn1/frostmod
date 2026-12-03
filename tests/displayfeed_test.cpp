@@ -51,6 +51,17 @@ int main() {
     CHECK(Read(block.data(), block.size(), 3, 0, out, w, h) == 0, "a size past the block is refused");
     CHECK(ChannelOffset(1) == 32 && ChannelOffset(2) == 32 + 32 + 512 * 256 * 4, "channel offsets are the contract");
 
+    // Presses survive the app's frames: the writer leaves the counters alone.
+    Press(block.data(), kNext);
+    Press(block.data(), kNext);
+    Press(block.data(), kPrev);
+    CHECK(Write(block.data(), block.size(), 1, f.data(), 64, 32), "a frame after the presses");
+    CHECK(Presses(block.data(), kNext) == 2 && Presses(block.data(), kPrev) == 1, "presses kept (got %u, %u)",
+          Presses(block.data(), kNext), Presses(block.data(), kPrev));
+    uint32_t at20 = 0;
+    std::memcpy(&at20, block.data() + 20, 4);
+    CHECK(at20 == 2, "next presses sit at byte 20, the contract");
+
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("displayfeed: all passed\n");
     return 0;

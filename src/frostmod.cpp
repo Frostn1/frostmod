@@ -4755,6 +4755,7 @@ static std::atomic<bool> g_memDiag{false};
 // default; read at load like memdiag, so a change needs a game restart).
 static std::atomic<bool> g_ltOn{true};
 static std::atomic<bool> g_ltDebug{false};   // laptimerdebug=1: one log line per texture upload
+static std::atomic<bool> g_ltPerf{false};    // laptimerperf=1: frame time and face cost every 10 s
 static std::atomic<bool> g_texCompress{false};
 static std::atomic<bool> g_tcDebug{false};
 static std::atomic<int>  g_tcMinDim{256};
@@ -6740,7 +6741,30 @@ static void LtUpload(const LtFace& f, laptimer::Image& im) {
 // Tick(), render thread, context current: draw the faces and upload them. A built-in face is
 // redrawn when its text changes; a custom face when its channel has a new frame (or once, idle,
 // while nothing has drawn on it).
+static void LtRenderTickBody();
+// laptimerperf=1: every 10 s, the frame time and what the faces cost on the render thread.
 static void LtRenderTick() {
+    if (!g_ltPerf.load(std::memory_order_relaxed)) { LtRenderTickBody(); return; }
+    static LARGE_INTEGER hz{}, start{}, prev{};
+    static double spent = 0, worst = 0, worstFrame = 0;
+    static int frames = 0;
+    LARGE_INTEGER a, b;
+    QueryPerformanceCounter(&a);
+    if (!hz.QuadPart) QueryPerformanceFrequency(&hz), start = a;
+    if (prev.QuadPart) worstFrame = (std::max)(worstFrame, double(a.QuadPart - prev.QuadPart) * 1000.0 / hz.QuadPart);
+    prev = a;
+    LtRenderTickBody();
+    QueryPerformanceCounter(&b);
+    const double ms = double(b.QuadPart - a.QuadPart) * 1000.0 / hz.QuadPart;
+    spent += ms; worst = (std::max)(worst, ms); ++frames;
+    const double span = double(b.QuadPart - start.QuadPart) * 1000.0 / hz.QuadPart;
+    if (span >= 10000) {
+        Log("[laptimer] perf: %d frames in %.1f s, %.2f ms a frame (worst %.1f) | faces %.3f ms a frame (worst %.2f)",
+            frames, span / 1000.0, span / frames, worstFrame, spent / frames, worst);
+        start = b; spent = worst = worstFrame = 0; frames = 0;
+    }
+}
+static void LtRenderTickBody() {
     if (!g_ltLive.load(std::memory_order_relaxed)) return;
     static std::vector<LtFace> faces;
     static std::string lastKey;
@@ -6990,6 +7014,7 @@ static bool MdFlagSet() {
         else if (sscanf_s(line, "texcompressmin=%d", &v) == 1 && v >= 4 && v <= 16384) g_tcMinDim.store(v);
         else if (sscanf_s(line, "laptimer=%d", &v) == 1) g_ltOn.store(v != 0);
         else if (sscanf_s(line, "laptimerdebug=%d", &v) == 1) g_ltDebug.store(v != 0);
+        else if (sscanf_s(line, "laptimerperf=%d", &v) == 1) g_ltPerf.store(v != 0);
     }
     fclose(f);
     return g_memDiag.load() || g_texCompress.load();

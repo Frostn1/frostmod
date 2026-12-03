@@ -164,6 +164,35 @@ inline bool BikeAxes(const V3 (&axis)[3], V3 up, V3 fwd, float* fix) {
     return true;
 }
 
+/// The rider's hands among the objects drawn near the bike, in the bike's model space (X right,
+/// Y up, -Z forward): the two that mirror each other across the bike at grip width. They hold
+/// the bars on every bike, so their middle is the middle of the bars, whatever the bike's
+/// shape (the stock bars spot sat inside FROST_TACH_TEST's crossbar pad).
+inline bool Grips(const std::vector<V3>& pts, V3* mid) {
+    float wide = 0;
+    for (size_t i = 0; i < pts.size(); ++i)
+        for (size_t j = i + 1; j < pts.size(); ++j) {
+            const V3 a = pts[i], b = pts[j];
+            const float w = std::fabs(a.x - b.x);
+            if (!(w > 0.3f && w < 0.9f) || std::fabs(a.x + b.x) > 0.04f) continue;
+            if (std::fabs(a.y - b.y) > 0.03f || std::fabs(a.z - b.z) > 0.03f) continue;
+            if (!(a.y > 0.7f && a.y < 1.6f && -a.z > -0.1f && -a.z < 0.8f) || w <= wide) continue;
+            wide = w, *mid = V3{0, (a.y + b.y) / 2, (a.z + b.z) / 2};
+        }
+    return wide > 0;
+}
+
+/// The top of whatever is on the bars, from a probe up the bars' middle: `seen[k]` says whether
+/// the point `lo + k * step` up was in front of the depth buffer. The seat is the lowest point
+/// from which every point above is seen; NAN when the top one is hidden too (something over the
+/// bars from this view) or the bottom one is seen (the probe missed the bars): ask again later.
+inline float SeatUp(const std::vector<bool>& seen, float lo, float step) {
+    if (seen.empty() || !seen.back() || seen.front()) return NAN;
+    size_t k = seen.size() - 1;
+    while (k > 0 && seen[k - 1]) --k;
+    return lo + step * (float)k;
+}
+
 /// The name's anchor in the bike mesh's model space: just above Pip's head.
 inline V3 NameInBike(Mount mount, int size) {
     const Spot s = MountSpot(mount);

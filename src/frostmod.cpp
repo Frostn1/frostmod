@@ -6688,19 +6688,19 @@ static void LtReset(bool all) {
 }
 
 // Tick(), render thread, context current: draw the face and upload it into every face texture.
-// The display channels (src/displayfeed.h): MXB App's block, opened read-only when a custom face
-// exists, and looked for again every 2 s while it isn't there.
-static HANDLE         g_dfMap = nullptr;
-static const uint8_t* g_dfView = nullptr;
+// The display channels (src/displayfeed.h): MXB App's block, opened when a custom face exists,
+// and looked for again every 2 s while it isn't there. Writable only for the press counters.
+static HANDLE   g_dfMap = nullptr;
+static uint8_t* g_dfView = nullptr;
 static uint64_t       g_dfNextTry = 0;
-static const uint8_t* DfView() {
+static uint8_t* DfView() {
     if (g_dfView) return g_dfView;
     const uint64_t now = GetTickCount64();
     if (now < g_dfNextTry) return nullptr;
     g_dfNextTry = now + 2000;
-    g_dfMap = OpenFileMappingA(FILE_MAP_READ, FALSE, displayfeed::kMappingName);
+    g_dfMap = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, displayfeed::kMappingName);
     if (!g_dfMap) return nullptr;
-    g_dfView = (const uint8_t*)MapViewOfFile(g_dfMap, FILE_MAP_READ, 0, 0, displayfeed::kBytes);
+    g_dfView = (uint8_t*)MapViewOfFile(g_dfMap, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, displayfeed::kBytes);
     if (!g_dfView || !displayfeed::Valid(g_dfView, displayfeed::kBytes)) {
         if (g_dfView) UnmapViewOfFile(g_dfView);
         CloseHandle(g_dfMap);
@@ -6765,7 +6765,19 @@ static void LtRenderTick() {
         customSeq.swap(keep);
     }
     const bool builtinDue = key != lastKey || faceSetChanged;
-    const uint8_t* dview = customSeq.empty() ? nullptr : DfView();
+    uint8_t* dview = customSeq.empty() ? nullptr : DfView();
+
+    // The display buttons, ] next and [ previous (free in the game's default controls), go to
+    // MXB App while the game has the keyboard.
+    static bool nextDown = false, prevDown = false;
+    DWORD fgPid = 0;
+    if (HWND fg = GetForegroundWindow()) GetWindowThreadProcessId(fg, &fgPid);
+    const bool focused = fgPid == GetCurrentProcessId();
+    const bool nd = focused && (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
+    const bool pd = focused && (GetAsyncKeyState(VK_OEM_4) & 0x8000) != 0;
+    if (dview && nd && !nextDown) displayfeed::Press(dview, displayfeed::kNext);
+    if (dview && pd && !prevDown) displayfeed::Press(dview, displayfeed::kPrev);
+    nextDown = nd, prevDown = pd;
 
     // What each custom channel has new this frame, read once however many faces show it.
     struct Frame { uint32_t seq = 0; int w = 0, h = 0; std::vector<uint8_t> px; };

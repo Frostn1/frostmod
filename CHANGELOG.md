@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02 - v0.60.0
+
+Switch what plays on a display while you ride.
+
+### Added
+- **Display buttons.** With the game in front, `]` is next and `[` is previous for the extension
+  drawing on your frost_custom displays (`mxb.display.onButton` in MXB App 0.20.24). The Video
+  Player sample uses them to step through its clips. Both keys are free in the game's default
+  controls.
+
 ## 2026-12-02 - v0.59.0
 
 Displays you program.

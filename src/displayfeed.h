@@ -3,8 +3,12 @@
 // MXB App creates the block (`Local\FrostModDisplays`, this Windows user only) when an extension
 // with the `display.write` permission first draws, and writes one frame per channel with a
 // seqlock: the count goes odd, the pixels are copied, the count goes even. The game integration
-// opens the block read-only, and each frame copies a channel whose count moved and is even,
+// opens the block, and each frame copies a channel whose count moved and is even,
 // checks the count again after the copy, and draws it onto every frost_custom<n> face.
+//
+// The other way round, two counters in the header: the game adds one each time the rider
+// presses a display button (] next, [ previous), and MXB App hands the presses to extensions.
+// The app writes only the header's first five fields, so it never resets them.
 //
 // A wire contract with `crates/core/src/gamesdk/display.rs` in MXB App: 4-byte fields, a fixed
 // size, rows top first, RGBA. No Win32 here, so tests/displayfeed_test.cpp runs in CI.
@@ -24,9 +28,12 @@ constexpr uint32_t kVersion = 1;
 constexpr int kChannels = 8;
 constexpr int kMaxW = 512, kMaxH = 256;
 
+enum Button { kNext = 0, kPrev = 1 };
+
 struct Header {
     uint32_t magic, version, channels, maxW, maxH;
-    uint32_t reserved[3];
+    uint32_t presses[2];   // by Button; written by the game only
+    uint32_t reserved;
 };
 struct Channel {
     uint32_t seq;        // seqlock: odd while a frame is being written, 0 before the first
@@ -37,6 +44,7 @@ struct Channel {
     uint8_t rgba[size_t(kMaxW) * kMaxH * 4];
 };
 static_assert(sizeof(Header) == 32, "display header moved - update MXB App's writer");
+static_assert(offsetof(Header, presses) == 20, "display button counters moved - update MXB App's reader");
 static_assert(offsetof(Channel, rgba) == 32, "display channel header moved - update MXB App's writer");
 constexpr size_t kBytes = sizeof(Header) + size_t(kChannels) * sizeof(Channel);
 static_assert(kBytes == 32 + 8 * (32 + 512 * 256 * 4), "display block size moved");
@@ -80,13 +88,25 @@ inline uint32_t Read(const uint8_t* base, size_t len, int ch, uint32_t last, std
     return before;
 }
 
+/// The game's side: one press of `b`.
+inline void Press(uint8_t* base, Button b) {
+    reinterpret_cast<std::atomic<uint32_t>*>(base + offsetof(Header, presses) + 4 * size_t(b))
+        ->fetch_add(1, std::memory_order_release);
+}
+
+/// How many times `b` has been pressed since the block was made.
+inline uint32_t Presses(const uint8_t* base, Button b) {
+    return reinterpret_cast<const std::atomic<uint32_t>*>(base + offsetof(Header, presses) + 4 * size_t(b))
+        ->load(std::memory_order_acquire);
+}
+
 /// The writer's side, for tests and tools: one frame into channel `ch`.
 inline bool Write(uint8_t* base, size_t len, int ch, const uint8_t* rgba, int w, int h, uint32_t pid = 0,
                   uint64_t stampMs = 0) {
     if (!base || len < kBytes || ch < 1 || ch > kChannels || w <= 0 || h <= 0 || w > kMaxW || h > kMaxH)
         return false;
-    Header hd{kMagic, kVersion, uint32_t(kChannels), uint32_t(kMaxW), uint32_t(kMaxH), {0, 0, 0}};
-    std::memcpy(base, &hd, sizeof(hd));
+    const uint32_t hd[5] = {kMagic, kVersion, uint32_t(kChannels), uint32_t(kMaxW), uint32_t(kMaxH)};
+    std::memcpy(base, hd, sizeof(hd));   // not the press counters
     uint8_t* c = base + ChannelOffset(ch);
     auto* seq = reinterpret_cast<std::atomic<uint32_t>*>(c);
     uint32_t s = seq->load(std::memory_order_relaxed);

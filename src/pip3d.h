@@ -140,6 +140,30 @@ inline void ModelToBike(Mount mount, int size, float* m) {
     std::memcpy(m, r, sizeof(r));
 }
 
+/// A bike exported from Blender is drawn with other model axes than a stock one (FROST_TACH_TEST:
+/// Z down, Y forward), so its own matrix failed the Y-up/-Z-forward match and Pip fell back to the
+/// telemetry, which trails the drawn bike. Given a candidate's model axes in the world, `fix` is
+/// the axis swap (column-major) that brings them to X right, Y up, -Z forward; false unless the
+/// axes are unscaled and one lies along up and another along forward (within 18 degrees: the
+/// rider's parts lean 25 degrees and more, the bike's own matrix is the telemetry's).
+inline bool BikeAxes(const V3 (&axis)[3], V3 up, V3 fwd, float* fix) {
+    int u = -1, f = -1;
+    float su = 0, sf = 0;
+    for (int i = 0; i < 3; ++i) {
+        const float len = Len(axis[i]);
+        if (!(len > 0.9f && len < 1.1f)) return false;
+        const float du = Dot(axis[i], up) / len, df = Dot(axis[i], fwd) / len;
+        if (std::fabs(du) >= 0.95f) u = i, su = du > 0 ? 1.0f : -1.0f;
+        if (std::fabs(df) >= 0.95f) f = i, sf = df > 0 ? 1.0f : -1.0f;
+    }
+    if (u < 0 || f < 0 || u == f) return false;
+    const V3 e[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const V3 y = e[u] * su, z = e[f] * -sf, x = Cross(y, z);
+    const float r[16] = {x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, 0, 0, 0, 1};
+    std::memcpy(fix, r, sizeof(r));
+    return true;
+}
+
 /// The name's anchor in the bike mesh's model space: just above Pip's head.
 inline V3 NameInBike(Mount mount, int size) {
     const Spot s = MountSpot(mount);

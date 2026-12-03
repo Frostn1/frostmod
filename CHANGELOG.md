@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02 - v0.60.1
+
+Pip stays on the bars of a Blender-made bike.
+
+### Fixed
+- **Pip lagged behind and showed twice on some bikes.** On a bike exported from Blender the
+  model is drawn with other axes than a stock bike, so Pip didn't recognise the bike and placed
+  itself from the telemetry instead, which trails the bike you see and moves in steps. Pip now
+  recognises the bike whatever axes it was exported with and rides on it with no lag.
+
 ## 2026-12-02 - v0.60.0
 
 Switch what plays on a display while you ride.

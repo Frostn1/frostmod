@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03 - v0.61.1
+
+### Fixed
+- **Pip off is off.** With Pip switched off (pet=0), Pip no longer rides on the bike in 3D,
+  even when a bike spot is still set.
+
 ## 2026-12-03 - v0.61.0
 
 MXB App gets the track's layout the moment a track loads.

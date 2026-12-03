@@ -103,6 +103,28 @@ static void Axes_() {
     CHECK(!BikeAxes(tilted, {0.010f, 1.000f, -0.016f}, {-0.530f, 0.019f, 0.848f}, f), "a part turned off the bike's axes is not the bike");
 }
 
+static void Seat_() {
+    // Objects near FROST_TACH_TEST in its own space (rig, pip3ddebug=1): the rider's hands are
+    // the pair mirrored at grip width; the levers beside them are narrower and off-centre.
+    std::vector<V3> pts = {{0, 0.03f, 0.01f}, {0, 0.89f, -0.43f}, {-0.23f, 1.24f, -0.26f}, {-0.27f, 1.22f, -0.33f},
+                           {-0.26f, 1.22f, -0.28f}, {0.28f, 1.22f, -0.28f}, {0, 1.31f, -0.29f}, {0, 0.62f, 0.02f}, {-0.34f, 0.92f, -0.58f}, {0.34f, 0.92f, -0.58f}};
+    V3 g;
+    CHECK(Grips(pts, &g) && std::fabs(g.y - 1.22f) < 0.01f && std::fabs(g.z + 0.28f) < 0.01f && g.x == 0,
+          "grips: middle of the bars (%.2f up, %.2f fwd)", g.y, -g.z);
+    CHECK(!Grips({{0.1f, 1.2f, -0.3f}, {-0.1f, 1.2f, -0.3f}}, &g), "too narrow for hands");
+    CHECK(!Grips({{0.3f, 0.3f, -0.7f}, {-0.3f, 0.3f, -0.7f}}, &g), "the footpegs are not the bars");
+
+    // The probe: hidden up to the pad's top, seen above it.
+    std::vector<bool> s(41, true);
+    for (int k = 0; k < 23; ++k) s[k] = false;
+    CHECK(std::fabs(SeatUp(s, 1.02f, 0.01f) - 1.25f) < 1e-4f, "on top of the pad (%.3f)", SeatUp(s, 1.02f, 0.01f));
+    s[30] = false;   // something thin above (a cable): sit above it all
+    CHECK(std::fabs(SeatUp(s, 1.02f, 0.01f) - 1.33f) < 1e-4f, "above the last hidden point");
+    CHECK(std::isnan(SeatUp(std::vector<bool>(41, true), 1.02f, 0.01f)), "probe missed the bars: no seat");
+    std::vector<bool> top(41, false);
+    CHECK(std::isnan(SeatUp(top, 1.02f, 0.01f)), "all hidden (something over the bars from here): no seat");
+}
+
 static void Place_() {
     Frame f;   // fwd +x, up +y, right +z
     const float pos[3] = {10, 1, 5};
@@ -169,6 +191,7 @@ int main(int argc, char** argv) {
     Frame_();
     Bike_();
     Axes_();
+    Seat_();
     Place_();
     Motion_();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }

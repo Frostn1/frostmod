@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-02 - v0.60.2
+
+Pip sits on top of the bars, on any bike.
+
+### Fixed
+- **Pip went through the bike.** On the bars Pip stood on a spot measured on one stock bike, so
+  on a bike with a crossbar pad (or higher bars) it sank into the pad. Pip now finds the middle
+  of the bars from where the rider's hands are, looks once from the onboard view for the top of
+  whatever is there (pad, bar or clamp) and sits on it.
+
 ## 2026-12-02 - v0.60.1
 
 Pip stays on the bars of a Blender-made bike.

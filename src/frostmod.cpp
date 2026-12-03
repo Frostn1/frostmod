@@ -8361,6 +8361,7 @@ static GLint g_worldDepthFunc = 0;            // the depth test of the main 3D p
 static std::vector<coachline::Mat4> g_frameLoads;
 static std::vector<coachline::Mat4> g_frameProjs;   // the projection (frustum * extra) in effect at each
 static unsigned g_onBike = 0, g_onTele = 0;
+static std::atomic<bool> g_barsReset{false};   // a new event: maybe another bike, find its bars again
 
 // The bike, from the telemetry thread.
 static std::mutex          g_mu;
@@ -8621,9 +8622,62 @@ static void Swap(HDC hdc) {
         drawProj = g_frameProjs[(size_t)bikeLoad];
         float local[16];
         pip3d::ModelToBike(mount, g_petLook.size, local);
-        coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
         coachline::Mat4 fix; std::memcpy(fix.m, bikeFix, sizeof(fix.m));
-        mv = coachline::Mul(coachline::Mul(g_frameLoads[(size_t)bikeLoad], fix), lm);
+        const coachline::Mat4 bikeMv = coachline::Mul(g_frameLoads[(size_t)bikeLoad], fix);
+        // On the bars: in the middle, kBarsAhead in front of the rider's hands (pip3d::Grips), on
+        // top of whatever is there. The top is probed once, from a near view, up that line through
+        // the depth buffer (pip3d::SeatUp): a fixed spot sat inside one bike's crossbar pad.
+        static pip3d::V3 grip{NAN, NAN, NAN};
+        static float seat = NAN;
+        static ULONGLONG probeMs = 0;
+        static std::vector<pip3d::V3> around;
+        coachline::Mat4 toBike;
+        if (mount == pip3d::BARS && coachline::Inverse(bikeMv, toBike)) {
+            around.clear();
+            for (const coachline::Mat4& l : g_frameLoads) {
+                const float* B = toBike.m;
+                float q[3];
+                for (int r = 0; r < 3; ++r) q[r] = B[r] * l.m[12] + B[4 + r] * l.m[13] + B[8 + r] * l.m[14] + B[12 + r];
+                around.push_back({q[0], q[1], q[2]});
+            }
+            if (g_barsReset.exchange(false)) grip = pip3d::V3{NAN, NAN, NAN}, seat = NAN;
+            // Kept for the event: a frame where the hands aren't a clean pair (steering, leaning)
+            // finds only a lower pair, which must not move Pip. A higher pair can only be the hands.
+            pip3d::V3 g;
+            if (pip3d::Grips(around, &g) && !(g.y < grip.y + 0.05f)) {
+                g.z -= pip3d::kBarsAhead;
+                grip = g, seat = NAN;
+                Log("[pip3d] bars: grips %.3f m up, Pip %.3f m forward", grip.y, -grip.z);
+            }
+            if (std::isfinite(grip.y) && !std::isfinite(seat) && pick.dist < 2.5f && !fbo && now - probeMs >= 1000) {
+                probeMs = now;
+                GLint vp[4] = {0, 0, 0, 0};
+                glGetIntegerv(GL_VIEWPORT, vp);
+                const bool reversed = g_worldDepthFunc == GL_GREATER || g_worldDepthFunc == GL_GEQUAL;
+                const coachline::Mat4 pm = coachline::Mul(drawProj, bikeMv);
+                const float* P = pm.m;
+                const float lo = grip.y - 0.2f, step = 0.01f;
+                std::vector<bool> seen;
+                for (int k = 0; k <= 40; ++k) {
+                    const float y = lo + step * (float)k;
+                    float c[4];
+                    for (int r = 0; r < 4; ++r) c[r] = P[4 + r] * y + P[8 + r] * grip.z + P[12 + r];
+                    if (!(c[3] > 0)) { seen.clear(); break; }
+                    const int px = vp[0] + (int)((c[0] / c[3] * 0.5f + 0.5f) * vp[2]), py = vp[1] + (int)((c[1] / c[3] * 0.5f + 0.5f) * vp[3]);
+                    if (px < vp[0] || py < vp[1] || px >= vp[0] + vp[2] || py >= vp[1] + vp[3]) { seen.clear(); break; }
+                    GLfloat d = 1;
+                    glReadPixels(px, py, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &d);
+                    const float z = c[2] / c[3] * 0.5f + 0.5f;
+                    seen.push_back(reversed ? z >= d - 1e-5f : z <= d + 1e-5f);
+                }
+                while (glGetError() != GL_NO_ERROR) {}
+                seat = pip3d::SeatUp(seen, lo, step);
+                if (std::isfinite(seat)) Log("[pip3d] bars: Pip sits %.3f m up (grips %.3f m)", seat, grip.y);
+            }
+            if (std::isfinite(grip.y)) local[12] = 0, local[13] = std::isfinite(seat) ? seat : grip.y, local[14] = grip.z;
+        }
+        coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
+        mv = coachline::Mul(bikeMv, lm);
         ++g_onBike;
     } else {
         float model[16];
@@ -10720,6 +10774,7 @@ __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
         if (strcmp(abi->sdk, "krp_example.c") != 0) memcpy(bike, d + abi->ev_rider + 100, 100);
         LtPbLoad(std::string(track) + "|" + bike);
     }
+    pip3dgl::g_barsReset = true;
     if (abi->ev_guid   >= 0) memcpy(guid,   d + abi->ev_guid,   100);
 
     // A title's published example can lag its shipped build: MX Bikes' still describes the

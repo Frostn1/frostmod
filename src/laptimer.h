@@ -404,6 +404,11 @@ inline void RenderCustomIdle(Image& im, int w, int h, int ch) {
 inline void Scale(const uint8_t* src, int sw, int sh, Image& dst, int w, int h) {
     dst.init(w, h);
     if (!src || sw <= 0 || sh <= 0) return;
+    if (sw == w && sh == h) {   // the app drew at the face's size: one copy, every frame of a video
+        std::memcpy(dst.px.data(), src, size_t(w) * h * 4);
+        for (size_t i = 3; i < dst.px.size(); i += 4) dst.px[i] = 255;
+        return;
+    }
     for (int y = 0; y < h; ++y) {
         const uint8_t* row = src + size_t(y * sh / h) * sw * 4;
         uint8_t* out = &dst.px[size_t(y) * w * 4];

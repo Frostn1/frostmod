@@ -6722,12 +6722,21 @@ static uint8_t* DfView() {
     return g_dfView;
 }
 
-// One face's pixels (row 0 = image top) into its texture and every mip we saw.
+// One face's pixels (row 0 = image top) into its texture and every mip we saw. The GPU makes
+// the mips when it can: box-filtering a 1024x1024 face on the CPU took the render thread
+// milliseconds for every new display frame.
 static void LtUpload(const LtFace& f, laptimer::Image& im) {
+    using GenMip_t = void(APIENTRY*)(GLenum);
+    static GenMip_t genMip = [] {
+        auto p = (GenMip_t)wglGetProcAddress("glGenerateMipmap");
+        if (reinterpret_cast<uintptr_t>(p) <= 3) p = (GenMip_t)wglGetProcAddress("glGenerateMipmapEXT");
+        return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p;
+    }();
     static std::vector<uint8_t> a, b;
     laptimer::ToUpload(im.px, f.w, f.h, f.o);
     glBindTexture(GL_TEXTURE_2D, f.id);
     g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, im.px.data());
+    if (f.levels > 1 && genMip) { genMip(GL_TEXTURE_2D); return; }
     a = im.px;
     int w = f.w, h = f.h;
     for (int lvl = 1; lvl < f.levels; ++lvl) {
@@ -6826,11 +6835,17 @@ static void LtRenderTickBody() {
     }
     if (!builtinDue && !anyCustom) return;   // nothing new to show
 
-    GLint prevTex = 0, pbo = 0;
-    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &prevTex);
-    glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
-    if (pbo != 0) return;   // the game has an unpack buffer bound: next frame
+    // glGet* waits for the driver's worker thread, so the unpack buffer is asked at most once a
+    // second, and the binding is put back with glPushAttrib instead of being read.
+    static uint64_t pboAskMs = 0;
+    static GLint pbo = 0;
+    if (GetTickCount64() - pboAskMs >= 1000) {
+        pboAskMs = GetTickCount64();
+        glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+    }
+    if (pbo != 0) return;   // the game has an unpack buffer bound: try again later
     lastKey = key; lastChanges = ch;
+    glPushAttrib(GL_TEXTURE_BIT);
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -6840,9 +6855,7 @@ static void LtRenderTickBody() {
     glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
     static laptimer::Image im;
     bool read[displayfeed::kChannels + 1] = {};
-    std::vector<GLuint> gone;
-    for (const LtFace& f : faces) {
-        if (!glIsTexture(f.id)) { gone.push_back(f.id); continue; }
+    for (const LtFace& f : faces) {   // a deleted face is already gone (hkMdDeleteTex)
         if (f.kind != laptimer::K_CUSTOM) {
             if (!builtinDue) continue;
             laptimer::Render(im, f.w, f.h, v, f.kind);
@@ -6868,9 +6881,8 @@ static void LtRenderTickBody() {
             shown = 0;
         }
     }
-    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
     glPopClientAttrib();
-    if (!gone.empty()) LtOnDelete((GLsizei)gone.size(), gone.data());
+    glPopAttrib();
 }
 
 static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,

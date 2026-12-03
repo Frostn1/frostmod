@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-03 - v0.61.0
+
+MXB App gets the track's layout the moment a track loads.
+
+### Added
+- **The track for MXB App.** FrostMod shares the track's centreline from the game with MXB App,
+  so an extension (the Track Nav screen, for one) has the whole map from the first second
+  instead of drawing it from a lap you ride first.
+
 ## 2026-12-02 - v0.60.2
 
 Pip sits on top of the bars, on any bike.

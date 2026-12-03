@@ -154,6 +154,14 @@ static bool FeedInit(const GameOffsets* g) {
     if (!view) { CloseHandle(h); return false; }
     const uint32_t game = g == &GAME_KRP ? 3 : g == &GAME_GPB ? 2 : 1;
     g_feed.Attach((frostmod::gamefeed::Block*)view, game, (uint32_t)g->plugin_data_version);
+    // The track's centreline beside it; the feed works without it.
+    HANDLE th = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                   (DWORD)sizeof(frostmod::gamefeed::TrackBlock),
+                                   frostmod::gamefeed::kTrackMappingName);
+    if (void* tv = th ? MapViewOfFile(th, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(frostmod::gamefeed::TrackBlock)) : nullptr)
+        g_feed.AttachTrack((frostmod::gamefeed::TrackBlock*)tv);
+    else if (th)
+        CloseHandle(th);
     return true;
 }
 
@@ -10694,6 +10702,12 @@ __declspec(dllexport) void RaceTrackPosition(int _iNumVehicles, void* _pArray, i
     if (g_sessionOnly) return;
     LogCallbackOnce("RaceTrackPosition", _iElemSize);
     RadStoreTrackPositions(_iNumVehicles, _pArray, _iElemSize);
+}
+// _pRaceData: floats, the start/finish line's distance along the centreline first.
+__declspec(dllexport) void TrackCenterline(int _iNumSegments, void* _pasSegment, void* _pRaceData) {
+    if (g_standDown.load()) return;   // another FrostMod owns this game
+    g_feed.TrackCenterline(_iNumSegments, _pasSegment, static_cast<const float*>(_pRaceData));
+    LogCallbackOnce("TrackCenterline", _iNumSegments);
 }
 __declspec(dllexport) void RaceAddEntry(void* _pData, int _iDataSize) {
     if (g_standDown.load()) return;   // another FrostMod owns this game

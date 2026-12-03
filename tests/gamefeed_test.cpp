@@ -157,6 +157,33 @@ static void ConcurrentWritersNeverTearAWholeRead() {
     CHECK(whole > 0, "no whole read in 20000 tries");
 }
 
+// The centreline: copied whole with the start line, a track too big for the block left out
+// rather than cut, and gone when the event closes so the app never draws the last track.
+static void TrackCenterlineBlock() {
+    CHECK(offsetof(TrackBlock, count) == 12 && offsetof(TrackBlock, startLine) == 16, "track header");
+    auto block = std::make_unique<Block>();
+    auto track = std::make_unique<TrackBlock>();
+    Writer w;
+    w.Attach(block.get(), 1, 8);
+    w.AttachTrack(track.get());
+    CHECK(track->version == kTrackVersion && track->count == 0, "track attach");
+
+    unsigned char segs[3 * kSegmentSize];
+    for (int i = 0; i < (int)sizeof(segs); ++i) segs[i] = (unsigned char)i;
+    const float race[2] = {120.5f, 0.0f};
+    w.TrackCenterline(3, segs, race);
+    CHECK(track->count == 3 && track->startLine == 120.5f, "count %u start %f", track->count, track->startLine);
+    CHECK(std::memcmp(track->segments, segs, sizeof(segs)) == 0, "segments copied");
+    CHECK((track->seq & 1u) == 0 && track->tick == 1, "seq %u tick %u", track->seq, track->tick);
+
+    w.TrackCenterline(kMaxSegments + 1, segs, race);
+    CHECK(track->count == 0, "oversize kept %u", track->count);
+
+    w.TrackCenterline(3, segs, race);
+    w.EventDeinit();
+    CHECK(track->count == 0 && track->tick == 4, "after event: count %u tick %u", track->count, track->tick);
+}
+
 int main() {
     LayoutIsTheContract();
     SnapshotsAndRing();
@@ -164,6 +191,7 @@ int main() {
     ClassificationStride();
     RingWrapsAndReaderCatchesUp();
     ConcurrentWritersNeverTearAWholeRead();
+    TrackCenterlineBlock();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

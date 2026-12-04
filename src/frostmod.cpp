@@ -7206,6 +7206,37 @@ static void LtRenderTickBody() {
     glPopAttrib();
 }
 
+// Same-size re-specification. mxbikes.exe+0x2316D8 re-specifies a few textures with glTexImage2D
+// every frame (in Sean's game a 1024x1024 and a 256x1024 one, ~890 MB/s), and each call makes the
+// driver throw the storage away and allocate it again. When the bound level already has that
+// size and internal format, the pixels go in with glTexSubImage2D instead; a call with no pixels
+// only asked for fresh, undefined storage, so the old storage is kept.
+struct TrSpec { GLsizei w, h; GLint ifmt; };
+static std::mutex                            g_trMutex;
+static std::unordered_map<uint64_t, TrSpec> g_trSpecs;   // (name << 8 | level) -> last glTexImage2D
+static std::atomic<uint64_t>                 g_trInPlace{0}, g_trInPlaceBytes{0};
+static uint64_t TrKey(GLuint id, GLint level) { return (uint64_t)id << 8 | (uint64_t)level; }
+
+// True when the glTexImage2D about to happen re-specifies the bound level exactly as it is.
+// The driver's own width/height/compressed state is checked too: glCompressedTexImage2D and
+// glCopyTexImage2D can change a level without passing through this hook.
+static bool TrSameSpec(GLint level, GLint ifmt, GLsizei w, GLsizei h, GLuint* id) {
+    GLint bound = 0;
+    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
+    *id = (GLuint)bound;
+    if (!bound) return false;
+    {
+        std::lock_guard<std::mutex> lk(g_trMutex);
+        auto it = g_trSpecs.find(TrKey(*id, level));
+        if (it == g_trSpecs.end() || it->second.w != w || it->second.h != h || it->second.ifmt != ifmt) return false;
+    }
+    GLint cw = 0, ch = 0, comp = 1;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_WIDTH, &cw);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_HEIGHT, &ch);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, level, 0x86A1 /*GL_TEXTURE_COMPRESSED*/, &comp);
+    return cw == w && ch == h && !comp;
+}
+
 static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                                     GLint border, GLenum format, GLenum type, const void* px) {
     GLint use = ifmt;
@@ -7219,6 +7250,33 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
         try {
             use = TcChoose(target, level, ifmt, w, h, border, format, type, px, _ReturnAddress(), &id);
         } catch (...) { use = ifmt; g_tcLive.store(false); Log("[texcompress] error - swapping off"); }
+    }
+    const bool track = !face && use == ifmt && target == GL_TEXTURE_2D && border == 0 && level >= 0 && level < 16;
+    GLuint bound = 0;
+    if (track) {
+        bool same = false;
+        try { same = TrSameSpec(level, ifmt, w, h, &bound); } catch (...) {}
+        if (same) {
+            GLint pbo = 0;
+            if (!px) glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+            if (px || pbo) g_mdoTexSub2D(target, level, 0, 0, w, h, format, type, px);
+            g_trInPlace.fetch_add(1, std::memory_order_relaxed);
+            g_trInPlaceBytes.fetch_add(memdiag::TransferBytes(format, type, w, h), std::memory_order_relaxed);
+            static std::atomic<bool> told{false};
+            if (!told.exchange(true)) {
+                HMODULE m = nullptr;
+                char mod[MAX_PATH] = "?";
+                void* at = _ReturnAddress();
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCSTR)at, &m))
+                    GetModuleFileNameA(m, mod, sizeof(mod));
+                const char* base = strrchr(mod, '\\');
+                Log("[texrespec] tex %u %dx%d level %d re-specified at the same size from %s+0x%llX (%s) - "
+                    "such uploads now update the texture in place", bound, w, h, level, base ? base + 1 : mod,
+                    (unsigned long long)((uintptr_t)at - (uintptr_t)m), (px || pbo) ? "with pixels" : "no pixels");
+            }
+            return;
+        }
     }
     if (use != ifmt && g_tcDebug.load(std::memory_order_relaxed)) {
         // Debug: errors already pending are the game's, not ours - drain and say so.
@@ -7247,6 +7305,12 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
                 use == (GLint)texcompress::kDxt5 ? "DXT5" : "DXT1");
         }
     }
+    if (track && bound) {
+        try {
+            std::lock_guard<std::mutex> lk(g_trMutex);
+            g_trSpecs[TrKey(bound, level)] = {w, h, use};
+        } catch (...) {}
+    }
     if (g_mdLive.load(std::memory_order_relaxed))
         MdRecordLevel(target, level, (uint32_t)use, w, h, memdiag::LevelBytes((uint32_t)use, w, h), false);
 }
@@ -7274,6 +7338,9 @@ static void TcReport(const char* why) {
         if (sk[i]) k += sprintf_s(line + k, sizeof(line) - k, " %s %llu/%.0fMB", texcompress::SkipName(i),
                                   (unsigned long long)sk[i], memdiag::MBu(skb[i]));
     Log("%s", line);
+    if (const uint64_t n = g_trInPlace.exchange(0))
+        Log("[texrespec] %s: %llu same-size re-uploads done in place (%.0f MB)", why, (unsigned long long)n,
+            memdiag::MBu(g_trInPlaceBytes.exchange(0)));
     for (const TcCaller& c : callers) {
         if (c.n < 10) continue;
         HMODULE m = nullptr;
@@ -7326,6 +7393,12 @@ static void APIENTRY hkMdDeleteTex(GLsizei n, const GLuint* ids) {
     if (g_tcLive.load(std::memory_order_relaxed) && ids && n > 0 && n < (1 << 20)) {
         std::lock_guard<std::mutex> lk(g_tcMutex);
         for (GLsizei i = 0; i < n; ++i) g_tcTable.Delete(ids[i]);
+    }
+    if (ids && n > 0 && n < (1 << 20)) {
+        std::lock_guard<std::mutex> lk(g_trMutex);
+        if (!g_trSpecs.empty())
+            for (GLsizei i = 0; i < n; ++i)
+                for (GLint l = 0; l < 16; ++l) g_trSpecs.erase(TrKey(ids[i], l));
     }
     g_mdoDeleteTex(n, ids);
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-03 - v0.61.3
+
+### Fixed
+- **The F8 menu undid MXB App.** A change MXB App made while the game ran (Pip off, Pip's look,
+  texture compression, the NaN trap, Aussie mode) was written back to the old value the next time
+  the F8 menu saved. The menu now reads those from the file before it saves.
+
+### Added
+- **Who re-uploads textures.** With texcompress=1 the 10 s line lists who uploaded a texture
+  whole again after updating part of it, by module and offset, with the texture and its size.
+
 ## 2026-12-03 - v0.61.2
 
 ### Fixed

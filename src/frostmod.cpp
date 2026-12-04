@@ -4777,8 +4777,32 @@ static frostmod::hotkey::Hotkey SuDefaultKey() {
 }
 static std::atomic<int>  g_suKey{frostmod::hotkey::Pack(SuDefaultKey())};
 
-static void SaveOverlaySettings() {
+static void SaveOverlaySettings(bool pipMoved = false) {
     char p[MAX_PATH]; OverlaySettingsPath(p, sizeof(p)); if (!p[0]) return;
+    // MXB App writes Pip, texcompress=, nantrap= and aussiemode= while the game runs, and the game
+    // only keeps those for this save: what the file says now wins over what was read at load, or
+    // an F8 toggle would undo the app. F8 > P's own save (pipMoved) keeps where Pip was just put.
+    FILE* r = nullptr;
+    if (!fopen_s(&r, p, "r") && r) {
+        petride::Look look;
+        if (pipMoved) look.x = g_petLook.x, look.y = g_petLook.y;
+        int corner = pipMoved ? g_petCorner.load() : (int)petride::OFF, bike = 0, v;
+        bool tc = false, au = false;
+        nantrap::Config nt;
+        char line[128];
+        while (fgets(line, sizeof(line), r)) {
+            if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
+            else if (sscanf_s(line, "petbike=%d", &v) == 1) bike = (int)pip3d::MountFromCfg(v);
+            else if (pipMoved && (!strncmp(line, "petx=", 5) || !strncmp(line, "pety=", 5))) {}
+            else if (petride::ParseLookLine(line, look)) {}
+            else if (sscanf_s(line, "texcompress=%d", &v) == 1) tc = v != 0;
+            else if (sscanf_s(line, "aussiemode=%d", &v) == 1) au = v == 1;
+            else nantrap::ParseCfgLine(line, nt);
+        }
+        fclose(r);
+        g_petCorner.store(corner); g_petBike.store(bike); g_petLook = look;
+        g_texCompress.store(tc); g_auOn.store(au); g_ntCfg = nt;
+    }
     FILE* f = nullptr; if (fopen_s(&f, p, "w") || !f) return;
     fprintf(f, "uiscale=%d\nantifreeze=%d\nantifreezems=%d\n",
             g_uiPct.load(), g_afOn.load() ? 1 : 0, (int)(g_afLimit * 1000.0 + 0.5));
@@ -5884,7 +5908,7 @@ static void BuildPetDrawList() {
 // Pip's move mode ends: kept (saved for the next start too) or put back where it was.
 static void KeepPetMove() {
     if (!g_petMove.exchange(false)) return;
-    SaveOverlaySettings();
+    SaveOverlaySettings(true);
     const petride::Corner c = (petride::Corner)g_petCorner.load();
     char msg[96]; sprintf_s(msg, "Pip: %s", petride::SpotName(c, g_petLook));
     SetStatus(msg, 2000);
@@ -6394,6 +6418,10 @@ static TcTally             g_tcSwapped[2];       // [0] DXT1, [1] DXT5: levels s
 static uint64_t            g_tcSkip[texcompress::SK_COUNT] = {};
 static uint64_t            g_tcSkipBytes[texcompress::SK_COUNT] = {};
 static uint64_t            g_tcUndone = 0, g_tcGlErrors = 0, g_tcLogged = 0;
+// Who re-uploads a sub-imaged texture whole, per 10 s line: these are the uploads that cost
+// frames (hundreds a second in some sessions) and the caller is the only way to tell whose.
+struct TcCaller { void* at = nullptr; GLuint id = 0; GLsizei w = 0, h = 0; uint64_t n = 0; };
+static TcCaller            g_tcSubCallers[8];
 static std::atomic<uint64_t> g_tcChanges{0};     // bumps on every decision, for the reporter
 
 static bool TcSupported() {
@@ -6446,6 +6474,15 @@ static GLint TcChoose(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei
         } else if (d.skip > 0 && d.skip < texcompress::SK_COUNT && level == 0) {
             ++g_tcSkip[d.skip];
             g_tcSkipBytes[d.skip] += texcompress::RawBytes(w, h);
+            if (d.skip == texcompress::SK_SUBIMAGE) {
+                TcCaller* slot = &g_tcSubCallers[0];
+                for (TcCaller& c : g_tcSubCallers) {
+                    if (c.at == caller && c.id == *idOut) { slot = &c; break; }
+                    if (c.n < slot->n) slot = &c;   // else take the quietest slot
+                }
+                if (slot->at != caller || slot->id != *idOut) *slot = {caller, *idOut, w, h, 0};
+                ++slot->n;
+            }
         }
     }
     g_tcChanges.fetch_add(1, std::memory_order_relaxed);
@@ -6933,8 +6970,11 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
 // The texcompress line: what was swapped, what it saved, and why the rest was left.
 static void TcReport(const char* why) {
     TcTally s[2]; uint64_t sk[texcompress::SK_COUNT], skb[texcompress::SK_COUNT], undone, errs;
+    TcCaller callers[8];
     {
         std::lock_guard<std::mutex> lk(g_tcMutex);
+        memcpy(callers, g_tcSubCallers, sizeof(callers));
+        for (TcCaller& c : g_tcSubCallers) c = {};
         s[0] = g_tcSwapped[0]; s[1] = g_tcSwapped[1];
         memcpy(sk, g_tcSkip, sizeof(sk)); memcpy(skb, g_tcSkipBytes, sizeof(skb));
         undone = g_tcUndone; errs = g_tcGlErrors;
@@ -6950,6 +6990,18 @@ static void TcReport(const char* why) {
         if (sk[i]) k += sprintf_s(line + k, sizeof(line) - k, " %s %llu/%.0fMB", texcompress::SkipName(i),
                                   (unsigned long long)sk[i], memdiag::MBu(skb[i]));
     Log("%s", line);
+    for (const TcCaller& c : callers) {
+        if (c.n < 10) continue;
+        HMODULE m = nullptr;
+        char mod[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)c.at, &m))
+            GetModuleFileNameA(m, mod, sizeof(mod));
+        const char* base = strrchr(mod, '\\');
+        Log("[texcompress]   re-uploaded after sub-image: tex %u %dx%d x%llu from %s+0x%llX", c.id, c.w, c.h,
+            (unsigned long long)c.n, base ? base + 1 : mod,
+            (unsigned long long)((uintptr_t)c.at - (uintptr_t)m));
+    }
 }
 static void APIENTRY hkMdCompTex2D(GLenum target, GLint level, GLenum ifmt, GLsizei w, GLsizei h,
                                    GLint border, GLsizei imageSize, const void* data) {

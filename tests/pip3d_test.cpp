@@ -111,6 +111,8 @@ static void Seat_() {
     V3 g;
     CHECK(Grips(pts, &g) && std::fabs(g.y - 1.22f) < 0.01f && std::fabs(g.z + 0.28f) < 0.01f && g.x == 0,
           "grips: middle of the bars (%.2f up, %.2f fwd)", g.y, -g.z);
+    float half = 0;
+    CHECK(Grips(pts, &g, &half) && std::fabs(half - 0.27f) < 0.001f, "each hand %.3f m from the middle", half);
     CHECK(!Grips({{0.1f, 1.2f, -0.3f}, {-0.1f, 1.2f, -0.3f}}, &g), "too narrow for hands");
     CHECK(!Grips({{0.3f, 0.3f, -0.7f}, {-0.3f, 0.3f, -0.7f}}, &g), "the footpegs are not the bars");
 

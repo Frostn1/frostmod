@@ -71,8 +71,10 @@ int main() {
         KeyGate d;
         Obj ev[] = {{0x11, 0x80, 1, 1, 0}, {0x01, 0x80, 2, 2, 0}, {0x11, 0, 3, 3, 0}, {0x01, 0, 4, 4, 0}};
         const uint32_t n = d.Data(ev, 4, false);
-        CHECK(n == 2 && ev[0].dwOfs == 0x01 && ev[0].dwSequence == 2 && ev[1].dwSequence == 4,
-              "buffered: W dropped, Esc down and up kept in order (%u kept)", n);
+        CHECK(n == 3 && ev[0].dwSequence == 2 && ev[1].dwSequence == 3 && ev[2].dwSequence == 4,
+              "buffered: W down dropped; Esc down, W up and Esc up kept in order (%u kept)", n);
+        Obj held[] = {{0x1E, 0, 1, 1, 0}};   // throttle held when \ went on, let go while in use
+        CHECK(d.Data(held, 1, true) == 1, "a key's up reaches the game, so it doesn't stick after \\");
         Obj typed[] = {{0x01, 0x80, 1, 1, 0}, {0x01, 0, 2, 2, 0}};
         CHECK(d.Data(typed, 2, true) == 0, "buffered Esc into the page: none to the game");
     }

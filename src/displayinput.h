@@ -70,14 +70,14 @@ inline void Push(uint8_t* base, const Event& e) {
 }
 
 /// The game's own DirectInput keyboard while the screen is used (\): the game reads no key but
-/// Esc, and not that one either while the page has the focus. An Esc pressed into the page stays
-/// the page's until it comes up, so dropping the focus on it doesn't pause the race on the way.
+/// Esc and key ups, and not Esc either while the page has the focus. An Esc pressed into the page
+/// stays the page's until it comes up, so dropping the focus on it doesn't pause the race on the way.
 struct KeyGate {
     static constexpr uint8_t kDikEscape = 0x01;
     bool escToPage = false;
 
     bool Keep(uint8_t dik, bool down, bool focus) {
-        if (dik != kDikEscape) return false;
+        if (dik != kDikEscape) return !down;   // an up lets go of a key held when \ went on
         if (down && focus) escToPage = true;
         const bool keep = !escToPage;
         if (!down) escToPage = false;

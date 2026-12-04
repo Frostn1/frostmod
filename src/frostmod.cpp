@@ -6996,7 +6996,7 @@ static uint8_t* DiView() {
 // bottom right corner sizes it, a right drag on the rim tilts and turns it, Ctrl+wheel sizes it.
 // While it is used (\), what lands on the picture goes to MXB App as channel 5 input, with at
 // most one move a frame while the cursor moves over it; while it is placed (F8 > V) all of it is
-// the window. The game draws no bike on the pause screen, so the mouse places it while riding.
+// the window. On the pause screen it is placed on the bike's last ridden pose (PIP3D Swap).
 static void ScrMouse(const coachline::Mat4& pm, bool tablet) {
     std::vector<ScrMsg> q;
     { std::lock_guard<std::mutex> lk(g_smMutex); q.swap(g_smQueue); }
@@ -8967,9 +8967,17 @@ static void Swap(HDC hdc) {
     const coachline::Mat4 proj = g_bestProj, extra = g_bestExtra;
     g_best = coachline::ModelviewPick{};
     g_world = false;
+    // Paused (no telemetry, no bike drawn), the screen stays where the bike last was: g_bike keeps
+    // the last position so the camera is still found among the track's loads, and the screen is
+    // drawn on the bike's last world pose (held below) through it.
     const bool live = bike.ok && age < 2000;
+    static coachline::Mat4 heldWorld, heldProj;   // the bike's GL world pose and projection, last ridden frame
+    static bool held = false;
     if (live) { g_bike[0] = bike.pos[0], g_bike[1] = bike.pos[1], g_bike[2] = bike.pos[2]; }
-    else      { g_bike[0] = NAN; g_pet3dNameOk.store(false); return; }
+    else {
+        g_pet3dNameOk.store(false);
+        if (!held || !g_scr.on) { g_bike[0] = NAN; return; }
+    }
     if (pick.ok) ++g_picks;
     if (g_lock.vote(pick.ok ? pick.axes : -1))
         Log("[pip3d] camera locked: GL = telemetry %s, eye %.2f m from the bike", coachline::AxesName(coachline::AxesAt(pick.axes)).c_str(), pick.dist);
@@ -9015,7 +9023,7 @@ static void Swap(HDC hdc) {
     // of the bike's origin won every other block of frames at speed, moving the video screen off).
     static pip3d::V3 hands{NAN, NAN, NAN};
     static float handHalf = 0;
-    {
+    if (live) {
         coachline::Mat4 vi;
         if (coachline::Inverse(pick.view, vi)) {
             float gx, gy, gz, ux, uy, uz, fx, fy, fz;
@@ -9059,7 +9067,7 @@ static void Swap(HDC hdc) {
         }
     }
 
-    const bool pipOn = PipOnBike();
+    const bool pipOn = live && PipOnBike();
     // Pip's pose: the 2D Pip's mood plus the 3D extras.
     static petride::Mood mood;
     static pip3d::Motion motion;
@@ -9110,7 +9118,7 @@ static void Swap(HDC hdc) {
                 for (int r = 0; r < 3; ++r) q[r] = B[r] * l.m[12] + B[4 + r] * l.m[13] + B[8 + r] * l.m[14] + B[12 + r];
                 around.push_back({q[0], q[1], q[2]});
             }
-            if (g_barsReset.exchange(false)) hands = pip3d::V3{NAN, NAN, NAN}, seat = NAN;
+            if (g_barsReset.exchange(false)) hands = pip3d::V3{NAN, NAN, NAN}, seat = NAN, held = false;
             // Kept for the event: a frame where the hands aren't a clean pair (steering, leaning)
             // finds only a lower pair, which must not move Pip. A higher pair can only be the hands.
             pip3d::V3 g;
@@ -9151,6 +9159,8 @@ static void Swap(HDC hdc) {
                 floatscreen::ModelMatrix(g_scr.at, hands.x, hands.y, hands.z, sm.m);
                 scrMv = coachline::Mul(bikeMv, sm);
                 scrPlaced = true;
+                coachline::Mat4 vi;
+                if (coachline::Inverse(pick.view, vi)) heldWorld = coachline::Mul(vi, bikeMv), heldProj = drawProj, held = true;
             } else if (tablet && std::isfinite(hands.y)) {   // the bars straight: it turns with them
                 coachline::Mat4 sm;
                 floatscreen::ModelMatrix(floatscreen::kTablet, hands.x, hands.y, hands.z, sm.m);
@@ -9161,6 +9171,12 @@ static void Swap(HDC hdc) {
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
         mv = coachline::Mul(bikeMv, lm);
         if (pipOn) ++g_onBike;
+    } else if (!live && std::isfinite(hands.y)) {
+        drawProj = heldProj;
+        coachline::Mat4 sm;
+        floatscreen::ModelMatrix(g_scr.at, hands.x, hands.y, hands.z, sm.m);
+        scrMv = coachline::Mul(coachline::Mul(pick.view, heldWorld), sm);
+        scrPlaced = true;
     } else if (pipOn) {
         float model[16];
         pip3d::ModelToWorld(bike.pos, frame, mount, g_petLook.size, model);

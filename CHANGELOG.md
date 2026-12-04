@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03 - v0.63.3
+
+### Fixed
+- **The video screen vanished on the pause screen.** It now stays where the bike last was, so F8 > V
+  and the mouse move it live while paused.
+
 ## 2026-12-03 - v0.63.2
 
 ### Fixed

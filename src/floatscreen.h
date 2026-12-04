@@ -28,12 +28,13 @@ struct Config {
 
 /// The quick spots F8 > V walks: a rally tower above the bars, and either side of them. Each
 /// faces between the rider's eyes standing and sitting (on the rig, from the hands: 0.38 m up
-/// and 0.27 m back standing, 0.23 m up sitting); the tower stays ahead of the standing head.
+/// and 0.27 m back standing, 0.23 m up sitting); the tower stays ahead of the standing head. The
+/// side spots stay within about 35 degrees of straight ahead, so all of the window is in a 16:9 view.
 inline const Place* Spots(int* n) {
     static const Place k[] = {
         {0, 0.17f, 0.08f, 22, 0, 0.22f},
-        {-0.30f, 0.10f, -0.02f, 28, 40, 0.16f},
-        {0.30f, 0.10f, -0.02f, 28, -40, 0.16f},
+        {-0.17f, 0.14f, 0.10f, 25, 25, 0.16f},
+        {0.17f, 0.14f, 0.10f, 25, -25, 0.16f},
     };
     *n = (int)(sizeof(k) / sizeof(k[0]));
     return k;

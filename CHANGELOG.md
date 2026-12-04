@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-04 - v0.64.0
+
+### Added
+- **The video screen stays in view.** By default it now floats at a fixed spot in front of your
+  eyes: it holds its place in the frame over bumps, leaning can't reach it, and it shows on every
+  camera. F8 > Video screen: A switches between in view and on the bike, and Q walks the quick
+  spots for each. Both spots are kept (`screenanchor=bike`, `viewx=`/`viewy=`/`viewz=`/`viewpitch=`/
+  `viewyaw=`/`vieww=` in the cfg).
+- **Click FROST_VIDEO's own tablet.** With the floating screen off, \ puts the mouse on the bike's
+  tablet: clicks, moves and wheel notches on its picture go to MXB App like on the floating screen.
+
+### Fixed
+- **A key held when \ went on stuck after the screen was used.** Its release now reaches the game.
+- **On the bike, the screen no longer cuts through your view when you lean into it.** It fades out
+  as the eye comes within a few centimetres.
+
 ## 2026-12-03 - v0.63.3
 
 ### Fixed

@@ -9245,9 +9245,9 @@ static void PipSwap(HDC hdc) {
                 g_scrBikeLive = true;
                 coachline::Mat4 vi;
                 if (coachline::Inverse(pick.view, vi)) heldWorld = coachline::Mul(vi, bikeMv), heldProj = drawProj, held = true;
-            } else if (tablet && std::isfinite(hands.y)) {   // the bars straight: it turns with them
+            } else if (tablet) {   // the bars straight: it turns with them
                 coachline::Mat4 sm;
-                floatscreen::ModelMatrix(floatscreen::kTablet, hands.x, hands.y, hands.z, sm.m);
+                floatscreen::ModelMatrix(floatscreen::kTablet, 0, 0, 0, sm.m);
                 g_scrBikeMv = coachline::Mul(bikeMv, sm), g_scrBikeProj = drawProj;
                 g_scrBikeLive = true;
             }

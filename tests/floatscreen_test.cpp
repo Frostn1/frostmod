@@ -129,23 +129,27 @@ static void Hit_() {
     CHECK(!Plane(binv.m, 0, 0, &x, &y), "a screen behind the eye is never hit");
 }
 
-// The tablet's picture corners as build_tablet.py builds them (x right, y up, z forward, from the
-// bar's centre line at 0.228 up, 0.014 forward) land, through kTablet from the hands, on the
-// matching corners of the picture: top left 0,0, bottom right 1,1, seen from the rider's eye.
+// The tablet's picture corners as model.edf has them in the steer object (x right, y up, z
+// forward: bottom edge 0.3932 up 0.0041 back, top edge 0.4720 up 0.0575 forward, 0.2 m wide), hung
+// on chassis_steer (0, 1.013, 0.357) raked back 26.1 degrees, land through kTablet on the matching
+// corners of the picture: top left 0,0, bottom right 1,1, seen from the rider's eye.
 static void Tablet_() {
-    const float a = 38 * 0.017453293f, sw = 0.200f, sh = 0.100f;
-    const float c[3] = {0, 0.43f - 0.228f, 0.03f - 0.014f}, U[3] = {0, std::cos(a), std::sin(a)};
+    const float rake = 26.1f * 0.017453293f, sw = 0.200f;
+    const float edge[2][2] = {{0.3932f, -0.0041f}, {0.4720f, 0.0575f}};   // bottom, top: steer up, forward
     coachline::Mat4 sm, proj, inv;
-    ModelMatrix(kTablet, 0, -0.4f, -0.3f, sm.m);   // the hands, below and ahead of the eye
+    ModelMatrix(kTablet, 0, 0, 0, sm.m);
+    const float eye[3] = {0, 1.62f, -0.02f};   // standing over the bars, in the bike's model space
+    for (int k = 0; k < 3; ++k) sm.m[12 + k] -= eye[k];
     CHECK(coachline::Frustum(-0.1, 0.1, -0.0563, 0.0563, 0.1, 100, proj), "a 16:9 frustum");
     const coachline::Mat4 pm = coachline::Mul(proj, sm);
     coachline::Mat4 toFace;
     CHECK(coachline::Inverse(pm, inv) && coachline::Inverse(sm, toFace), "invertible");
     for (const float su : {-1.0f, 1.0f})
         for (const float sv : {-1.0f, 1.0f}) {
-            // the corner in the bike's model space: x is the rider's left, forward is -Z
-            const float e[3] = {c[0] + su * sw / 2, c[1] + sv * sh / 2 * U[1], c[2] + sv * sh / 2 * U[2]};
-            const float m[3] = {-e[0], -0.4f + e[1], -0.3f - e[2]};
+            // the corner in the bike's model space (x the rider's left, forward -Z), from the eye
+            const float* g = edge[sv > 0 ? 1 : 0];
+            const float up = 1.013f + g[0] * std::cos(rake) + g[1] * std::sin(rake), fwd = 0.357f - g[0] * std::sin(rake) + g[1] * std::cos(rake);
+            const float m[3] = {-su * sw / 2 - eye[0], up - eye[1], -fwd - eye[2]};
             const float* K = toFace.m;
             float f[4];
             for (int r = 0; r < 4; ++r) f[r] = K[r] * m[0] + K[4 + r] * m[1] + K[8 + r] * m[2] + K[12 + r];

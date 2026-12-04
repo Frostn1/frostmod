@@ -1,6 +1,7 @@
 // src/floatscreen.h: a floating screen on any bike, showing MXB App's display channel 5 (the one
 // the frost_custom5 tablet shows). Where it floats is set from the F8 menu and kept in
-// frostmod_radar.cfg; frostmod.cpp (PIP3D section) draws it on the bike's own matrix.
+// frostmod_radar.cfg; frostmod.cpp (PIP3D section) draws it fixed in the view (the default) or on
+// the bike's own matrix.
 #pragma once
 
 #include <cmath>
@@ -21,36 +22,50 @@ struct Place {
     float pitch = 22, yaw = 0, width = 0.22f;
 };
 
+/// In the view: from the eye, in the same terms. Low in the middle of the picture, facing the eye.
+constexpr Place kViewHome{0, -0.10f, 0.45f, 12, 0, 0.22f};
+
 struct Config {
     bool on = false;
+    bool bike = false;    // on the bike (`at`), else fixed in the view (`view`): leaning can't reach it
     Place at;
+    Place view = kViewHome;
 };
+inline Place& Active(Config& c) { return c.bike ? c.at : c.view; }
 
 /// The quick spots F8 > V walks: a rally tower above the bars, and either side of them. Each
 /// faces between the rider's eyes standing and sitting (on the rig, from the hands: 0.38 m up
 /// and 0.27 m back standing, 0.23 m up sitting); the tower stays ahead of the standing head. The
 /// side spots stay within about 35 degrees of straight ahead, so all of the window is in a 16:9 view.
-inline const Place* Spots(int* n) {
+/// In the view: low in the middle, low left and low right, each facing the eye.
+inline const Place* Spots(int* n, bool view) {
     static const Place k[] = {
         {0, 0.17f, 0.08f, 22, 0, 0.22f},
         {-0.17f, 0.14f, 0.10f, 25, 25, 0.16f},
         {0.17f, 0.14f, 0.10f, 25, -25, 0.16f},
     };
-    *n = (int)(sizeof(k) / sizeof(k[0]));
-    return k;
+    static const Place v[] = {
+        kViewHome,
+        {-0.16f, -0.09f, 0.45f, 11, 20, 0.18f},
+        {0.16f, -0.09f, 0.45f, 11, -20, 0.18f},
+    };
+    *n = 3;
+    return view ? v : k;
 }
-inline const char* SpotName(int i) {
+inline const char* SpotName(int i, bool view) {
     static const char* k[] = {"above the bars", "left of the bars", "right of the bars"};
-    return i >= 0 && i < 3 ? k[i] : "your own spot";
+    static const char* v[] = {"low in the middle", "low left", "low right"};
+    return i >= 0 && i < 3 ? (view ? v : k)[i] : "your own spot";
 }
 
 inline float Clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 /// Kept to where a screen still belongs to the bike and faces somewhere sensible.
-inline Place Clamped(Place p) {
+/// In the view: never nearer the eye than 0.2 m.
+inline Place Clamped(Place p, bool view) {
     p.right = Clampf(p.right, -0.8f, 0.8f);
     p.up = Clampf(p.up, -0.6f, 0.8f);
-    p.ahead = Clampf(p.ahead, -1.2f, 0.8f);
+    p.ahead = view ? Clampf(p.ahead, 0.2f, 1.5f) : Clampf(p.ahead, -1.2f, 0.8f);
     p.pitch = Clampf(p.pitch, -30, 90);
     p.yaw = Clampf(p.yaw, -90, 90);
     p.width = Clampf(p.width, 0.06f, 0.6f);
@@ -72,6 +87,19 @@ inline void ModelMatrix(const Place& p, float gx, float gy, float gz, float* m) 
     const float r[16] = {-u[0], u[1], u[2], 0, -v[0], v[1], v[2], 0, -n[0], n[1], n[2], 0,
                          gx - p.right, gy + p.up, gz - p.ahead, 1};
     std::memcpy(m, r, sizeof(r));
+}
+
+/// The same in eye space (x right, y up, -z ahead), from the eye.
+inline void ViewMatrix(const Place& p, float* m) {
+    ModelMatrix(p, 0, 0, 0, m);
+    for (int c = 0; c < 4; ++c) m[c * 4] = -m[c * 4];   // eye space has x to the right: no mirror
+}
+
+/// How much of the screen to draw with the eye at (x, y, z) in its own metres: none within 4 cm
+/// of it, all from 12 cm, so a rider leaning into a screen on the bike never sees it cut through.
+inline float NearFade(float x, float y, float z, float width) {
+    const float dx = std::fmax(std::fabs(x) - width / 2, 0.0f), dy = std::fmax(std::fabs(y) - width / 4, 0.0f);
+    return Clampf((std::sqrt(dx * dx + dy * dy + z * z) - 0.04f) / 0.08f, 0, 1);
 }
 
 /// Where the line of sight through a point on the game's picture (nx, ny: -1..1, y up) meets
@@ -116,15 +144,18 @@ inline void Slide(Place& p, float dx, float dy) {
 inline bool ParseCfgLine(const char* line, Config& c) {
     struct K { const char* k; float* f; };
     const K keys[] = {{"screenx=", &c.at.right}, {"screeny=", &c.at.up}, {"screenz=", &c.at.ahead},
-                      {"screenpitch=", &c.at.pitch}, {"screenyaw=", &c.at.yaw}, {"screenw=", &c.at.width}};
+                      {"screenpitch=", &c.at.pitch}, {"screenyaw=", &c.at.yaw}, {"screenw=", &c.at.width},
+                      {"viewx=", &c.view.right}, {"viewy=", &c.view.up}, {"viewz=", &c.view.ahead},
+                      {"viewpitch=", &c.view.pitch}, {"viewyaw=", &c.view.yaw}, {"vieww=", &c.view.width}};
     if (std::strncmp(line, "screen=", 7) == 0) { c.on = std::atoi(line + 7) == 1; return true; }
+    if (std::strncmp(line, "screenanchor=", 13) == 0) { c.bike = std::strncmp(line + 13, "bike", 4) == 0; return true; }
     for (const K& k : keys) {
         const size_t n = std::strlen(k.k);
         if (std::strncmp(line, k.k, n) != 0) continue;
         char* end = nullptr;
         const float v = std::strtof(line + n, &end);
         if (end != line + n && std::isfinite(v)) *k.f = v;
-        c.at = Clamped(c.at);
+        c.at = Clamped(c.at, false), c.view = Clamped(c.view, true);
         return true;
     }
     return false;
@@ -132,7 +163,7 @@ inline bool ParseCfgLine(const char* line, Config& c) {
 
 /// The lines to save: only what differs from the default.
 inline std::string CfgLines(const Config& c) {
-    const Place d;
+    const Place d, dv = kViewHome;
     std::string s;
     char b[48];
     auto add = [&](const char* k, float v, float dv) {
@@ -141,12 +172,19 @@ inline std::string CfgLines(const Config& c) {
         s += b;
     };
     if (c.on) s += "screen=1\n";
+    if (c.bike) s += "screenanchor=bike\n";
     add("screenx=", c.at.right, d.right);
     add("screeny=", c.at.up, d.up);
     add("screenz=", c.at.ahead, d.ahead);
     add("screenpitch=", c.at.pitch, d.pitch);
     add("screenyaw=", c.at.yaw, d.yaw);
     add("screenw=", c.at.width, d.width);
+    add("viewx=", c.view.right, dv.right);
+    add("viewy=", c.view.up, dv.up);
+    add("viewz=", c.view.ahead, dv.ahead);
+    add("viewpitch=", c.view.pitch, dv.pitch);
+    add("viewyaw=", c.view.yaw, dv.yaw);
+    add("vieww=", c.view.width, dv.width);
     return s;
 }
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-03 - v0.64.0
+
+### Added
+- **The video screen stays in view.** It now floats at a fixed spot in front of your eyes by
+  default, low in the middle of the picture: it stays in the same place in frame over bumps and
+  jumps, leaning forward can't go through it, and it shows on every camera and on the pause
+  screen. F8 > Video screen, A switches between "in the view" and "on the bike" (the old way),
+  and Q walks the quick spots for each. Both spots are kept separately.
+
+### Fixed
+- **The video screen vanished on the pause screen and while placing it.** On the bike it is
+  drawn where it last was while the game draws no bike, and the placing hint is a bar at the top.
+- **Leaning into a screen on the bike cut through it.** It fades out within 12 cm of the eye.
+- **Typing on the screen also worked the bike.** While the screen has the keyboard, the game's
+  own keys (steering, shifting, the camera) are held back.
+
 ## 2026-12-03 - v0.63.1
 
 ### Fixed

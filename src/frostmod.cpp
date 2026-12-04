@@ -34,6 +34,8 @@
 #include <cmath>      // radar/ESP geometry (sinf/cosf/sqrtf/atan2f)
 #include <ctime>      // _time64: protection log timestamps
 #include <GL/gl.h>    // immediate-mode GL overlay
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>   // the keyboard kept from the game while typing on the video screen
 #include <winhttp.h>  // the announcement feed (the launcher already uses WinHTTP)
 
 // The Windows SDK ships an OpenGL 1.1 gl.h, so GL 2.0+ tokens aren't declared and
@@ -5114,7 +5116,8 @@ static void MenuRowText(int i, char* out, size_t n) {
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
                   petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
     } else if (kMenu[i].action == 19) {              // the screen row: on / off, and the mouse key
-        sprintf_s(out, n, "  %c   %s  (%s, \\ mouse)", kMenu[i].key, kMenu[i].label, g_scr.on ? "on" : "off");
+        sprintf_s(out, n, "  %c   %s  (%s, %s, \\ mouse)", kMenu[i].key, kMenu[i].label, g_scr.on ? "on" : "off",
+                  g_scr.bike ? "on the bike" : "in the view");
     } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
     } else
@@ -5943,7 +5946,7 @@ static void CancelPetMove() {
 static void KeepScrMove() {
     if (!g_scrMove.exchange(false)) return;
     SaveOverlaySettings();
-    const floatscreen::Place& p = g_scr.at;
+    const floatscreen::Place& p = floatscreen::Active(g_scr);
     SetStatus(g_scr.on ? "video screen: kept" : "video screen: off", 2000);
     Log("[screen] kept: %s, %.3f right %.3f up %.3f ahead, pitch %.0f yaw %.0f, %.2f m wide", g_scr.on ? "on" : "off",
         p.right, p.up, p.ahead, p.pitch, p.yaw, p.width);
@@ -5972,12 +5975,12 @@ static void BuildOverlayDrawLists() {
     BuildPetDrawList();
     if (RidingNow()) return;             // the panel is for the pause screen only
     if (g_scrMove.load()) {
-        char hint[200], mk[48]; MenuKeyName(mk, sizeof(mk));
-        sprintf_s(hint, "Video screen %s: %s   arrows, PgUp/PgDn move (Shift faster)   T/G tilt   Y/H turn   +/- size   "
-                  "Q next spot   O on/off   %s keep   Backspace cancel", g_scr.on ? "on" : "off",
-                  floatscreen::SpotName(g_scrSpot), mk);
-        DQuad(0.05f, 0.52f, 0.95f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
-        DText(0.5f, 0.528f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.018f, 1);
+        char hint[256], mk[48]; MenuKeyName(mk, sizeof(mk));
+        sprintf_s(hint, "Video screen %s, %s: %s   arrows, PgUp/PgDn move (Shift faster)   T/G tilt   Y/H turn   +/- size   "
+                  "Q next spot   A view/bike   O on/off   %s keep   Backspace cancel", g_scr.on ? "on" : "off",
+                  g_scr.bike ? "on the bike" : "in the view", floatscreen::SpotName(g_scrSpot, !g_scr.bike), mk);
+        DQuad(0.02f, 0.02f, 0.98f, 0.06f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
+        DText(0.5f, 0.028f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.016f, 1);
     }
     if (!g_overlayOn.load() && !g_menuOpen.load() && !g_reloadActive.load()
         && !g_trkOpen.load() && !g_swOpen.load() && !g_dcOpen.load() && !g_msOpen.load()
@@ -6365,7 +6368,7 @@ void MenuAction(int d) {   // d = the row's action, not its key
              g_scr.on = true; g_scrOn.store(true);
              g_scrMovePrimed = false;
              g_scrMove.store(true);
-             Log("[screen] move: arrows, PgUp/PgDn, T/G tilt, Y/H turn, +/- size, Q quick spots, O off, "
+             Log("[screen] move: arrows, PgUp/PgDn, T/G tilt, Y/H turn, +/- size, Q quick spots, A view/bike, O off, "
                  "menu key keeps, Backspace cancels");
              break;
     case 16: g_menuKeyCapture.store(true);
@@ -6908,6 +6911,51 @@ static LRESULT CALLBACK ScrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return CallWindowProcW(g_smOrig, h, m, w, l);
 }
 
+// While typing on the screen the game reads no keys: it reads its rider controls through
+// DirectInput, which no window message reaches, so every letter would also steer, shift or
+// switch the camera. The keyboard's GetDeviceState and GetDeviceData are hooked once (all
+// devices share dinput8.dll's code) and come back empty while the screen has the focus.
+typedef HRESULT(WINAPI* DiState_t)(IDirectInputDevice8A*, DWORD, LPVOID);
+typedef HRESULT(WINAPI* DiData_t)(IDirectInputDevice8A*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
+static DiState_t o_diState = nullptr;
+static DiData_t  o_diData = nullptr;
+static bool DiKeyboard(IDirectInputDevice8A* dev) {
+    DIDEVCAPS caps{};
+    caps.dwSize = sizeof(caps);
+    return SUCCEEDED(dev->GetCapabilities(&caps)) && GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD;
+}
+static HRESULT WINAPI hkDiState(IDirectInputDevice8A* dev, DWORD cb, LPVOID out) {
+    const HRESULT r = o_diState(dev, cb, out);
+    if (SUCCEEDED(r) && out && g_smFocus.load() && DiKeyboard(dev)) memset(out, 0, cb);
+    return r;
+}
+static HRESULT WINAPI hkDiData(IDirectInputDevice8A* dev, DWORD cb, LPDIDEVICEOBJECTDATA out, LPDWORD n, DWORD fl) {
+    const HRESULT r = o_diData(dev, cb, out, n, fl);   // read anyway: the keys typed are used up
+    if (SUCCEEDED(r) && n && g_smFocus.load() && DiKeyboard(dev)) *n = 0;
+    return r;
+}
+static void HookDiKeyboard() {
+    static bool tried = false;
+    if (tried) return;
+    tried = true;
+    typedef HRESULT(WINAPI* Create_t)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+    const HMODULE dm = GetModuleHandleA("dinput8.dll");
+    const Create_t create = dm ? (Create_t)GetProcAddress(dm, "DirectInput8Create") : nullptr;
+    IDirectInput8A* di = nullptr;
+    IDirectInputDevice8A* kb = nullptr;
+    if (create && SUCCEEDED(create(GetModuleHandleA(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8A, (void**)&di, nullptr)) &&
+        SUCCEEDED(di->CreateDevice(GUID_SysKeyboard, &kb, nullptr))) {
+        void** vt = *(void***)kb;   // 9 GetDeviceState, 10 GetDeviceData
+        const bool ok = InstallHook(vt[9], (void*)&hkDiState, (void**)&o_diState, "IDirectInputDevice8::GetDeviceState") &&
+                        InstallHook(vt[10], (void*)&hkDiData, (void**)&o_diData, "IDirectInputDevice8::GetDeviceData");
+        Log("[screen] game keys %s while typing on the screen", ok ? "held back" : "not held back (no hook)");
+    } else {
+        Log("[screen] no DirectInput keyboard: game keys not held back while typing");
+    }
+    if (kb) kb->Release();
+    if (di) di->Release();
+}
+
 // The input block (src/displayinput.h): made by whichever of the game and MXB App opens it first.
 static uint8_t* DiView() {
     static uint8_t* view = nullptr;
@@ -6926,14 +6974,14 @@ static uint8_t* DiView() {
 // bottom right corner sizes it, a right drag on the rim tilts and turns it, Ctrl+wheel sizes it.
 // While it is used (\), what lands on the picture goes to MXB App as channel 5 input, with at
 // most one move a frame while the cursor moves over it; while it is placed (F8 > V) all of it is
-// the window. The game draws no bike on the pause screen, so the mouse places it while riding.
+// the window.
 static void ScrMouse(const coachline::Mat4& pm) {
     std::vector<ScrMsg> q;
     { std::lock_guard<std::mutex> lk(g_smMutex); q.swap(g_smQueue); }
     coachline::Mat4 inv;
     const bool ok = coachline::Inverse(pm, inv);
     const bool use = !g_scrMove.load();
-    const float width = g_scr.at.width, hw = width / 2, hh = width / 4;
+    const float width = floatscreen::Active(g_scr).width, hw = width / 2, hh = width / 4;
     auto at = [&](float nx, float ny, float* x, float* y) { return ok && floatscreen::Plane(inv.m, nx, ny, x, y); };
     // The window as drawn: the picture, its glass rim, the grab bar under it and the corner handle.
     auto onWindow = [&](float x, float y) { return std::fabs(x) <= hw + 0.03f && y <= hh + 0.01f && y >= -hh - 0.03f; };
@@ -6957,7 +7005,7 @@ static void ScrMouse(const coachline::Mat4& pm) {
     static int drag = kNone;
     static float gx = 0, gy = 0, pnx = 0, pny = 0, lastNx = 2, lastNy = 2;
     static int held = -1;   // the button pressed on the picture, for MXB App
-    floatscreen::Place p = g_scr.at;
+    floatscreen::Place p = floatscreen::Active(g_scr);
     bool keep = false;   // let go of a drag or sized it while using it: kept, as F8 keeps it
     for (const ScrMsg& m : q) {
         float x = 0, y = 0, u = cu, v = cv;
@@ -7017,11 +7065,11 @@ static void ScrMouse(const coachline::Mat4& pm) {
     if (drag == kSize && on) p.width = 2 * (std::fabs(cx) > 2 * std::fabs(cy) ? std::fabs(cx) : 2 * std::fabs(cy));
     if (drag == kTurn) p.yaw += (cnx - pnx) * 90, p.pitch += (cny - pny) * 90, pnx = cnx, pny = cny;
     if (drag != kNone) g_scrSpot = -1;
-    g_scr.at = floatscreen::Clamped(p);
+    floatscreen::Active(g_scr) = p = floatscreen::Clamped(p, !g_scr.bike);
     if (keep) {
         SaveOverlaySettings();
-        Log("[screen] placed by mouse: %.3f right %.3f up %.3f ahead, pitch %.0f yaw %.0f, %.2f m wide", g_scr.at.right,
-            g_scr.at.up, g_scr.at.ahead, g_scr.at.pitch, g_scr.at.yaw, g_scr.at.width);
+        Log("[screen] placed by mouse %s: %.3f right %.3f up %.3f ahead, pitch %.0f yaw %.0f, %.2f m wide",
+            g_scr.bike ? "on the bike" : "in the view", p.right, p.up, p.ahead, p.pitch, p.yaw, p.width);
     }
     if (use && (overPic || held >= 0) && drag == kNone && (cnx != lastNx || cny != lastNy)) {   // the cursor moved, not the bike under it
         displayinput::Event e{};
@@ -8499,7 +8547,7 @@ void Tick() {
             smPrev[vk] = k; return fire;
         };
         const float m = shiftDown ? 0.03f : 0.005f, deg = shiftDown ? 10.0f : 2.0f, sz = shiftDown ? 0.03f : 0.005f;
-        floatscreen::Place p = g_scr.at;
+        floatscreen::Place p = floatscreen::Active(g_scr);
         const struct { int vk; float* v; float by; } keys[] = {
             {VK_LEFT, &p.right, -m}, {VK_RIGHT, &p.right, m}, {VK_UP, &p.up, m}, {VK_DOWN, &p.up, -m},
             {VK_PRIOR, &p.ahead, m}, {VK_NEXT, &p.ahead, -m}, {'T', &p.pitch, deg}, {'G', &p.pitch, -deg},
@@ -8508,13 +8556,14 @@ void Tick() {
         bool moved = false;
         for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
             if (repeat(keys[i].vk, smNext[i])) *keys[i].v += keys[i].by, moved = true;
-        if (moved) g_scr.at = floatscreen::Clamped(p), g_scrSpot = -1;
+        if (moved) floatscreen::Active(g_scr) = floatscreen::Clamped(p, !g_scr.bike), g_scrSpot = -1;
         if (edge('Q')) {
             int n = 0;
-            const floatscreen::Place* spots = floatscreen::Spots(&n);
+            const floatscreen::Place* spots = floatscreen::Spots(&n, !g_scr.bike);
             g_scrSpot = (g_scrSpot + 1) % n;
-            g_scr.at = spots[g_scrSpot];
+            floatscreen::Active(g_scr) = spots[g_scrSpot];
         }
+        if (edge('A')) g_scr.bike = !g_scr.bike, g_scrSpot = -1;
         if (edge('O')) { g_scr.on = !g_scr.on; g_scrOn.store(g_scr.on); }
         if (edge(VK_BACK)) CancelScrMove();
     }
@@ -8524,6 +8573,7 @@ void Tick() {
         const bool down = (GetAsyncKeyState(VK_OEM_5) & 0x8000) != 0;
         if (down && !prevUse && g_scr.on && !g_smFocus.load()) {
             const bool use = !g_scrUse.load();
+            if (use) HookDiKeyboard();
             g_scrUse.store(use);
             SetStatus(use ? "video screen: click it, drag the bar to move, the corner to size, right-drag to tilt (\\ to ride)"
                       : "video screen: riding", use ? 5000 : 2000);
@@ -8866,14 +8916,15 @@ static coachline::Mat4 AxesMatrix(const coachline::Axes& ax) {
     return m;
 }
 
+// Where the screen was put on the bike by the last frame that drew the bike (PipSwap): drawn
+// there again while the game draws none (the pause screen), so it can still be seen and placed.
+static coachline::Mat4 g_scrBikeProj, g_scrBikeMv;
+static bool g_scrBikeHave = false, g_scrBikeLive = false;
+static bool g_swapFbo = false;   // the frame goes to an offscreen target: draw nothing into it
+
 /// At the swap, before the game's own: pick this frame's camera, then draw Pip through it.
-static void Swap(HDC hdc) {
-    if (!g_tried) Install();
-    if (!g_ok) return;
-    if (!g_thread) g_thread = GetCurrentThreadId();
-    if (GetCurrentThreadId() != g_thread) return;
+static void PipSwap(HDC hdc) {
     static ULONGLONG aspectMs = 0, checkMs = 0;
-    static bool fbo = false;
     const ULONGLONG now = GetTickCount64();
     if (now - aspectMs >= 1000) {
         aspectMs = now;
@@ -8881,6 +8932,15 @@ static void Swap(HDC hdc) {
         const HWND wnd = WindowFromDC(hdc);
         if (wnd && GetClientRect(wnd, &rc) && rc.bottom > rc.top) g_aspect = float(rc.right - rc.left) / float(rc.bottom - rc.top);
     }
+    // Drawn into the window only, never an offscreen target (asked once a second).
+    if (now - checkMs >= 1000) {
+        checkMs = now;
+        GLint fb = 0;
+        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fb);
+        g_swapFbo = fb != 0;
+        while (glGetError() != GL_NO_ERROR) {}
+    }
+    const bool fbo = g_swapFbo;
 
     pip3d::BikeSample bike;
     float turn = 0;
@@ -9010,8 +9070,8 @@ static void Swap(HDC hdc) {
     const bool barsPip = pipOn && mount == pip3d::BARS;
     // The modelview Pip is drawn with: on the bike's own matrix when found, else from the
     // telemetry (the view, the axes, the bike's pose). The screen only ever on the bike's own.
-    coachline::Mat4 mv, scrMv;
-    bool scrPlaced = false;
+    coachline::Mat4 mv;
+    const bool scrBike = g_scr.on && g_scr.bike;
     // The projection: the one the bike itself was drawn with (the cockpit has its own near and far
     // planes, so only its depth matches the bike's), else the camera's.
     coachline::Mat4 drawProj = coachline::Mul(proj, extra);
@@ -9029,7 +9089,7 @@ static void Swap(HDC hdc) {
         static ULONGLONG probeMs = 0;
         static std::vector<pip3d::V3> around;
         coachline::Mat4 toBike;
-        if ((barsPip || g_scr.on) && coachline::Inverse(bikeMv, toBike)) {
+        if ((barsPip || scrBike) && coachline::Inverse(bikeMv, toBike)) {
             around.clear();
             for (const coachline::Mat4& l : g_frameLoads) {
                 const float* B = toBike.m;
@@ -9073,11 +9133,11 @@ static void Swap(HDC hdc) {
                 if (std::isfinite(seat)) Log("[pip3d] bars: Pip sits %.3f m up (grips %.3f m)", seat, grip.y);
             }
             if (barsPip && std::isfinite(grip.y)) local[12] = 0, local[13] = std::isfinite(seat) ? seat : grip.y, local[14] = grip.z;
-            if (g_scr.on && std::isfinite(hands.y)) {
+            if (scrBike && std::isfinite(hands.y)) {
                 coachline::Mat4 sm;
                 floatscreen::ModelMatrix(g_scr.at, hands.x, hands.y, hands.z, sm.m);
-                scrMv = coachline::Mul(bikeMv, sm);
-                scrPlaced = true;
+                g_scrBikeMv = coachline::Mul(bikeMv, sm), g_scrBikeProj = drawProj;
+                g_scrBikeHave = g_scrBikeLive = true;
             }
         }
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
@@ -9104,21 +9164,8 @@ static void Swap(HDC hdc) {
         g_pet3dNameOk.store(sc.ok && sc.x > 0 && sc.x < 1 && sc.y > 0 && sc.y < 1);
         g_pet3dNameX.store(sc.x); g_pet3dNameY.store(sc.y);
     }
-    if (g_scrMove.load() || g_scrUse.load()) {
-        if (!g_smHwnd)
-            if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
-        if (scrPlaced) ScrMouse(coachline::Mul(drawProj, scrMv)); else g_smHover.store(false);
-    }
-    if (!pipOn && !scrPlaced) return;
+    if (!pipOn) return;
 
-    // Drawn into the window only, never an offscreen target (asked once a second).
-    if (now - checkMs >= 1000) {
-        checkMs = now;
-        GLint fb = 0;
-        glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &fb);
-        fbo = fb != 0;
-        while (glGetError() != GL_NO_ERROR) {}
-    }
     if (fbo) return;
     if (g_diag && pipOn) {   // the depth buffer under Pip's middle against Pip's own depth there
         static ULONGLONG dMs = 0;
@@ -9171,136 +9218,6 @@ static void Swap(HDC hdc) {
         }
         glEnd();
     }
-    if (scrPlaced) {
-        // Channel 5 into the screen's own texture, only when MXB App has drawn a new frame (and
-        // not while the game has an unpack buffer bound, asked once a second like the faces do).
-        static GLuint tex = 0;
-        static uint32_t seq = ~0u;
-        static int tw = 0, th = 0;
-        static std::vector<uint8_t> px;
-        static ULONGLONG pboMs = 0;
-        static GLint pbo = 0;
-        if (now - pboMs >= 1000) { pboMs = now; glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo); }
-        if (p_activeTexture) p_activeTexture(0x84C0);
-        if (!tex) glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        int w = 0, h = 0;
-        uint8_t* dv = DfView();
-        uint32_t got = dv && pbo == 0 ? displayfeed::Read(dv, displayfeed::kBytes, floatscreen::kChannel, seq, px, w, h) : 0;
-        if (!got && seq == ~0u && pbo == 0) {   // nothing on the channel yet: say which one feeds it
-            static laptimer::Image idle;
-            laptimer::RenderCustomIdle(idle, displayfeed::kMaxW, displayfeed::kMaxH, floatscreen::kChannel);
-            px = idle.px, w = idle.w, h = idle.h, got = 0, seq = 0;
-            tw = th = 0;
-        }
-        if (w > 0 && h > 0) {
-            glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            if (w != tw || h != th) {
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /*CLAMP_TO_EDGE*/);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-                (g_mdoTexImage2D ? g_mdoTexImage2D : glTexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
-                                                                   GL_UNSIGNED_BYTE, px.data());
-                tw = w, th = h;
-            } else {
-                (g_mdoTexSub2D ? g_mdoTexSub2D : glTexSubImage2D)(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
-                                                                  px.data());
-            }
-            glPopClientAttrib();
-            if (got) seq = got;
-        }
-        o_loadf(scrMv.m);
-        // A floating window: rounded corners, a soft shadow, a thin frosted-glass rim, the picture
-        // crisp in the middle and a small grab bar under it.
-        const float hw = g_scr.at.width / 2, hh = g_scr.at.width / 4, r = g_scr.at.width * 0.07f, rim = 0.006f;
-        static constexpr int kArc = 6, kPts = 4 * (kArc + 1);
-        auto outline = [](float w, float h, float rad, float (*xy)[2]) {
-            const float cx[4] = {w - rad, -w + rad, -w + rad, w - rad}, cy[4] = {h - rad, h - rad, -h + rad, -h + rad};
-            for (int c = 0, i = 0; c < 4; ++c)
-                for (int k = 0; k <= kArc; ++k, ++i) {
-                    const float a = (c * 90.0f + k * 90.0f / kArc) * 0.017453293f;
-                    xy[i][0] = cx[c] + rad * std::cos(a), xy[i][1] = cy[c] + rad * std::sin(a);
-                }
-        };
-        float pane[kPts][2], glass[kPts][2], halo[kPts][2];
-        outline(hw, hh, r, pane);
-        outline(hw + rim, hh + rim, r + rim, glass);
-        outline(hw + rim + 0.02f, hh + rim + 0.02f, r + rim + 0.02f, halo);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthMask(GL_FALSE);
-        glBegin(GL_TRIANGLE_STRIP);   // the shadow, fading out from the rim, a little low and behind
-        for (int i = 0; i <= kPts; ++i) {
-            const int j = i % kPts;
-            glColor4ub(0, 0, 0, 90);  glVertex3f(glass[j][0], glass[j][1] - 0.004f, -0.004f);
-            glColor4ub(0, 0, 0, 0);   glVertex3f(halo[j][0], halo[j][1] - 0.008f, -0.004f);
-        }
-        glEnd();
-        glBegin(GL_TRIANGLE_FAN);     // the frosted glass the picture sits in
-        glColor4ub(226, 232, 242, 80); glVertex3f(0, 0, -0.001f);
-        for (int i = 0; i <= kPts; ++i) glVertex3f(glass[i % kPts][0], glass[i % kPts][1], -0.001f);
-        glEnd();
-        glBegin(GL_LINE_LOOP);        // its bright edge
-        glColor4ub(255, 255, 255, 120);
-        for (int i = 0; i < kPts; ++i) glVertex3f(glass[i][0], glass[i][1], -0.0008f);
-        glEnd();
-        float bar[kPts][2];
-        outline(g_scr.at.width * 0.12f, 0.004f, 0.004f, bar);
-        glBegin(GL_TRIANGLE_FAN);     // the grab bar
-        glColor4ub(255, 255, 255, 150); glVertex3f(0, -hh - rim - 0.014f, 0);
-        for (int i = 0; i <= kPts; ++i) glVertex3f(bar[i % kPts][0], bar[i % kPts][1] - hh - rim - 0.014f, 0);
-        glEnd();
-        if (g_scrUse.load()) {         // the corner handle that sizes it
-            glLineWidth(3);
-            glBegin(GL_LINE_STRIP);
-            glColor4ub(255, 255, 255, 170);
-            for (int k = 0; k <= kArc; ++k) {
-                const float a = (270.0f + k * 90.0f / kArc) * 0.017453293f, rr = r + rim + 0.006f;
-                glVertex3f(hw - r + rr * std::cos(a), -hh + r + rr * std::sin(a), 0);
-            }
-            glEnd();
-            glLineWidth(1);
-        }
-        glDepthMask(GL_TRUE);
-        glDisable(GL_BLEND);
-        if (tw > 0) {
-            glEnable(GL_TEXTURE_2D);
-            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-        }
-        if (tw > 0) glColor3ub(255, 255, 255); else glColor3ub(18, 18, 20);
-        glBegin(GL_TRIANGLE_FAN);     // rows come top first
-        glTexCoord2f(0.5f, 0.5f); glVertex3f(0, 0, 0);
-        for (int i = 0; i <= kPts; ++i) {
-            const float x = pane[i % kPts][0], y = pane[i % kPts][1];
-            glTexCoord2f((x + hw) / (2 * hw), (hh - y) / (2 * hh)); glVertex3f(x, y, 0);
-        }
-        glEnd();
-        glDisable(GL_TEXTURE_2D);
-        static unsigned drawn = 0;
-        if ((++drawn % 600) == 1) Log("[screen] drawn %u frames, channel %d frame %u (%dx%d)", drawn, floatscreen::kChannel, seq, tw, th);
-        if (g_scrMove.load() || g_scrUse.load()) {   // the cursor, drawn here: the game hides its own while riding
-            GLint vp[4] = {0, 0, 1, 1};
-            glGetIntegerv(GL_VIEWPORT, vp);
-            const float x = g_smNx.load(), y = g_smNy.load(), r = 0.016f, a = vp[3] > 0 ? (float)vp[2] / vp[3] : 1.0f;
-            const coachline::Mat4 id;
-            o_mode(GL_PROJECTION); o_loadf(id.m);
-            o_mode(GL_MODELVIEW);  o_loadf(id.m);
-            glDisable(GL_DEPTH_TEST);
-            glBegin(GL_TRIANGLE_FAN);
-            glColor3ub(255, 255, 255); glVertex2f(x, y);
-            for (int k = 0; k <= 16; ++k) glVertex2f(x + r / a * std::cos(k * 0.3926991f), y + r * std::sin(k * 0.3926991f));
-            glEnd();
-            glBegin(GL_LINE_LOOP);
-            glColor3ub(g_smHover.load() ? 40 : 20, g_smHover.load() ? 140 : 20, g_smHover.load() ? 255 : 20);
-            for (int k = 0; k < 16; ++k) glVertex2f(x + r / a * std::cos(k * 0.3926991f), y + r * std::sin(k * 0.3926991f));
-            glEnd();
-        }
-    }
     o_mode(GL_MODELVIEW);  glPopMatrix();
     o_mode(GL_PROJECTION); glPopMatrix();
     glPopAttrib();
@@ -9310,6 +9227,200 @@ static void Swap(HDC hdc) {
     if (pipOn && (++g_drawn % 600) == 1)
         Log("[pip3d] drawn %u frames (%u on the bike's own matrix, %u from telemetry; %u camera picks), %zu triangles, eye %.2f m",
             g_drawn, g_onBike, g_onTele, g_picks, tris.size(), pick.dist);
+}
+
+/// The floating screen, after Pip: fixed in the view (its own projection, so it is there on every
+/// camera and on the pause screen, over everything), or on the bike where PipSwap put it this
+/// frame (behind what is nearer) or, while the game draws no bike, where it last did.
+static void ScreenSwap(HDC hdc) {
+    const bool view = !g_scr.bike;
+    coachline::Mat4 proj, mv;
+    if (view) {
+        // The game's own world frustum (coachline.h) at the window's shape.
+        coachline::Frustum(-0.010 * g_aspect, 0.010 * g_aspect, -0.010, 0.010, 0.023, 100, proj);
+        floatscreen::ViewMatrix(g_scr.view, mv.m);
+    } else {
+        proj = g_scrBikeProj, mv = g_scrBikeMv;
+    }
+    const bool placed = view || g_scrBikeHave;
+    if (g_scrMove.load() || g_scrUse.load()) {
+        if (!g_smHwnd)
+            if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
+        if (placed) ScrMouse(coachline::Mul(proj, mv)); else g_smHover.store(false);
+    }
+    if (!placed || g_swapFbo) return;
+    // On the bike it fades out as the eye comes into it (leaning forward), never cut through.
+    coachline::Mat4 eye;
+    const float fade = view || !coachline::Inverse(mv, eye) ? 1.0f : floatscreen::NearFade(eye.m[12], eye.m[13], eye.m[14], g_scr.at.width);
+    if (!(fade > 0)) return;
+    auto A = [fade](int a) { return (GLubyte)(a * fade); };
+    const ULONGLONG now = GetTickCount64();
+    g_own = true;
+    GLint prog = 0, depthFunc = GL_LEQUAL, activeTex = 0x84C0;
+    glGetIntegerv(0x8B8D /* GL_CURRENT_PROGRAM */, &prog);
+    glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    if (p_activeTexture) glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &activeTex);
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT | GL_LIGHTING_BIT |
+                 GL_CURRENT_BIT | GL_TEXTURE_BIT | GL_TRANSFORM_BIT);
+    if (p_useProgram) p_useProgram(0);
+    if (p_activeTexture)
+        for (int u = 3; u >= 0; --u) { p_activeTexture(0x84C0 + u); glDisable(GL_TEXTURE_2D); }
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_FOG); glDisable(GL_ALPHA_TEST);
+    glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glDisable(GL_SCISSOR_TEST);
+    if (view || !g_scrBikeLive) glDisable(GL_DEPTH_TEST); else glEnable(GL_DEPTH_TEST);
+    glDepthFunc(depthFunc == GL_GREATER || depthFunc == GL_GEQUAL ? GL_GEQUAL : GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -4.0f);   // a hair toward the camera, as Pip is
+    o_mode(GL_PROJECTION); glPushMatrix(); o_loadf(proj.m);
+    o_mode(GL_MODELVIEW);  glPushMatrix();
+    // Channel 5 into the screen's own texture, only when MXB App has drawn a new frame (and
+    // not while the game has an unpack buffer bound, asked once a second like the faces do).
+    static GLuint tex = 0;
+    static uint32_t seq = ~0u;
+    static int tw = 0, th = 0;
+    static std::vector<uint8_t> px;
+    static ULONGLONG pboMs = 0;
+    static GLint pbo = 0;
+    if (now - pboMs >= 1000) { pboMs = now; glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo); }
+    if (p_activeTexture) p_activeTexture(0x84C0);
+    if (!tex) glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    int w = 0, h = 0;
+    uint8_t* dv = DfView();
+    uint32_t got = dv && pbo == 0 ? displayfeed::Read(dv, displayfeed::kBytes, floatscreen::kChannel, seq, px, w, h) : 0;
+    if (!got && seq == ~0u && pbo == 0) {   // nothing on the channel yet: say which one feeds it
+        static laptimer::Image idle;
+        laptimer::RenderCustomIdle(idle, displayfeed::kMaxW, displayfeed::kMaxH, floatscreen::kChannel);
+        px = idle.px, w = idle.w, h = idle.h, got = 0, seq = 0;
+        tw = th = 0;
+    }
+    if (w > 0 && h > 0) {
+        glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        if (w != tw || h != th) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /*CLAMP_TO_EDGE*/);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+            (g_mdoTexImage2D ? g_mdoTexImage2D : glTexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
+                                                               GL_UNSIGNED_BYTE, px.data());
+            tw = w, th = h;
+        } else {
+            (g_mdoTexSub2D ? g_mdoTexSub2D : glTexSubImage2D)(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                                                              px.data());
+        }
+        glPopClientAttrib();
+        if (got) seq = got;
+    }
+    o_loadf(mv.m);
+    // A floating window: rounded corners, a soft shadow, a thin frosted-glass rim, the picture
+    // crisp in the middle and a small grab bar under it.
+    const float width = floatscreen::Active(g_scr).width;
+    const float hw = width / 2, hh = width / 4, r = width * 0.07f, rim = 0.006f;
+    static constexpr int kArc = 6, kPts = 4 * (kArc + 1);
+    auto outline = [](float w, float h, float rad, float (*xy)[2]) {
+        const float cx[4] = {w - rad, -w + rad, -w + rad, w - rad}, cy[4] = {h - rad, h - rad, -h + rad, -h + rad};
+        for (int c = 0, i = 0; c < 4; ++c)
+            for (int k = 0; k <= kArc; ++k, ++i) {
+                const float a = (c * 90.0f + k * 90.0f / kArc) * 0.017453293f;
+                xy[i][0] = cx[c] + rad * std::cos(a), xy[i][1] = cy[c] + rad * std::sin(a);
+            }
+    };
+    float pane[kPts][2], glass[kPts][2], halo[kPts][2];
+    outline(hw, hh, r, pane);
+    outline(hw + rim, hh + rim, r + rim, glass);
+    outline(hw + rim + 0.02f, hh + rim + 0.02f, r + rim + 0.02f, halo);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glBegin(GL_TRIANGLE_STRIP);   // the shadow, fading out from the rim, a little low and behind
+    for (int i = 0; i <= kPts; ++i) {
+        const int j = i % kPts;
+        glColor4ub(0, 0, 0, A(90));  glVertex3f(glass[j][0], glass[j][1] - 0.004f, -0.004f);
+        glColor4ub(0, 0, 0, 0);   glVertex3f(halo[j][0], halo[j][1] - 0.008f, -0.004f);
+    }
+    glEnd();
+    glBegin(GL_TRIANGLE_FAN);     // the frosted glass the picture sits in
+    glColor4ub(226, 232, 242, A(80)); glVertex3f(0, 0, -0.001f);
+    for (int i = 0; i <= kPts; ++i) glVertex3f(glass[i % kPts][0], glass[i % kPts][1], -0.001f);
+    glEnd();
+    glBegin(GL_LINE_LOOP);        // its bright edge
+    glColor4ub(255, 255, 255, A(120));
+    for (int i = 0; i < kPts; ++i) glVertex3f(glass[i][0], glass[i][1], -0.0008f);
+    glEnd();
+    float bar[kPts][2];
+    outline(width * 0.12f, 0.004f, 0.004f, bar);
+    glBegin(GL_TRIANGLE_FAN);     // the grab bar
+    glColor4ub(255, 255, 255, A(150)); glVertex3f(0, -hh - rim - 0.014f, 0);
+    for (int i = 0; i <= kPts; ++i) glVertex3f(bar[i % kPts][0], bar[i % kPts][1] - hh - rim - 0.014f, 0);
+    glEnd();
+    if (g_scrUse.load()) {         // the corner handle that sizes it
+        glLineWidth(3);
+        glBegin(GL_LINE_STRIP);
+        glColor4ub(255, 255, 255, A(170));
+        for (int k = 0; k <= kArc; ++k) {
+            const float a = (270.0f + k * 90.0f / kArc) * 0.017453293f, rr = r + rim + 0.006f;
+            glVertex3f(hw - r + rr * std::cos(a), -hh + r + rr * std::sin(a), 0);
+        }
+        glEnd();
+        glLineWidth(1);
+    }
+    glDepthMask(GL_TRUE);
+    if (fade >= 1) glDisable(GL_BLEND);
+    if (tw > 0) {
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    }
+    if (tw > 0) glColor4ub(255, 255, 255, A(255)); else glColor4ub(18, 18, 20, A(255));
+    glBegin(GL_TRIANGLE_FAN);     // rows come top first
+    glTexCoord2f(0.5f, 0.5f); glVertex3f(0, 0, 0);
+    for (int i = 0; i <= kPts; ++i) {
+        const float x = pane[i % kPts][0], y = pane[i % kPts][1];
+        glTexCoord2f((x + hw) / (2 * hw), (hh - y) / (2 * hh)); glVertex3f(x, y, 0);
+    }
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    static unsigned drawn = 0;
+    if ((++drawn % 600) == 1) Log("[screen] drawn %u frames, channel %d frame %u (%dx%d)", drawn, floatscreen::kChannel, seq, tw, th);
+    if (g_scrMove.load() || g_scrUse.load()) {   // the cursor, drawn here: the game hides its own while riding
+        GLint vp[4] = {0, 0, 1, 1};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        const float x = g_smNx.load(), y = g_smNy.load(), r = 0.016f, a = vp[3] > 0 ? (float)vp[2] / vp[3] : 1.0f;
+        const coachline::Mat4 id;
+        o_mode(GL_PROJECTION); o_loadf(id.m);
+        o_mode(GL_MODELVIEW);  o_loadf(id.m);
+        glDisable(GL_DEPTH_TEST);
+        glBegin(GL_TRIANGLE_FAN);
+        glColor3ub(255, 255, 255); glVertex2f(x, y);
+        for (int k = 0; k <= 16; ++k) glVertex2f(x + r / a * std::cos(k * 0.3926991f), y + r * std::sin(k * 0.3926991f));
+        glEnd();
+        glBegin(GL_LINE_LOOP);
+        glColor3ub(g_smHover.load() ? 40 : 20, g_smHover.load() ? 140 : 20, g_smHover.load() ? 255 : 20);
+        for (int k = 0; k < 16; ++k) glVertex2f(x + r / a * std::cos(k * 0.3926991f), y + r * std::sin(k * 0.3926991f));
+        glEnd();
+    }
+    o_mode(GL_MODELVIEW);  glPopMatrix();
+    o_mode(GL_PROJECTION); glPopMatrix();
+    glPopAttrib();
+    if (p_activeTexture) p_activeTexture((GLenum)activeTex);
+    if (p_useProgram) p_useProgram((GLuint)prog);
+    g_own = false;
+}
+
+static void Swap(HDC hdc) {
+    if (!g_tried) Install();
+    if (!g_ok) return;
+    if (!g_thread) g_thread = GetCurrentThreadId();
+    if (GetCurrentThreadId() != g_thread) return;
+    g_scrBikeLive = false;
+    PipSwap(hdc);
+    if (g_scr.on) ScreenSwap(hdc); else g_smHover.store(false);
 }
 }  // namespace pip3dgl
 

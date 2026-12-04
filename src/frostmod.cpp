@@ -183,6 +183,7 @@ static void SessionClear() {
 #include "petride.h"    // riding vs paused (the panel waits for Esc) + Pip riding along
 #include "pip3d.h"      // Pip on the bike itself, in 3D (PIP3D section)
 #include "floatscreen.h"  // a video screen floating on any bike (PIP3D section draws it)
+#include "displayinput.h" // the mouse and keys on that screen, to MXB App
 #include "coachline.h"  // the game's camera from its GL matrices (MXB Coach's, shared)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
@@ -4740,6 +4741,8 @@ static std::atomic<bool>   g_scrMove{false};
 static bool                g_scrMovePrimed = false;
 static floatscreen::Config g_scrMoveFrom;
 static int                 g_scrSpot = -1;          // the quick spot it was last put on
+// \ while it is on: the mouse and keys go to the screen (ScrWndProc), not the ride.
+static std::atomic<bool>   g_scrUse{false};
 // The hang watchdog (src/hangwatch.h): on unless hangwatch=0.
 static std::atomic<bool> g_hwOn{true};
 
@@ -5110,6 +5113,8 @@ static void MenuRowText(int i, char* out, size_t n) {
     } else if (kMenu[i].action == 18) {              // the pet row shows where it sits
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
                   petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
+    } else if (kMenu[i].action == 19) {              // the screen row: on / off, and the mouse key
+        sprintf_s(out, n, "  %c   %s  (%s, \\ mouse)", kMenu[i].key, kMenu[i].label, g_scr.on ? "on" : "off");
     } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
     } else
@@ -6869,6 +6874,162 @@ static void DfButtons(uint8_t* dview) {
     if (dview && pd && !prevDown) displayfeed::Press(dview, displayfeed::kPrev);
     nextDown = nd, prevDown = pd;
 }
+
+// The mouse on the floating screen: the game window's own messages, while it is being placed
+// (F8 > V) or used (\). The swap turns each into a spot on the screen (ScrMouse). A click or a
+// notch over the screen, and keys while it has the focus, are kept from the game.
+struct ScrMsg { UINT msg; WPARAM w; float nx, ny; };
+static std::mutex             g_smMutex;
+static std::vector<ScrMsg>    g_smQueue;            // guarded by g_smMutex
+static std::atomic<float>     g_smNx{2}, g_smNy{2};   // the cursor over the game's picture, -1..1, y up
+static std::atomic<bool>      g_smHover{false};     // over the screen last frame
+static std::atomic<bool>      g_smGrab{false};      // a button went down on it and is still held
+static std::atomic<bool>      g_smFocus{false};     // clicked on, not yet Esc or a click off it
+static HWND                   g_smHwnd = nullptr;
+static WNDPROC                g_smOrig = nullptr;
+static LRESULT CALLBACK ScrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    const bool mouse = m == WM_MOUSEMOVE || (m >= WM_LBUTTONDOWN && m <= WM_MBUTTONDBLCLK) || m == WM_MOUSEWHEEL;
+    const bool key = m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR;
+    if ((mouse || key) && (g_scrMove.load() || g_scrUse.load())) {
+        if (mouse && m != WM_MOUSEWHEEL) {   // the wheel's point is in screen coordinates: the last move's
+            RECT rc;
+            if (GetClientRect(h, &rc) && rc.right > 0 && rc.bottom > 0) {
+                g_smNx.store(2.0f * (short)LOWORD(l) / rc.right - 1);
+                g_smNy.store(1 - 2.0f * (short)HIWORD(l) / rc.bottom);
+            }
+        }
+        const bool typing = key && g_scrUse.load() && g_smFocus.load();
+        if (typing || (mouse && m != WM_MOUSEMOVE)) {
+            std::lock_guard<std::mutex> lk(g_smMutex);
+            if (g_smQueue.size() < 256) g_smQueue.push_back({m, w, g_smNx.load(), g_smNy.load()});
+        }
+        if (typing || (mouse && m != WM_MOUSEMOVE && (g_smHover.load() || g_smGrab.load()))) return 0;
+    }
+    return CallWindowProcW(g_smOrig, h, m, w, l);
+}
+
+// The input block (src/displayinput.h): made by whichever of the game and MXB App opens it first.
+static uint8_t* DiView() {
+    static uint8_t* view = nullptr;
+    static bool tried = false;
+    if (view || tried) return view;
+    tried = true;
+    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, (DWORD)displayinput::kBytes,
+                                    displayinput::kMappingName);
+    if (map) view = (uint8_t*)MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, displayinput::kBytes);
+    Log("[screen] input block %s", view ? "open" : "not available");
+    return view;
+}
+
+// This frame's messages against the screen where it is drawn now (`pm`: projection * its
+// modelview). Like a window: a left drag on the grab bar or the rim moves it along its face, the
+// bottom right corner sizes it, a right drag on the rim tilts and turns it, Ctrl+wheel sizes it.
+// While it is used (\), what lands on the picture goes to MXB App as channel 5 input, with at
+// most one move a frame while the cursor moves over it; while it is placed (F8 > V) all of it is
+// the window. The game draws no bike on the pause screen, so the mouse places it while riding.
+static void ScrMouse(const coachline::Mat4& pm) {
+    std::vector<ScrMsg> q;
+    { std::lock_guard<std::mutex> lk(g_smMutex); q.swap(g_smQueue); }
+    coachline::Mat4 inv;
+    const bool ok = coachline::Inverse(pm, inv);
+    const bool use = !g_scrMove.load();
+    const float width = g_scr.at.width, hw = width / 2, hh = width / 4;
+    auto at = [&](float nx, float ny, float* x, float* y) { return ok && floatscreen::Plane(inv.m, nx, ny, x, y); };
+    // The window as drawn: the picture, its glass rim, the grab bar under it and the corner handle.
+    auto onWindow = [&](float x, float y) { return std::fabs(x) <= hw + 0.03f && y <= hh + 0.01f && y >= -hh - 0.03f; };
+    auto onCorner = [&](float x, float y) { return std::fabs(x - hw) < 0.03f && std::fabs(y + hh) < 0.03f; };
+    const float cnx = g_smNx.load(), cny = g_smNy.load();
+    float cx = 0, cy = 0, cu = 0, cv = 0;
+    const bool on = at(cnx, cny, &cx, &cy);
+    const bool overPic = on && floatscreen::Uv(cx, cy, width, &cu, &cv);
+    g_smHover.store(on && onWindow(cx, cy));
+    uint8_t* iv = use ? DiView() : nullptr;
+    const uint8_t mods = ((GetKeyState(VK_SHIFT) & 0x8000) ? displayinput::kShift : 0) |
+                         ((GetKeyState(VK_CONTROL) & 0x8000) ? displayinput::kCtrl : 0) |
+                         ((GetKeyState(VK_MENU) & 0x8000) ? displayinput::kAlt : 0);
+    auto push = [&](displayinput::Event e, float u, float v) {
+        if (!iv) return;
+        e.channel = floatscreen::kChannel, e.u = floatscreen::Clampf(u, 0, 1), e.v = floatscreen::Clampf(v, 0, 1), e.mods = mods;
+        displayinput::Push(iv, e);
+    };
+    enum { kNone, kSlide, kSize, kTurn };
+    static int drag = kNone;
+    static float gx = 0, gy = 0, pnx = 0, pny = 0, lastNx = 2, lastNy = 2;
+    static int held = -1;   // the button pressed on the picture, for MXB App
+    floatscreen::Place p = g_scr.at;
+    bool keep = false;   // let go of a drag or sized it while using it: kept, as F8 keeps it
+    for (const ScrMsg& m : q) {
+        float x = 0, y = 0, u = cu, v = cv;
+        const bool hit = at(m.nx, m.ny, &x, &y);
+        const bool pic = use && hit && floatscreen::Uv(x, y, width, &u, &v);   // MXB App's part
+        const bool frame = hit && onWindow(x, y) && !pic;                      // the window's own
+        const int button = m.msg == WM_LBUTTONDOWN || m.msg == WM_LBUTTONUP ? 0 : m.msg == WM_RBUTTONDOWN || m.msg == WM_RBUTTONUP ? 1 : 2;
+        displayinput::Event e{};
+        switch (m.msg) {
+        case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+            if (use) g_smFocus.store(pic);
+            if (button == 0 && hit && onCorner(x, y)) drag = kSize;
+            else if (button == 0 && frame) drag = kSlide, gx = x, gy = y;
+            else if (button == 1 && frame) drag = kTurn, pnx = m.nx, pny = m.ny;
+            else if (pic) {
+                held = button;
+                e.kind = displayinput::kDown, e.button = (uint8_t)button;
+                push(e, u, v);
+                Log("[screen] click at %.2f %.2f on the picture%s", u, v, iv ? "" : " (no input block)");
+            }
+            break;
+        case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
+            if (drag != kNone) {
+                if (drag == kSlide && hit) floatscreen::Slide(p, x - gx, y - gy);
+                drag = kNone, keep = use;
+            } else if (held == button) {
+                held = -1;
+                e.kind = displayinput::kUp, e.button = (uint8_t)button;
+                push(e, u, v);
+            }
+            break;
+        case WM_MOUSEWHEEL:
+            if (hit && onWindow(x, y) && (!use || (mods & displayinput::kCtrl))) {
+                p.width *= std::pow(1.1f, (short)HIWORD(m.w) / 120.0f), g_scrSpot = -1, keep = use;
+            } else if (overPic && use) {
+                e.kind = displayinput::kWheel, e.wheel = (int16_t)HIWORD(m.w);
+                push(e, cu, cv);
+            }
+            break;
+        case WM_KEYDOWN: case WM_KEYUP:
+            e.kind = m.msg == WM_KEYDOWN ? displayinput::kKeyDown : displayinput::kKeyUp, e.vk = (uint16_t)m.w;
+            push(e, cu, cv);
+            if (m.msg == WM_KEYDOWN && m.w == VK_ESCAPE) g_smFocus.store(false);
+            break;
+        case WM_CHAR:
+            if (m.w < 32 || m.w == 127) break;   // Backspace, Enter, Tab and Esc go as keys
+            {
+                const wchar_t c = (wchar_t)m.w;
+                WideCharToMultiByte(CP_UTF8, 0, &c, 1, e.text, sizeof(e.text) - 1, nullptr, nullptr);
+            }
+            e.kind = displayinput::kText;
+            push(e, cu, cv);
+            break;
+        }
+    }
+    if (drag == kSlide && on) floatscreen::Slide(p, cx - gx, cy - gy);   // the grabbed spot back under the cursor
+    if (drag == kSize && on) p.width = 2 * (std::fabs(cx) > 2 * std::fabs(cy) ? std::fabs(cx) : 2 * std::fabs(cy));
+    if (drag == kTurn) p.yaw += (cnx - pnx) * 90, p.pitch += (cny - pny) * 90, pnx = cnx, pny = cny;
+    if (drag != kNone) g_scrSpot = -1;
+    g_scr.at = floatscreen::Clamped(p);
+    if (keep) {
+        SaveOverlaySettings();
+        Log("[screen] placed by mouse: %.3f right %.3f up %.3f ahead, pitch %.0f yaw %.0f, %.2f m wide", g_scr.at.right,
+            g_scr.at.up, g_scr.at.ahead, g_scr.at.pitch, g_scr.at.yaw, g_scr.at.width);
+    }
+    if (use && (overPic || held >= 0) && drag == kNone && (cnx != lastNx || cny != lastNy)) {   // the cursor moved, not the bike under it
+        displayinput::Event e{};
+        e.kind = displayinput::kMove;
+        push(e, cu, cv);
+    }
+    lastNx = cnx, lastNy = cny;
+    g_smGrab.store(drag != kNone || held >= 0);
+}
 static void LtRenderTickBody() {
     if (!g_ltLive.load(std::memory_order_relaxed)) return;
     static std::vector<LtFace> faces;
@@ -8356,6 +8517,21 @@ void Tick() {
         if (edge('O')) { g_scr.on = !g_scr.on; g_scrOn.store(g_scr.on); }
         if (edge(VK_BACK)) CancelScrMove();
     }
+    // \ (next to ] and [, the screen's own keys): the mouse on the screen, and back to riding.
+    {
+        static bool prevUse = false;
+        const bool down = (GetAsyncKeyState(VK_OEM_5) & 0x8000) != 0;
+        if (down && !prevUse && g_scr.on && !g_smFocus.load()) {
+            const bool use = !g_scrUse.load();
+            g_scrUse.store(use);
+            SetStatus(use ? "video screen: click it, drag the bar to move, the corner to size, right-drag to tilt (\\ to ride)"
+                      : "video screen: riding", use ? 5000 : 2000);
+            Log("[screen] %s", use ? "using it with the mouse" : "riding");
+        }
+        if (!g_scr.on) g_scrUse.store(false);
+        if (!g_scrUse.load()) g_smFocus.store(false);
+        prevUse = down;
+    }
 
     // Track switcher (F8 > 3): Up/Down move (held-key repeat), Enter loads the
     // highlighted track into the localhost session, Esc cancels.
@@ -8927,6 +9103,11 @@ static void Swap(HDC hdc) {
         g_pet3dNameOk.store(sc.ok && sc.x > 0 && sc.x < 1 && sc.y > 0 && sc.y < 1);
         g_pet3dNameX.store(sc.x); g_pet3dNameY.store(sc.y);
     }
+    if (g_scrMove.load() || g_scrUse.load()) {
+        if (!g_smHwnd)
+            if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
+        if (scrPlaced) ScrMouse(coachline::Mul(drawProj, scrMv)); else g_smHover.store(false);
+    }
     if (!pipOn && !scrPlaced) return;
 
     // Drawn into the window only, never an offscreen target (asked once a second).
@@ -9073,6 +9254,17 @@ static void Swap(HDC hdc) {
         glColor4ub(255, 255, 255, 150); glVertex3f(0, -hh - rim - 0.014f, 0);
         for (int i = 0; i <= kPts; ++i) glVertex3f(bar[i % kPts][0], bar[i % kPts][1] - hh - rim - 0.014f, 0);
         glEnd();
+        if (g_scrUse.load()) {         // the corner handle that sizes it
+            glLineWidth(3);
+            glBegin(GL_LINE_STRIP);
+            glColor4ub(255, 255, 255, 170);
+            for (int k = 0; k <= kArc; ++k) {
+                const float a = (270.0f + k * 90.0f / kArc) * 0.017453293f, rr = r + rim + 0.006f;
+                glVertex3f(hw - r + rr * std::cos(a), -hh + r + rr * std::sin(a), 0);
+            }
+            glEnd();
+            glLineWidth(1);
+        }
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         if (tw > 0) {
@@ -9090,6 +9282,23 @@ static void Swap(HDC hdc) {
         glDisable(GL_TEXTURE_2D);
         static unsigned drawn = 0;
         if ((++drawn % 600) == 1) Log("[screen] drawn %u frames, channel %d frame %u (%dx%d)", drawn, floatscreen::kChannel, seq, tw, th);
+        if (g_scrMove.load() || g_scrUse.load()) {   // the cursor, drawn here: the game hides its own while riding
+            GLint vp[4] = {0, 0, 1, 1};
+            glGetIntegerv(GL_VIEWPORT, vp);
+            const float x = g_smNx.load(), y = g_smNy.load(), r = 0.016f, a = vp[3] > 0 ? (float)vp[2] / vp[3] : 1.0f;
+            const coachline::Mat4 id;
+            o_mode(GL_PROJECTION); o_loadf(id.m);
+            o_mode(GL_MODELVIEW);  o_loadf(id.m);
+            glDisable(GL_DEPTH_TEST);
+            glBegin(GL_TRIANGLE_FAN);
+            glColor3ub(255, 255, 255); glVertex2f(x, y);
+            for (int k = 0; k <= 16; ++k) glVertex2f(x + r / a * std::cos(k * 0.3926991f), y + r * std::sin(k * 0.3926991f));
+            glEnd();
+            glBegin(GL_LINE_LOOP);
+            glColor3ub(g_smHover.load() ? 40 : 20, g_smHover.load() ? 140 : 20, g_smHover.load() ? 255 : 20);
+            for (int k = 0; k < 16; ++k) glVertex2f(x + r / a * std::cos(k * 0.3926991f), y + r * std::sin(k * 0.3926991f));
+            glEnd();
+        }
     }
     o_mode(GL_MODELVIEW);  glPopMatrix();
     o_mode(GL_PROJECTION); glPopMatrix();
@@ -10789,6 +10998,7 @@ static void TdRevertPatches(bool) {
     AuRevert();             // same shape as antifreeze
     guards::RevertMapGuard(); // two calls into stubs that jump into this dll
     guards::RevertShockGuard(); // one call into a stub that jumps back into the game
+    if (g_smHwnd && IsWindow(g_smHwnd)) SetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC, (LONG_PTR)g_smOrig);   // ScrWndProc
 }
 static void TdRemoveHandlers(bool) {
     nantrap::Uninstall();

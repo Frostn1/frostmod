@@ -1,5 +1,6 @@
 // src/floatscreen.h: where the floating screen sits and faces, and its settings lines.
 #include "../src/floatscreen.h"
+#include "../src/coachline.h"
 
 #include <cstdio>
 
@@ -68,6 +69,45 @@ static void Spots_() {
     }
 }
 
+// A point drawn on the screen, through the camera, back onto the screen: the mouse lands on the
+// picture where it is drawn. Off the picture and behind the eye are no hit.
+static void Hit_() {
+    Place p; p.pitch = 20; p.yaw = 15;
+    coachline::Mat4 sm, proj, inv;
+    ModelMatrix(p, 0.05f, -0.3f, -0.6f, sm.m);   // the grips, in front of and below the eye
+    CHECK(coachline::Frustum(-0.1, 0.1, -0.0563, 0.0563, 0.1, 100, proj), "a 16:9 frustum");
+    const coachline::Mat4 pm = coachline::Mul(proj, sm);
+    CHECK(coachline::Inverse(pm, inv), "invertible");
+    const float lx = 0.06f, ly = -0.02f;
+    float c[4];
+    for (int r = 0; r < 4; ++r) c[r] = pm.m[r] * lx + pm.m[4 + r] * ly + pm.m[12 + r];
+    float x = 0, y = 0, u = 0, v = 0;
+    CHECK(Plane(inv.m, c[0] / c[3], c[1] / c[3], &x, &y) && Near(x, lx) && Near(y, ly), "back on the face at %.3f %.3f", x, y);
+    CHECK(Uv(x, y, p.width, &u, &v) && Near(u, (lx + p.width / 2) / p.width) && Near(v, (p.width / 4 - ly) / (p.width / 2)),
+          "uv %.3f %.3f, top left first", u, v);
+    CHECK(Uv(-p.width / 2, p.width / 4, p.width, &u, &v) && Near(u, 0) && Near(v, 0), "top left corner is 0,0");
+    CHECK(!Uv(p.width, 0, p.width, &u, &v), "beside the picture: off it");
+    coachline::Mat4 back, binv;
+    ModelMatrix(p, 0, 0, 0.6f, back.m);           // the screen behind the eye
+    CHECK(coachline::Inverse(coachline::Mul(proj, back), binv), "invertible");
+    CHECK(!Plane(binv.m, 0, 0, &x, &y), "a screen behind the eye is never hit");
+}
+
+// A drag moves the screen along its own face: across is the rider's right turned by the yaw, up
+// is tipped back by the pitch, so the face never leaves the plane the mouse grabbed.
+static void Slide_() {
+    Place p; p.pitch = 30; p.yaw = 0;
+    Slide(p, 0.1f, 0);
+    CHECK(Near(p.right, 0.1f) && Near(p.up, Place().up) && Near(p.ahead, Place().ahead), "across: right only");
+    p = Place(); p.pitch = 30; p.yaw = 0;
+    Slide(p, 0, 0.1f);
+    CHECK(Near(p.up - Place().up, 0.1f * 0.8660254f) && Near(p.ahead - Place().ahead, 0.05f),
+          "up a face tipped back 30: up and ahead (%.3f %.3f)", p.up - Place().up, p.ahead - Place().ahead);
+    p = Place(); p.pitch = 0; p.yaw = 90;
+    Slide(p, 0.1f, 0);
+    CHECK(Near(p.right, 0) && Near(p.ahead - Place().ahead, 0.1f), "turned to the right: across goes ahead");
+}
+
 static void Cfg_() {
     Config c;
     CHECK(CfgLines(c).empty(), "off at the default spot: nothing to save");
@@ -91,6 +131,8 @@ static void Cfg_() {
 int main() {
     Matrix_();
     Spots_();
+    Hit_();
+    Slide_();
     Cfg_();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("floatscreen: all passed\n");

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-03 - v0.63.0
+
+### Added
+- **Use the video screen with the mouse.** With the screen on, \ (next to ] and [) puts the mouse
+  on it, and \ again goes back to riding. Click, scroll and type on the picture as on a tablet:
+  MXB App gets each click, wheel notch, key and character with where it landed on channel 5.
+  Drag the grab bar or the rim to move the window, the bottom right corner to size it, the rim
+  with the right button to tilt and turn it, or Ctrl+wheel to size it; it is kept when you let go.
+  A click on the screen stays off the game's own buttons; keys the game has bound still act in
+  the game while you type.
+
 ## 2026-12-03 - v0.62.1
 
 ### Fixed

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-03 - v0.62.1
+
+### Fixed
+- **The screen's left and right quick spots ran off the edge of the view.** They now sit
+  closer in, a little higher and further ahead, so the whole window is in view from the rider's
+  eyes, sitting and standing.
+
 ## 2026-12-03 - v0.62.0
 
 ### Added

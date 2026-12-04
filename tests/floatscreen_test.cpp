@@ -40,7 +40,8 @@ static void Matrix_() {
 
 // The quick spots face the rider: the face's normal points within 20 degrees of the rider's
 // eye standing and sitting (measured on the rig from the hands: 0.38 m and 0.23 m up, 0.27 m
-// back), and each side spot turns inward.
+// back), each side spot turns inward, and every corner stays within 40 degrees of straight ahead
+// (at about 60 the rider camera's 16:9 frame cut the old side spots in half).
 static void Spots_() {
     int n = 0;
     const Place* s = Spots(&n);
@@ -55,6 +56,13 @@ static void Spots_() {
             const float c = (m[8] * e[0] + m[9] * e[1] + m[10] * e[2]) / len;
             CHECK(c > std::cos(20 * 0.017453293f), "%s: %.0f degrees off the eye %.2f m up", SpotName(i),
                   std::acos(c) * 57.29578f, eye[0]);
+            for (const float su : {-0.5f, 0.5f})
+                for (const float sv : {-0.25f, 0.25f}) {
+                    const float w = s[i].width;
+                    const float x = m[12] + (su * m[0] + sv * m[4]) * w, z = m[14] + (su * m[2] + sv * m[6]) * w;
+                    const float side = std::atan2(std::fabs(x), eye[1] - z) * 57.29578f;
+                    CHECK(side < 40, "%s: a corner %.0f degrees to the side", SpotName(i), side);
+                }
         }
         if (s[i].right != 0) CHECK((s[i].right < 0) == (m[8] < 0), "%s turns toward the middle", SpotName(i));
     }

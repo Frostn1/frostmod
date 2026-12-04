@@ -52,11 +52,12 @@ inline const Place* Spots(int* n, bool view) {
     *n = 3;
     return view ? v : k;
 }
-/// FROST_VIDEO's own tablet face (frost_custom5, 0.200 x 0.100 m), where build_tablet.py puts it
-/// on the steer object: its middle 0.202 m above and 0.016 m ahead of the bar's centre line, which
-/// the hands hold, tipped back 38 degrees. Used with the mouse like the floating screen (\). It
-/// turns with the bars; this is where it is with them straight.
-constexpr Place kTablet{0, 0.202f, 0.016f, 38, 0, 0.200f};
+/// FROST_VIDEO's own tablet face (frost_custom5, 0.200 x 0.100 m), from the bike's origin (not the
+/// hands): model.edf puts its middle at 0.4326 up, 0.0267 forward in the steer object, tipped back
+/// 38 degrees there, and the steer object hangs on chassis_steer (0, 1.013, 0.357 in the .geom)
+/// raked back 26.1 degrees, so in the bike it is 1.413 up, 0.191 forward, tipped back 11.9. Used
+/// with the mouse like the floating screen (\). It turns with the bars; this is them straight.
+constexpr Place kTablet{0, 1.4132f, 0.1907f, 11.9f, 0, 0.200f};
 constexpr char kTabletBike[] = "FROST_VIDEO";
 
 inline const char* SpotName(int i, bool view) {

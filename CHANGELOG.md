@@ -12,6 +12,7 @@
   tablet: clicks, moves and wheel notches on its picture go to MXB App like on the floating screen.
 
 ### Fixed
+- **A key held when \ went on stuck after the screen was used.** Its release now reaches the game.
 - **On the bike, the screen no longer cuts through your view when you lean into it.** It fades out
   as the eye comes within a few centimetres.
 

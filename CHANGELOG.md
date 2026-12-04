@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03 - v0.63.1
+
+### Fixed
+- **A click in the video screen's bottom right corner sized it.** The corner handle now starts just
+  outside the picture, so the page gets that click.
+
 ## 2026-12-03 - v0.63.0
 
 ### Added

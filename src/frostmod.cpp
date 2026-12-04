@@ -4743,6 +4743,8 @@ static floatscreen::Config g_scrMoveFrom;
 static int                 g_scrSpot = -1;          // the quick spot it was last put on
 // \ while it is on: the mouse and keys go to the screen (ScrWndProc), not the ride.
 static std::atomic<bool>   g_scrUse{false};
+// The bike is FROST_VIDEO (EventInit): with the screen off, \ puts the mouse on its tablet.
+static std::atomic<bool>   g_tabOn{false};
 // The hang watchdog (src/hangwatch.h): on unless hangwatch=0.
 static std::atomic<bool> g_hwOn{true};
 
@@ -6927,23 +6929,24 @@ static uint8_t* DiView() {
 // While it is used (\), what lands on the picture goes to MXB App as channel 5 input, with at
 // most one move a frame while the cursor moves over it; while it is placed (F8 > V) all of it is
 // the window. The game draws no bike on the pause screen, so the mouse places it while riding.
-static void ScrMouse(const coachline::Mat4& pm) {
+static void ScrMouse(const coachline::Mat4& pm, bool tablet) {
     std::vector<ScrMsg> q;
     { std::lock_guard<std::mutex> lk(g_smMutex); q.swap(g_smQueue); }
     coachline::Mat4 inv;
     const bool ok = coachline::Inverse(pm, inv);
     const bool use = !g_scrMove.load();
-    const float width = g_scr.at.width, hw = width / 2, hh = width / 4;
+    // The tablet is part of the bike: only its picture takes the mouse, and it never moves.
+    const float width = tablet ? floatscreen::kTablet.width : g_scr.at.width, hw = width / 2, hh = width / 4;
     auto at = [&](float nx, float ny, float* x, float* y) { return ok && floatscreen::Plane(inv.m, nx, ny, x, y); };
     // The window as drawn: the picture, its glass rim, the grab bar under it and the corner handle.
-    auto onWindow = [&](float x, float y) { return std::fabs(x) <= hw + 0.03f && y <= hh + 0.01f && y >= -hh - 0.03f; };
+    auto onWindow = [&](float x, float y) { return !tablet && std::fabs(x) <= hw + 0.03f && y <= hh + 0.01f && y >= -hh - 0.03f; };
     // just outside the picture, so a click in the picture's own corner still goes to the page
-    auto onCorner = [&](float x, float y) { return std::fabs(x - hw) < 0.03f && std::fabs(y + hh) < 0.03f && (x > hw || y < -hh); };
+    auto onCorner = [&](float x, float y) { return !tablet && std::fabs(x - hw) < 0.03f && std::fabs(y + hh) < 0.03f && (x > hw || y < -hh); };
     const float cnx = g_smNx.load(), cny = g_smNy.load();
     float cx = 0, cy = 0, cu = 0, cv = 0;
     const bool on = at(cnx, cny, &cx, &cy);
     const bool overPic = on && floatscreen::Uv(cx, cy, width, &cu, &cv);
-    g_smHover.store(on && onWindow(cx, cy));
+    g_smHover.store(on && (tablet ? overPic : onWindow(cx, cy)));
     uint8_t* iv = use ? DiView() : nullptr;
     const uint8_t mods = ((GetKeyState(VK_SHIFT) & 0x8000) ? displayinput::kShift : 0) |
                          ((GetKeyState(VK_CONTROL) & 0x8000) ? displayinput::kCtrl : 0) |
@@ -8522,14 +8525,15 @@ void Tick() {
     {
         static bool prevUse = false;
         const bool down = (GetAsyncKeyState(VK_OEM_5) & 0x8000) != 0;
-        if (down && !prevUse && g_scr.on && !g_smFocus.load()) {
+        if (down && !prevUse && (g_scr.on || g_tabOn.load()) && !g_smFocus.load()) {
             const bool use = !g_scrUse.load();
             g_scrUse.store(use);
-            SetStatus(use ? "video screen: click it, drag the bar to move, the corner to size, right-drag to tilt (\\ to ride)"
+            SetStatus(use ? (g_scr.on ? "video screen: click it, drag the bar to move, the corner to size, right-drag to tilt (\\ to ride)"
+                                      : "tablet: click it (\\ to ride)")
                       : "video screen: riding", use ? 5000 : 2000);
             Log("[screen] %s", use ? "using it with the mouse" : "riding");
         }
-        if (!g_scr.on) g_scrUse.store(false);
+        if (!g_scr.on && !g_tabOn.load()) g_scrUse.store(false);
         if (!g_scrUse.load()) g_smFocus.store(false);
         prevUse = down;
     }
@@ -9011,7 +9015,8 @@ static void Swap(HDC hdc) {
     // The modelview Pip is drawn with: on the bike's own matrix when found, else from the
     // telemetry (the view, the axes, the bike's pose). The screen only ever on the bike's own.
     coachline::Mat4 mv, scrMv;
-    bool scrPlaced = false;
+    bool scrPlaced = false, tabPlaced = false;
+    const bool tablet = !g_scr.on && g_scrUse.load();
     // The projection: the one the bike itself was drawn with (the cockpit has its own near and far
     // planes, so only its depth matches the bike's), else the camera's.
     coachline::Mat4 drawProj = coachline::Mul(proj, extra);
@@ -9029,7 +9034,7 @@ static void Swap(HDC hdc) {
         static ULONGLONG probeMs = 0;
         static std::vector<pip3d::V3> around;
         coachline::Mat4 toBike;
-        if ((barsPip || g_scr.on) && coachline::Inverse(bikeMv, toBike)) {
+        if ((barsPip || g_scr.on || tablet) && coachline::Inverse(bikeMv, toBike)) {
             around.clear();
             for (const coachline::Mat4& l : g_frameLoads) {
                 const float* B = toBike.m;
@@ -9078,6 +9083,11 @@ static void Swap(HDC hdc) {
                 floatscreen::ModelMatrix(g_scr.at, hands.x, hands.y, hands.z, sm.m);
                 scrMv = coachline::Mul(bikeMv, sm);
                 scrPlaced = true;
+            } else if (tablet && std::isfinite(hands.y)) {   // the bars straight: it turns with them
+                coachline::Mat4 sm;
+                floatscreen::ModelMatrix(floatscreen::kTablet, hands.x, hands.y, hands.z, sm.m);
+                scrMv = coachline::Mul(bikeMv, sm);
+                tabPlaced = true;
             }
         }
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
@@ -9107,7 +9117,7 @@ static void Swap(HDC hdc) {
     if (g_scrMove.load() || g_scrUse.load()) {
         if (!g_smHwnd)
             if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
-        if (scrPlaced) ScrMouse(coachline::Mul(drawProj, scrMv)); else g_smHover.store(false);
+        if (scrPlaced || tabPlaced) ScrMouse(coachline::Mul(drawProj, scrMv), tabPlaced); else g_smHover.store(false);
     }
     if (!pipOn && !scrPlaced) return;
 
@@ -9331,7 +9341,7 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         glGetIntegerv(GL_VIEWPORT, vp);
         if (vp[2] > 0 && vp[3] > 0) g_screenAspect.store((float)vp[2] / (float)vp[3]);
     }
-    if (PipOnBike() || g_scrOn.load()) pip3dgl::Swap(hdc);   // Pip on the bike, the screen: part of the world
+    if (PipOnBike() || g_scrOn.load() || g_scrUse.load()) pip3dgl::Swap(hdc);   // Pip on the bike, the screen: part of the world
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded
     if (now == lastDraw) DrawOverlay(hdc);
     lastDraw = now;
@@ -11228,7 +11238,7 @@ __declspec(dllexport) void RunTelemetry(void* _pData, int _iDataSize, float _fTi
     LtSample(_fTime, _fPos);
     petride::Sample ps;
     if (petride::Read(_pData, _iDataSize, &ps)) { std::lock_guard<std::mutex> lk(g_petMutex); g_petSample = ps; }
-    if (PipOnBike() || g_scrOn.load()) Pip3dTelemetry(_pData, _iDataSize);
+    if (PipOnBike() || g_scrOn.load() || g_scrUse.load()) Pip3dTelemetry(_pData, _iDataSize);
 }
 // Every vehicle's live world position + yaw, once per update. The radar + outlines.
 __declspec(dllexport) void RaceTrackPosition(int _iNumVehicles, void* _pArray, int _iElemSize) {
@@ -11317,12 +11327,12 @@ __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
     memcpy(rider, d + abi->ev_rider, 100);
     memcpy(track, d + abi->ev_track, 100);
     if (abi->ev_server >= 0) memcpy(server, d + abi->ev_server, 64);
-    if (!g_sessionOnly && g_ltOn.load()) {   // not g_ltLive: the event can open before the GL hooks are in
-        // The bike id follows the rider name in MX Bikes' and GP Bikes' event (not KRP's).
-        char bike[101] = {0};
-        if (strcmp(abi->sdk, "krp_example.c") != 0) memcpy(bike, d + abi->ev_rider + 100, 100);
+    // The bike id follows the rider name in MX Bikes' and GP Bikes' event (not KRP's).
+    char bike[101] = {0};
+    if (strcmp(abi->sdk, "krp_example.c") != 0) memcpy(bike, d + abi->ev_rider + 100, 100);
+    g_tabOn.store(strcmp(bike, floatscreen::kTabletBike) == 0);
+    if (!g_sessionOnly && g_ltOn.load())   // not g_ltLive: the event can open before the GL hooks are in
         LtPbLoad(std::string(track) + "|" + bike);
-    }
     pip3dgl::g_barsReset = true;
     if (abi->ev_guid   >= 0) memcpy(guid,   d + abi->ev_guid,   100);
 

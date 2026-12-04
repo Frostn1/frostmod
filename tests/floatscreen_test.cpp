@@ -93,6 +93,36 @@ static void Hit_() {
     CHECK(!Plane(binv.m, 0, 0, &x, &y), "a screen behind the eye is never hit");
 }
 
+// The tablet's picture corners as build_tablet.py builds them (x right, y up, z forward, from the
+// bar's centre line at 0.228 up, 0.014 forward) land, through kTablet from the hands, on the
+// matching corners of the picture: top left 0,0, bottom right 1,1, seen from the rider's eye.
+static void Tablet_() {
+    const float a = 38 * 0.017453293f, sw = 0.200f, sh = 0.100f;
+    const float c[3] = {0, 0.43f - 0.228f, 0.03f - 0.014f}, U[3] = {0, std::cos(a), std::sin(a)};
+    coachline::Mat4 sm, proj, inv;
+    ModelMatrix(kTablet, 0, -0.4f, -0.3f, sm.m);   // the hands, below and ahead of the eye
+    CHECK(coachline::Frustum(-0.1, 0.1, -0.0563, 0.0563, 0.1, 100, proj), "a 16:9 frustum");
+    const coachline::Mat4 pm = coachline::Mul(proj, sm);
+    coachline::Mat4 toFace;
+    CHECK(coachline::Inverse(pm, inv) && coachline::Inverse(sm, toFace), "invertible");
+    for (const float su : {-1.0f, 1.0f})
+        for (const float sv : {-1.0f, 1.0f}) {
+            // the corner in the bike's model space: x is the rider's left, forward is -Z
+            const float e[3] = {c[0] + su * sw / 2, c[1] + sv * sh / 2 * U[1], c[2] + sv * sh / 2 * U[2]};
+            const float m[3] = {-e[0], -0.4f + e[1], -0.3f - e[2]};
+            const float* K = toFace.m;
+            float f[4];
+            for (int r = 0; r < 4; ++r) f[r] = K[r] * m[0] + K[4 + r] * m[1] + K[8 + r] * m[2] + K[12 + r];
+            CHECK(Near(f[2], 0), "corner %+.0f %+.0f on the face (%.4f off it)", su, sv, f[2]);
+            float s[4];
+            for (int r = 0; r < 4; ++r) s[r] = pm.m[r] * f[0] + pm.m[4 + r] * f[1] + pm.m[12 + r];
+            float x = 0, y = 0, u = 0, v = 0;
+            CHECK(Plane(inv.m, s[0] / s[3], s[1] / s[3], &x, &y), "corner %+.0f %+.0f hit", su, sv);
+            Uv(x * 0.999f, y * 0.999f, kTablet.width, &u, &v);
+            CHECK(Near(u, su < 0 ? 0 : 1) && Near(v, sv > 0 ? 0 : 1), "corner %+.0f %+.0f at uv %.3f %.3f", su, sv, u, v);
+        }
+}
+
 // A drag moves the screen along its own face: across is the rider's right turned by the yaw, up
 // is tipped back by the pitch, so the face never leaves the plane the mouse grabbed.
 static void Slide_() {
@@ -132,6 +162,7 @@ int main() {
     Matrix_();
     Spots_();
     Hit_();
+    Tablet_();
     Slide_();
     Cfg_();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }

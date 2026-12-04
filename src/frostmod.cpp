@@ -35,6 +35,8 @@
 #include <ctime>      // _time64: protection log timestamps
 #include <GL/gl.h>    // immediate-mode GL overlay
 #include <winhttp.h>  // the announcement feed (the launcher already uses WinHTTP)
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>   // the game's keyboard, held back while the screen is used
 
 // The Windows SDK ships an OpenGL 1.1 gl.h, so GL 2.0+ tokens aren't declared and
 // glext.h isn't available. We only need this one as a glGetString() key (the
@@ -6908,6 +6910,72 @@ static LRESULT CALLBACK ScrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return CallWindowProcW(g_smOrig, h, m, w, l);
 }
 
+// The game reads its keys through DirectInput, which the window procedure above never sees:
+// while the screen is used, every keyboard read the game makes comes back with only Esc in it
+// (displayinput::KeyGate). Every device's reads go through the same two functions in dinput8, so
+// a device that isn't a keyboard is told apart by its type and passed through.
+using DiGetState = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8W*, DWORD, LPVOID);
+using DiGetData = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8W*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
+static DiGetState g_diOrigStateA = nullptr, g_diOrigStateW = nullptr;
+static DiGetData g_diOrigDataA = nullptr, g_diOrigDataW = nullptr;
+static displayinput::KeyGate g_diGate;   // the game reads its keyboard from one thread
+static bool DiIsKeyboard(IDirectInputDevice8W* d) {
+    static IDirectInputDevice8W* last = nullptr;
+    static bool lastKb = false;
+    if (d != last) {
+        DIDEVCAPS caps{sizeof(caps)};
+        lastKb = SUCCEEDED(d->GetCapabilities(&caps)) && GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD;
+        last = d;
+    }
+    return lastKb;
+}
+static HRESULT DiState(DiGetState orig, IDirectInputDevice8W* d, DWORD cb, LPVOID data) {
+    const HRESULT hr = orig(d, cb, data);
+    if (SUCCEEDED(hr) && cb == 256 && g_scrUse.load() && DiIsKeyboard(d)) g_diGate.State((uint8_t*)data, g_smFocus.load());
+    return hr;
+}
+static HRESULT DiData(DiGetData orig, IDirectInputDevice8W* d, DWORD cb, LPDIDEVICEOBJECTDATA ev, LPDWORD n, DWORD fl) {
+    const HRESULT hr = orig(d, cb, ev, n, fl);
+    if (SUCCEEDED(hr) && ev && n && cb == sizeof(DIDEVICEOBJECTDATA) && !(fl & DIGDD_PEEK) && g_scrUse.load() && DiIsKeyboard(d))
+        *n = g_diGate.Data(ev, *n, g_smFocus.load());
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hkDiStateA(IDirectInputDevice8W* d, DWORD cb, LPVOID p) { return DiState(g_diOrigStateA, d, cb, p); }
+static HRESULT STDMETHODCALLTYPE hkDiStateW(IDirectInputDevice8W* d, DWORD cb, LPVOID p) { return DiState(g_diOrigStateW, d, cb, p); }
+static HRESULT STDMETHODCALLTYPE hkDiDataA(IDirectInputDevice8W* d, DWORD cb, LPDIDEVICEOBJECTDATA e, LPDWORD n, DWORD f) { return DiData(g_diOrigDataA, d, cb, e, n, f); }
+static HRESULT STDMETHODCALLTYPE hkDiDataW(IDirectInputDevice8W* d, DWORD cb, LPDIDEVICEOBJECTDATA e, LPDWORD n, DWORD f) { return DiData(g_diOrigDataW, d, cb, e, n, f); }
+// The functions behind a keyboard device of our own, one of each character set; A and W may share
+// them, and a function is hooked once.
+static void DiInstallKeyboardGate() {
+    using Create = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+    HMODULE dll = GetModuleHandleA("dinput8.dll");
+    auto create = dll ? (Create)GetProcAddress(dll, "DirectInput8Create") : nullptr;
+    if (!create) { Log("[screen] dinput8 not loaded - the game's keys stay live while the screen is used"); return; }
+    void* hooked[2] = {};
+    for (int wide = 0; wide < 2; ++wide) {
+        IUnknown* di = nullptr;
+        IDirectInputDevice8W* dev = nullptr;
+        if (FAILED(create(GetModuleHandleA(nullptr), DIRECTINPUT_VERSION, wide ? IID_IDirectInput8W : IID_IDirectInput8A, (void**)&di, nullptr)))
+            continue;
+        // A and W devices share CreateDevice's slot and GUID_SysKeyboard: the layout is the same.
+        if (SUCCEEDED(((IDirectInput8W*)di)->CreateDevice(GUID_SysKeyboard, &dev, nullptr))) {
+            void** vt = *(void***)dev;
+            if (!wide) {
+                hooked[0] = vt[9], hooked[1] = vt[10];
+                InstallHook(vt[9], (void*)&hkDiStateA, (void**)&g_diOrigStateA, "dinput8 keyboard GetDeviceState(A)");
+                InstallHook(vt[10], (void*)&hkDiDataA, (void**)&g_diOrigDataA, "dinput8 keyboard GetDeviceData(A)");
+            } else {
+                if (vt[9] != hooked[0])
+                    InstallHook(vt[9], (void*)&hkDiStateW, (void**)&g_diOrigStateW, "dinput8 keyboard GetDeviceState(W)");
+                if (vt[10] != hooked[1])
+                    InstallHook(vt[10], (void*)&hkDiDataW, (void**)&g_diOrigDataW, "dinput8 keyboard GetDeviceData(W)");
+            }
+            dev->Release();
+        }
+        di->Release();
+    }
+}
+
 // The input block (src/displayinput.h): made by whichever of the game and MXB App opens it first.
 static uint8_t* DiView() {
     static uint8_t* view = nullptr;
@@ -10633,6 +10701,7 @@ DWORD WINAPI Init(LPVOID) {
     } else {
         Log("[init] note: opengl32 not loaded; relying on gdi32!SwapBuffers for the tick.");
     }
+    DiInstallKeyboardGate();
     MdInstallCore();   // memdiag=1 only (frostmod_radar.cfg): GL upload accounting
 
     // OPT-IN (frostmod.exe --dump-serverlist): hook the master opcode handler

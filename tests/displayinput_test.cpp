@@ -43,6 +43,39 @@ int main() {
     CHECK(ReadEvent(b, 256, e) && e.u == 256 / 300.0f, "slot 0 holds event 256 after the wrap");
     CHECK(!ReadEvent(b, 0, e), "event 0 is gone: its slot was written over");
     CHECK(ReadEvent(b, 44, e) && !ReadEvent(b, 44 + 256, e), "slot 44 still holds event 44, not one not yet written");
+
+    // The game's keyboard while the screen is used: only Esc, and not one typed into the page.
+    {
+        KeyGate g;
+        uint8_t keys[256] = {};
+        keys[0x11] = 0x80; keys[0x2B] = 0x80; keys[0x01] = 0x80;   // W, \, Esc
+        g.State(keys, false);
+        CHECK(keys[0x11] == 0 && keys[0x2B] == 0, "W and the backslash never reach the game");
+        CHECK(keys[0x01] == 0x80, "Esc off the page still pauses the race");
+
+        KeyGate p;
+        uint8_t esc[256] = {};
+        esc[0x01] = 0x80;
+        p.State(esc, true);
+        CHECK(esc[0x01] == 0, "Esc into the page is the page's");
+        esc[0x01] = 0x80;
+        p.State(esc, false);
+        CHECK(esc[0x01] == 0, "still held after the focus dropped on it: still the page's");
+        esc[0x01] = 0;
+        p.State(esc, false);
+        esc[0x01] = 0x80;
+        p.State(esc, false);
+        CHECK(esc[0x01] == 0x80, "the next Esc off the page goes to the game");
+
+        struct Obj { uint32_t dwOfs, dwData, dwTimeStamp, dwSequence; uintptr_t uAppData; };
+        KeyGate d;
+        Obj ev[] = {{0x11, 0x80, 1, 1, 0}, {0x01, 0x80, 2, 2, 0}, {0x11, 0, 3, 3, 0}, {0x01, 0, 4, 4, 0}};
+        const uint32_t n = d.Data(ev, 4, false);
+        CHECK(n == 2 && ev[0].dwOfs == 0x01 && ev[0].dwSequence == 2 && ev[1].dwSequence == 4,
+              "buffered: W dropped, Esc down and up kept in order (%u kept)", n);
+        Obj typed[] = {{0x01, 0x80, 1, 1, 0}, {0x01, 0, 2, 2, 0}};
+        CHECK(d.Data(typed, 2, true) == 0, "buffered Esc into the page: none to the game");
+    }
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("displayinput: all passed\n");
     return 0;

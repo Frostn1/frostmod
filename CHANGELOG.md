@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-03 - v0.62.0
+
+### Added
+- **A video screen on any bike.** F8 > Video screen floats a window over the bike, with
+  rounded corners, a frosted-glass rim, a soft shadow and a grab bar. It shows what MXB App
+  draws on display channel 5 (the frost_custom5 screen), and ] and [ switch screens as on a
+  tablet. Arrows move it (PgUp/PgDn ahead and back), T/G tilt, Y/H turn, +/- size, Shift for
+  bigger steps, Q walks the quick spots (above the bars facing the rider, left of the bars,
+  right of the bars), O turns it on or off, Backspace puts it back, F8 keeps it. It is kept in
+  frostmod_radar.cfg (screen, screenx/y/z, screenpitch, screenyaw, screenw).
+
+### Fixed
+- **Bars Pip and the screen picked the wrong part.** At speed another part that sits as near
+  as the bike and lines up the same way won the search for the bike's own matrix in blocks of
+  frames. Once the rider's hands are found, the bike is the part that puts a hand on a glove.
+
 ## 2026-12-03 - v0.61.3
 
 ### Fixed

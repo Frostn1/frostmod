@@ -182,6 +182,7 @@ static void SessionClear() {
 #include "version.h"    // FROSTMOD_VERSION
 #include "petride.h"    // riding vs paused (the panel waits for Esc) + Pip riding along
 #include "pip3d.h"      // Pip on the bike itself, in 3D (PIP3D section)
+#include "floatscreen.h"  // a video screen floating on any bike (PIP3D section draws it)
 #include "coachline.h"  // the game's camera from its GL matrices (MXB Coach's, shared)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
@@ -4730,6 +4731,15 @@ static std::atomic<bool> g_petMove{false};
 static bool              g_petMovePrimed = false;
 static int               g_petMoveFromCorner = 0;
 static float             g_petMoveFromX = 0.5f, g_petMoveFromY = 0.9f;
+// The floating screen (src/floatscreen.h): screen= and where it floats, from the file and F8 > V.
+// Written only on the render thread (the menu, the move mode); read there by the swap.
+static floatscreen::Config g_scr;
+static std::atomic<bool>   g_scrOn{false};          // g_scr.on, for the telemetry thread
+// F8 > V: the screen is being placed on the pause screen, like Pip (keys in BuildOverlayDrawLists).
+static std::atomic<bool>   g_scrMove{false};
+static bool                g_scrMovePrimed = false;
+static floatscreen::Config g_scrMoveFrom;
+static int                 g_scrSpot = -1;          // the quick spot it was last put on
 // The hang watchdog (src/hangwatch.h): on unless hangwatch=0.
 static std::atomic<bool> g_hwOn{true};
 
@@ -4848,6 +4858,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     if (!guards::animguard_on.load()) fprintf(f, "animguard=0\n");
     if (!guards::nanrecover_on.load()) fprintf(f, "nanrecover=0\n");
     fputs(shaderup::CfgLines(g_suCfg).c_str(), f);
+    fputs(floatscreen::CfgLines(g_scr).c_str(), f);
     if (frostmod::hotkey::Unpack(g_suKey.load()) != SuDefaultKey()) {
         char sk[48]; frostmod::hotkey::Format(frostmod::hotkey::Unpack(g_suKey.load()), sk, sizeof(sk));
         fprintf(f, "shaderkey=%s\n", sk);
@@ -4908,6 +4919,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "animguard=%d", &v) == 1) guards::animguard_on.store(v != 0);
         // Only kept for the next save: whether the reset went in was decided at load.
         else if (sscanf_s(line, "nanrecover=%d", &v) == 1) guards::nanrecover_on.store(v != 0);
+        else if (floatscreen::ParseCfgLine(line, g_scr)) {}
         // shaders=, shaderbump=, ..., grade=. Read here once; whether the hooks go in is
         // decided right after this, at load.
         else if (shaderup::ParseCfgLine(line, g_suCfg)) {}
@@ -4936,6 +4948,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "servermsgport=%d", &v) == 1 && v > 0 && v < 65536) g_msgPort.store(v);
     }
     fclose(f);
+    g_scrOn.store(g_scr.on);
     // Keys this version no longer knows (rejoinfix=, settingsver= from the removed rejoin
     // fix) match nothing above and are skipped; the next save drops them.
     char mk[48]; MenuKeyName(mk, sizeof(mk));
@@ -5075,6 +5088,7 @@ static const MenuItem kMenu[] = {
     { '0', "Rebuild riders (new gear)", false, 9 },
     { 'K', "Change menu key",               false, 16 },
     { 'P', "Pet",                           false, 18 },
+    { 'V', "Video screen",                  false, 19 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
     // Track list, Direct connect. Re-add a row here to expose one again.
 };
@@ -5920,11 +5934,26 @@ static void CancelPetMove() {
     g_petLook.x = g_petMoveFromX; g_petLook.y = g_petMoveFromY;
     Log("[pet] move cancelled");
 }
+// The floating screen's move mode ends the same ways.
+static void KeepScrMove() {
+    if (!g_scrMove.exchange(false)) return;
+    SaveOverlaySettings();
+    const floatscreen::Place& p = g_scr.at;
+    SetStatus(g_scr.on ? "video screen: kept" : "video screen: off", 2000);
+    Log("[screen] kept: %s, %.3f right %.3f up %.3f ahead, pitch %.0f yaw %.0f, %.2f m wide", g_scr.on ? "on" : "off",
+        p.right, p.up, p.ahead, p.pitch, p.yaw, p.width);
+}
+static void CancelScrMove() {
+    if (!g_scrMove.exchange(false)) return;
+    g_scr = g_scrMoveFrom; g_scrOn.store(g_scr.on);
+    Log("[screen] move cancelled");
+}
 
 static void ClosePanelsForRiding() {
     if (g_menuOpen.exchange(false)) Log("[overlay] riding - menu closed (it opens from the pause screen)");
     g_menuKeyCapture.store(false);
     KeepPetMove();                                   // riding again (Esc): the spot is kept
+    KeepScrMove();
     if (g_chOpen.load()) CloseChange();
     if (g_msOpen.load()) CloseModelSwap();
     if (g_trkOpen.load()) CloseTrackManager();
@@ -5937,6 +5966,14 @@ static void BuildOverlayDrawLists() {
     if (g_cleanView.load()) return;      // hand the engine nothing at all
     BuildPetDrawList();
     if (RidingNow()) return;             // the panel is for the pause screen only
+    if (g_scrMove.load()) {
+        char hint[200], mk[48]; MenuKeyName(mk, sizeof(mk));
+        sprintf_s(hint, "Video screen %s: %s   arrows, PgUp/PgDn move (Shift faster)   T/G tilt   Y/H turn   +/- size   "
+                  "Q next spot   O on/off   %s keep   Backspace cancel", g_scr.on ? "on" : "off",
+                  floatscreen::SpotName(g_scrSpot), mk);
+        DQuad(0.05f, 0.52f, 0.95f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
+        DText(0.5f, 0.528f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.018f, 1);
+    }
     if (!g_overlayOn.load() && !g_menuOpen.load() && !g_reloadActive.load()
         && !g_trkOpen.load() && !g_swOpen.load() && !g_dcOpen.load() && !g_msOpen.load()
         && !g_chOpen.load()) return;
@@ -6316,6 +6353,15 @@ void MenuAction(int d) {   // d = the row's action, not its key
              g_petMovePrimed = false;
              g_petMove.store(true);
              Log("[pet] move: arrows, Shift+arrows, P quick spots, menu key keeps, Backspace cancels");
+             break;
+    // The floating screen's move mode, like Pip's: on (if it was off) and in plain view.
+    case 19: g_menuOpen.store(false);
+             g_scrMoveFrom = g_scr;
+             g_scr.on = true; g_scrOn.store(true);
+             g_scrMovePrimed = false;
+             g_scrMove.store(true);
+             Log("[screen] move: arrows, PgUp/PgDn, T/G tilt, Y/H turn, +/- size, Q quick spots, O off, "
+                 "menu key keeps, Backspace cancels");
              break;
     case 16: g_menuKeyCapture.store(true);
              Log("[menu] change menu key: press the new key (Esc cancels)");
@@ -6810,6 +6856,19 @@ static void LtRenderTick() {
         start = b; spent = worst = worstFrame = 0; frames = 0;
     }
 }
+// The display buttons, ] next and [ previous (free in the game's default controls), go to
+// MXB App while the game has the keyboard: for the frost_custom faces and the floating screen.
+static void DfButtons(uint8_t* dview) {
+    static bool nextDown = false, prevDown = false;
+    DWORD fgPid = 0;
+    if (HWND fg = GetForegroundWindow()) GetWindowThreadProcessId(fg, &fgPid);
+    const bool focused = fgPid == GetCurrentProcessId();
+    const bool nd = focused && (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
+    const bool pd = focused && (GetAsyncKeyState(VK_OEM_4) & 0x8000) != 0;
+    if (dview && nd && !nextDown) displayfeed::Press(dview, displayfeed::kNext);
+    if (dview && pd && !prevDown) displayfeed::Press(dview, displayfeed::kPrev);
+    nextDown = nd, prevDown = pd;
+}
 static void LtRenderTickBody() {
     if (!g_ltLive.load(std::memory_order_relaxed)) return;
     static std::vector<LtFace> faces;
@@ -6819,7 +6878,8 @@ static void LtRenderTickBody() {
     laptimer::View v;
     {
         std::lock_guard<std::mutex> lk(g_ltMutex);
-        if (g_ltFaces.empty()) { lastChanges = ~0ull; customSeq.clear(); return; }
+        if (g_ltFaces.empty()) { lastChanges = ~0ull; customSeq.clear(); }
+        if (g_ltFaces.empty() && !g_scrOn.load()) return;
         faces = g_ltFaces;
         double ahead = 0;
         if (g_simRunning.load(std::memory_order_relaxed) && g_ltSampleAt.QuadPart) {
@@ -6845,19 +6905,9 @@ static void LtRenderTickBody() {
         customSeq.swap(keep);
     }
     const bool builtinDue = key != lastKey || faceSetChanged;
-    uint8_t* dview = customSeq.empty() ? nullptr : DfView();
+    uint8_t* dview = customSeq.empty() && !g_scrOn.load() ? nullptr : DfView();
 
-    // The display buttons, ] next and [ previous (free in the game's default controls), go to
-    // MXB App while the game has the keyboard.
-    static bool nextDown = false, prevDown = false;
-    DWORD fgPid = 0;
-    if (HWND fg = GetForegroundWindow()) GetWindowThreadProcessId(fg, &fgPid);
-    const bool focused = fgPid == GetCurrentProcessId();
-    const bool nd = focused && (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
-    const bool pd = focused && (GetAsyncKeyState(VK_OEM_4) & 0x8000) != 0;
-    if (dview && nd && !nextDown) displayfeed::Press(dview, displayfeed::kNext);
-    if (dview && pd && !prevDown) displayfeed::Press(dview, displayfeed::kPrev);
-    nextDown = nd, prevDown = pd;
+    DfButtons(dview);
 
     // What each custom channel has new this frame, read once however many faces show it.
     struct Frame { uint32_t seq = 0; int w = 0, h = 0; std::vector<uint8_t> px; };
@@ -8141,6 +8191,8 @@ void Tick() {
             CloseDirectConnect(); Log("[connect] direct connect closed (menu key).");
         } else if (g_petMove.load()) {                   // the menu key keeps Pip's new spot
             KeepPetMove();
+        } else if (g_scrMove.load()) {                   // and the screen's
+            KeepScrMove();
 
         } else {
             bool open = !g_menuOpen.load();
@@ -8264,6 +8316,45 @@ void Tick() {
         }
         if (edge('P')) { petride::NextSpot(&c, &g_petLook); g_petCorner.store(c); }
         if (edge(VK_BACK)) CancelPetMove();
+    }
+
+    // Placing the floating screen (F8 > V), the same way: arrows move it across and up, PgUp/PgDn
+    // ahead and back, T/G tip it up and down, Y/H turn it, +/- size, Q the quick spots, O on/off.
+    if (g_scrMove.load()) {
+        static bool smPrev[256] = {false};
+        static ULONGLONG smNext[14] = {};
+        auto keyDown = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        if (!g_scrMovePrimed) {
+            for (int vk = 0; vk < 256; ++vk) smPrev[vk] = keyDown(vk);
+            g_scrMovePrimed = true;
+        }
+        const ULONGLONG now = GetTickCount64();
+        auto edge = [&](int vk) { bool k = keyDown(vk); bool e = k && !smPrev[vk]; smPrev[vk] = k; return e; };
+        auto repeat = [&](int vk, ULONGLONG& nextAt) {
+            bool k = keyDown(vk), fire = false;
+            if (k && !smPrev[vk])        { nextAt = now + 300; fire = true; }
+            else if (k && now >= nextAt) { nextAt = now + 40;  fire = true; }
+            smPrev[vk] = k; return fire;
+        };
+        const float m = shiftDown ? 0.03f : 0.005f, deg = shiftDown ? 10.0f : 2.0f, sz = shiftDown ? 0.03f : 0.005f;
+        floatscreen::Place p = g_scr.at;
+        const struct { int vk; float* v; float by; } keys[] = {
+            {VK_LEFT, &p.right, -m}, {VK_RIGHT, &p.right, m}, {VK_UP, &p.up, m}, {VK_DOWN, &p.up, -m},
+            {VK_PRIOR, &p.ahead, m}, {VK_NEXT, &p.ahead, -m}, {'T', &p.pitch, deg}, {'G', &p.pitch, -deg},
+            {'Y', &p.yaw, deg}, {'H', &p.yaw, -deg}, {VK_OEM_PLUS, &p.width, sz}, {VK_ADD, &p.width, sz},
+            {VK_OEM_MINUS, &p.width, -sz}, {VK_SUBTRACT, &p.width, -sz}};
+        bool moved = false;
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
+            if (repeat(keys[i].vk, smNext[i])) *keys[i].v += keys[i].by, moved = true;
+        if (moved) g_scr.at = floatscreen::Clamped(p), g_scrSpot = -1;
+        if (edge('Q')) {
+            int n = 0;
+            const floatscreen::Place* spots = floatscreen::Spots(&n);
+            g_scrSpot = (g_scrSpot + 1) % n;
+            g_scr.at = spots[g_scrSpot];
+        }
+        if (edge('O')) { g_scr.on = !g_scr.on; g_scrOn.store(g_scr.on); }
+        if (edge(VK_BACK)) CancelScrMove();
     }
 
     // Track switcher (F8 > 3): Up/Down move (held-key repeat), Enter loads the
@@ -8561,7 +8652,8 @@ static void Install() {
     p_useProgram    = (glUseProgram_t)wglGetProcAddress("glUseProgram");
     p_activeTexture = (glActiveTexture_t)wglGetProcAddress("glActiveTexture");
     g_ok = true;
-    Log("[pip3d] camera hooks in: Pip rides %s", pip3d::MountName(pip3d::MountFromCfg(g_petBike.load())));
+    Log("[pip3d] camera hooks in: Pip rides %s, video screen %s", PipOnBike() ? pip3d::MountName(pip3d::MountFromCfg(g_petBike.load())) : "off",
+        g_scrOn.load() ? "on" : "off");
 }
 
 /// The telemetry thread: the bike's pose, its forward axis learnt, and how fast it turns.
@@ -8669,6 +8761,11 @@ static void Swap(HDC hdc) {
     // which object.
     int bikeLoad = -1;
     float bikeFix[16];
+    // The rider's hands in the bike's model space, once found (below): they also tell the bike
+    // from another part that sits as near and lines up the same way (a part 0.3 m up and forward
+    // of the bike's origin won every other block of frames at speed, moving the video screen off).
+    static pip3d::V3 hands{NAN, NAN, NAN};
+    static float handHalf = 0;
     {
         coachline::Mat4 vi;
         if (coachline::Inverse(pick.view, vi)) {
@@ -8676,7 +8773,7 @@ static void Swap(HDC hdc) {
             ax.apply(bike.pos[0], bike.pos[1], bike.pos[2], gx, gy, gz);
             ax.apply(frame.up.x, frame.up.y, frame.up.z, ux, uy, uz);
             ax.apply(frame.fwd.x, frame.fwd.y, frame.fwd.z, fx, fy, fz);
-            float best = 3.0f;
+            float best = 3.0f, bestFit = INFINITY;
             for (size_t i = 0; i < g_frameLoads.size(); ++i) {
                 const float* L = g_frameLoads[i].m;
                 const float* V = vi.m;
@@ -8689,31 +8786,55 @@ static void Swap(HDC hdc) {
                 if (!(d < best)) continue;
                 pip3d::V3 axis[3];
                 for (int c = 0; c < 3; ++c) { float a[3]; col(c, 0.0f, a); axis[c] = {a[0], a[1], a[2]}; }
-                if (!pip3d::BikeAxes(axis, {ux, uy, uz}, {fx, fy, fz}, bikeFix)) continue;
-                best = d, bikeLoad = (int)i;
+                coachline::Mat4 fix;
+                if (!pip3d::BikeAxes(axis, {ux, uy, uz}, {fx, fy, fz}, fix.m)) continue;
+                if (std::isfinite(hands.y)) {
+                    // The bike is the one that puts a hand where a glove is drawn.
+                    const coachline::Mat4 m = coachline::Mul(g_frameLoads[i], fix);
+                    const float hx = hands.x + handHalf;
+                    float h[3];
+                    for (int r = 0; r < 3; ++r) h[r] = m.m[r] * hx + m.m[4 + r] * hands.y + m.m[8 + r] * hands.z + m.m[12 + r];
+                    float fit = INFINITY;
+                    for (const coachline::Mat4& l : g_frameLoads) {
+                        const float e = (l.m[12] - h[0]) * (l.m[12] - h[0]) + (l.m[13] - h[1]) * (l.m[13] - h[1]) + (l.m[14] - h[2]) * (l.m[14] - h[2]);
+                        if (e < fit) fit = e;
+                    }
+                    if (!(fit < bestFit)) continue;
+                    bestFit = fit;
+                } else {
+                    best = d;
+                }
+                bikeLoad = (int)i;
+                std::memcpy(bikeFix, fix.m, sizeof(bikeFix));
             }
         }
     }
 
+    const bool pipOn = PipOnBike();
     // Pip's pose: the 2D Pip's mood plus the 3D extras.
     static petride::Mood mood;
     static pip3d::Motion motion;
     static ULONGLONG lastMs = 0;
     const float dt = lastMs ? (float)(now - lastMs) / 1000.0f : 0.0f;
     lastMs = now;
-    petride::Sample ps;
-    { std::lock_guard<std::mutex> lk(g_petMutex); ps = g_petSample; }
-    mood.step(ps, RidingNow(), dt);
-    // Turned round on the bars and the rear fender: its right is the bike's left there.
-    const float turnPip = pip3d::FacesBack(pip3d::MountFromCfg(g_petBike.load())) ? -turn : turn;
-    const pip3d::Pose pose = motion.step(mood, turnPip, ps.speed, dt);
     static std::vector<pip3d::Tri> tris;
-    pip3d::BuildMesh(tris, g_petLook, pose);
+    tris.clear();
+    if (pipOn) {
+        petride::Sample ps;
+        { std::lock_guard<std::mutex> lk(g_petMutex); ps = g_petSample; }
+        mood.step(ps, RidingNow(), dt);
+        // Turned round on the bars and the rear fender: its right is the bike's left there.
+        const float turnPip = pip3d::FacesBack(pip3d::MountFromCfg(g_petBike.load())) ? -turn : turn;
+        const pip3d::Pose pose = motion.step(mood, turnPip, ps.speed, dt);
+        pip3d::BuildMesh(tris, g_petLook, pose);
+    }
 
     const pip3d::Mount mount = pip3d::MountFromCfg(g_petBike.load());
+    const bool barsPip = pipOn && mount == pip3d::BARS;
     // The modelview Pip is drawn with: on the bike's own matrix when found, else from the
-    // telemetry (the view, the axes, the bike's pose).
-    coachline::Mat4 mv;
+    // telemetry (the view, the axes, the bike's pose). The screen only ever on the bike's own.
+    coachline::Mat4 mv, scrMv;
+    bool scrPlaced = false;
     // The projection: the one the bike itself was drawn with (the cockpit has its own near and far
     // planes, so only its depth matches the bike's), else the camera's.
     coachline::Mat4 drawProj = coachline::Mul(proj, extra);
@@ -8725,13 +8846,13 @@ static void Swap(HDC hdc) {
         const coachline::Mat4 bikeMv = coachline::Mul(g_frameLoads[(size_t)bikeLoad], fix);
         // On the bars: in the middle, kBarsAhead in front of the rider's hands (pip3d::Grips), on
         // top of whatever is there. The top is probed once, from a near view, up that line through
-        // the depth buffer (pip3d::SeatUp): a fixed spot sat inside one bike's crossbar pad.
-        static pip3d::V3 grip{NAN, NAN, NAN};
+        // the depth buffer (pip3d::SeatUp): a fixed spot sat inside one bike's crossbar pad. The
+        // screen is placed from the hands too.
         static float seat = NAN;
         static ULONGLONG probeMs = 0;
         static std::vector<pip3d::V3> around;
         coachline::Mat4 toBike;
-        if (mount == pip3d::BARS && coachline::Inverse(bikeMv, toBike)) {
+        if ((barsPip || g_scr.on) && coachline::Inverse(bikeMv, toBike)) {
             around.clear();
             for (const coachline::Mat4& l : g_frameLoads) {
                 const float* B = toBike.m;
@@ -8739,16 +8860,17 @@ static void Swap(HDC hdc) {
                 for (int r = 0; r < 3; ++r) q[r] = B[r] * l.m[12] + B[4 + r] * l.m[13] + B[8 + r] * l.m[14] + B[12 + r];
                 around.push_back({q[0], q[1], q[2]});
             }
-            if (g_barsReset.exchange(false)) grip = pip3d::V3{NAN, NAN, NAN}, seat = NAN;
+            if (g_barsReset.exchange(false)) hands = pip3d::V3{NAN, NAN, NAN}, seat = NAN;
             // Kept for the event: a frame where the hands aren't a clean pair (steering, leaning)
             // finds only a lower pair, which must not move Pip. A higher pair can only be the hands.
             pip3d::V3 g;
-            if (pip3d::Grips(around, &g) && !(g.y < grip.y + 0.05f)) {
-                g.z -= pip3d::kBarsAhead;
-                grip = g, seat = NAN;
-                Log("[pip3d] bars: grips %.3f m up, Pip %.3f m forward", grip.y, -grip.z);
+            float half = 0;
+            if (pip3d::Grips(around, &g, &half) && !(g.y < hands.y + 0.05f)) {
+                hands = g, handHalf = half, seat = NAN;
+                Log("[pip3d] bars: grips %.3f m up, Pip %.3f m forward", hands.y, -(hands.z - pip3d::kBarsAhead));
             }
-            if (std::isfinite(grip.y) && !std::isfinite(seat) && pick.dist < 2.5f && !fbo && now - probeMs >= 1000) {
+            const pip3d::V3 grip{hands.x, hands.y, hands.z - pip3d::kBarsAhead};   // Pip's spot
+            if (barsPip && std::isfinite(grip.y) && !std::isfinite(seat) && pick.dist < 2.5f && !fbo && now - probeMs >= 1000) {
                 probeMs = now;
                 GLint vp[4] = {0, 0, 0, 0};
                 glGetIntegerv(GL_VIEWPORT, vp);
@@ -8773,12 +8895,18 @@ static void Swap(HDC hdc) {
                 seat = pip3d::SeatUp(seen, lo, step);
                 if (std::isfinite(seat)) Log("[pip3d] bars: Pip sits %.3f m up (grips %.3f m)", seat, grip.y);
             }
-            if (std::isfinite(grip.y)) local[12] = 0, local[13] = std::isfinite(seat) ? seat : grip.y, local[14] = grip.z;
+            if (barsPip && std::isfinite(grip.y)) local[12] = 0, local[13] = std::isfinite(seat) ? seat : grip.y, local[14] = grip.z;
+            if (g_scr.on && std::isfinite(hands.y)) {
+                coachline::Mat4 sm;
+                floatscreen::ModelMatrix(g_scr.at, hands.x, hands.y, hands.z, sm.m);
+                scrMv = coachline::Mul(bikeMv, sm);
+                scrPlaced = true;
+            }
         }
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
         mv = coachline::Mul(bikeMv, lm);
-        ++g_onBike;
-    } else {
+        if (pipOn) ++g_onBike;
+    } else if (pipOn) {
         float model[16];
         pip3d::ModelToWorld(bike.pos, frame, mount, g_petLook.size, model);
         coachline::Mat4 mm; std::memcpy(mm.m, model, sizeof(mm.m));
@@ -8790,7 +8918,7 @@ static void Swap(HDC hdc) {
 
     // Its name on screen, for the Draw() list (BuildPetDrawList): the point above its head
     // (1.35 Pip heights up, in Pip's own units) through the same matrices.
-    {
+    if (pipOn) {
         const float* M = mv.m;
         const float hx = 0, hy = 1.35f, hz = 0;
         const float ex = M[0] * hx + M[4] * hy + M[8] * hz + M[12], ey = M[1] * hx + M[5] * hy + M[9] * hz + M[13],
@@ -8799,6 +8927,7 @@ static void Swap(HDC hdc) {
         g_pet3dNameOk.store(sc.ok && sc.x > 0 && sc.x < 1 && sc.y > 0 && sc.y < 1);
         g_pet3dNameX.store(sc.x); g_pet3dNameY.store(sc.y);
     }
+    if (!pipOn && !scrPlaced) return;
 
     // Drawn into the window only, never an offscreen target (asked once a second).
     if (now - checkMs >= 1000) {
@@ -8809,7 +8938,7 @@ static void Swap(HDC hdc) {
         while (glGetError() != GL_NO_ERROR) {}
     }
     if (fbo) return;
-    if (g_diag) {   // the depth buffer under Pip's middle against Pip's own depth there
+    if (g_diag && pipOn) {   // the depth buffer under Pip's middle against Pip's own depth there
         static ULONGLONG dMs = 0;
         if (now - dMs >= 2000) {
             dMs = now;
@@ -8852,19 +8981,123 @@ static void Swap(HDC hdc) {
     glPolygonOffset(-1.0f, -4.0f);   // a hair toward the camera: never lost in the bar it stands on
     o_mode(GL_PROJECTION); glPushMatrix(); o_loadf(drawProj.m);
     o_mode(GL_MODELVIEW);  glPushMatrix(); o_loadf(mv.m);
-    glBegin(GL_TRIANGLES);
-    for (const pip3d::Tri& t : tris) {
-        glColor3ub((GLubyte)(t.rgb >> 16), (GLubyte)(t.rgb >> 8), (GLubyte)t.rgb);
-        glVertex3f(t.a.x, t.a.y, t.a.z); glVertex3f(t.b.x, t.b.y, t.b.z); glVertex3f(t.c.x, t.c.y, t.c.z);
+    if (pipOn) {
+        glBegin(GL_TRIANGLES);
+        for (const pip3d::Tri& t : tris) {
+            glColor3ub((GLubyte)(t.rgb >> 16), (GLubyte)(t.rgb >> 8), (GLubyte)t.rgb);
+            glVertex3f(t.a.x, t.a.y, t.a.z); glVertex3f(t.b.x, t.b.y, t.b.z); glVertex3f(t.c.x, t.c.y, t.c.z);
+        }
+        glEnd();
     }
-    glEnd();
+    if (scrPlaced) {
+        // Channel 5 into the screen's own texture, only when MXB App has drawn a new frame (and
+        // not while the game has an unpack buffer bound, asked once a second like the faces do).
+        static GLuint tex = 0;
+        static uint32_t seq = ~0u;
+        static int tw = 0, th = 0;
+        static std::vector<uint8_t> px;
+        static ULONGLONG pboMs = 0;
+        static GLint pbo = 0;
+        if (now - pboMs >= 1000) { pboMs = now; glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo); }
+        if (p_activeTexture) p_activeTexture(0x84C0);
+        if (!tex) glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        int w = 0, h = 0;
+        uint8_t* dv = DfView();
+        uint32_t got = dv && pbo == 0 ? displayfeed::Read(dv, displayfeed::kBytes, floatscreen::kChannel, seq, px, w, h) : 0;
+        if (!got && seq == ~0u && pbo == 0) {   // nothing on the channel yet: say which one feeds it
+            static laptimer::Image idle;
+            laptimer::RenderCustomIdle(idle, displayfeed::kMaxW, displayfeed::kMaxH, floatscreen::kChannel);
+            px = idle.px, w = idle.w, h = idle.h, got = 0, seq = 0;
+            tw = th = 0;
+        }
+        if (w > 0 && h > 0) {
+            glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            if (w != tw || h != th) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /*CLAMP_TO_EDGE*/);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+                (g_mdoTexImage2D ? g_mdoTexImage2D : glTexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA,
+                                                                   GL_UNSIGNED_BYTE, px.data());
+                tw = w, th = h;
+            } else {
+                (g_mdoTexSub2D ? g_mdoTexSub2D : glTexSubImage2D)(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                                                                  px.data());
+            }
+            glPopClientAttrib();
+            if (got) seq = got;
+        }
+        o_loadf(scrMv.m);
+        // A floating window: rounded corners, a soft shadow, a thin frosted-glass rim, the picture
+        // crisp in the middle and a small grab bar under it.
+        const float hw = g_scr.at.width / 2, hh = g_scr.at.width / 4, r = g_scr.at.width * 0.07f, rim = 0.006f;
+        static constexpr int kArc = 6, kPts = 4 * (kArc + 1);
+        auto outline = [](float w, float h, float rad, float (*xy)[2]) {
+            const float cx[4] = {w - rad, -w + rad, -w + rad, w - rad}, cy[4] = {h - rad, h - rad, -h + rad, -h + rad};
+            for (int c = 0, i = 0; c < 4; ++c)
+                for (int k = 0; k <= kArc; ++k, ++i) {
+                    const float a = (c * 90.0f + k * 90.0f / kArc) * 0.017453293f;
+                    xy[i][0] = cx[c] + rad * std::cos(a), xy[i][1] = cy[c] + rad * std::sin(a);
+                }
+        };
+        float pane[kPts][2], glass[kPts][2], halo[kPts][2];
+        outline(hw, hh, r, pane);
+        outline(hw + rim, hh + rim, r + rim, glass);
+        outline(hw + rim + 0.02f, hh + rim + 0.02f, r + rim + 0.02f, halo);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glBegin(GL_TRIANGLE_STRIP);   // the shadow, fading out from the rim, a little low and behind
+        for (int i = 0; i <= kPts; ++i) {
+            const int j = i % kPts;
+            glColor4ub(0, 0, 0, 90);  glVertex3f(glass[j][0], glass[j][1] - 0.004f, -0.004f);
+            glColor4ub(0, 0, 0, 0);   glVertex3f(halo[j][0], halo[j][1] - 0.008f, -0.004f);
+        }
+        glEnd();
+        glBegin(GL_TRIANGLE_FAN);     // the frosted glass the picture sits in
+        glColor4ub(226, 232, 242, 80); glVertex3f(0, 0, -0.001f);
+        for (int i = 0; i <= kPts; ++i) glVertex3f(glass[i % kPts][0], glass[i % kPts][1], -0.001f);
+        glEnd();
+        glBegin(GL_LINE_LOOP);        // its bright edge
+        glColor4ub(255, 255, 255, 120);
+        for (int i = 0; i < kPts; ++i) glVertex3f(glass[i][0], glass[i][1], -0.0008f);
+        glEnd();
+        float bar[kPts][2];
+        outline(g_scr.at.width * 0.12f, 0.004f, 0.004f, bar);
+        glBegin(GL_TRIANGLE_FAN);     // the grab bar
+        glColor4ub(255, 255, 255, 150); glVertex3f(0, -hh - rim - 0.014f, 0);
+        for (int i = 0; i <= kPts; ++i) glVertex3f(bar[i % kPts][0], bar[i % kPts][1] - hh - rim - 0.014f, 0);
+        glEnd();
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        if (tw > 0) {
+            glEnable(GL_TEXTURE_2D);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        }
+        if (tw > 0) glColor3ub(255, 255, 255); else glColor3ub(18, 18, 20);
+        glBegin(GL_TRIANGLE_FAN);     // rows come top first
+        glTexCoord2f(0.5f, 0.5f); glVertex3f(0, 0, 0);
+        for (int i = 0; i <= kPts; ++i) {
+            const float x = pane[i % kPts][0], y = pane[i % kPts][1];
+            glTexCoord2f((x + hw) / (2 * hw), (hh - y) / (2 * hh)); glVertex3f(x, y, 0);
+        }
+        glEnd();
+        glDisable(GL_TEXTURE_2D);
+        static unsigned drawn = 0;
+        if ((++drawn % 600) == 1) Log("[screen] drawn %u frames, channel %d frame %u (%dx%d)", drawn, floatscreen::kChannel, seq, tw, th);
+    }
     o_mode(GL_MODELVIEW);  glPopMatrix();
     o_mode(GL_PROJECTION); glPopMatrix();
     glPopAttrib();
     if (p_activeTexture) p_activeTexture((GLenum)activeTex);
     if (p_useProgram) p_useProgram((GLuint)prog);
     g_own = false;
-    if ((++g_drawn % 600) == 1)
+    if (pipOn && (++g_drawn % 600) == 1)
         Log("[pip3d] drawn %u frames (%u on the bike's own matrix, %u from telemetry; %u camera picks), %zu triangles, eye %.2f m",
             g_drawn, g_onBike, g_onTele, g_picks, tris.size(), pick.dist);
 }
@@ -8888,7 +9121,7 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         glGetIntegerv(GL_VIEWPORT, vp);
         if (vp[2] > 0 && vp[3] > 0) g_screenAspect.store((float)vp[2] / (float)vp[3]);
     }
-    if (PipOnBike()) pip3dgl::Swap(hdc);   // Pip on the bike: part of the world, graded with it
+    if (PipOnBike() || g_scrOn.load()) pip3dgl::Swap(hdc);   // Pip on the bike, the screen: part of the world
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded
     if (now == lastDraw) DrawOverlay(hdc);
     lastDraw = now;
@@ -10784,7 +11017,7 @@ __declspec(dllexport) void RunTelemetry(void* _pData, int _iDataSize, float _fTi
     LtSample(_fTime, _fPos);
     petride::Sample ps;
     if (petride::Read(_pData, _iDataSize, &ps)) { std::lock_guard<std::mutex> lk(g_petMutex); g_petSample = ps; }
-    if (PipOnBike()) Pip3dTelemetry(_pData, _iDataSize);
+    if (PipOnBike() || g_scrOn.load()) Pip3dTelemetry(_pData, _iDataSize);
 }
 // Every vehicle's live world position + yaw, once per update. The radar + outlines.
 __declspec(dllexport) void RaceTrackPosition(int _iNumVehicles, void* _pArray, int _iElemSize) {

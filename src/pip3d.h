@@ -174,7 +174,8 @@ constexpr float kBarsAhead = 0.125f;
 /// the bars on every bike, so their middle is the middle of the bars, whatever the bike's
 /// shape (the stock bars spot sat inside FROST_TACH_TEST's crossbar pad). Other pairs mirror too
 /// (hand guards, shrouds: 0.92 m up on FROST_TACH_TEST), lower down: the highest pair wins.
-inline bool Grips(const std::vector<V3>& pts, V3* mid) {
+/// `half`: how far each hand is from the middle.
+inline bool Grips(const std::vector<V3>& pts, V3* mid, float* half = nullptr) {
     float top = -1;
     for (size_t i = 0; i < pts.size(); ++i)
         for (size_t j = i + 1; j < pts.size(); ++j) {
@@ -184,6 +185,7 @@ inline bool Grips(const std::vector<V3>& pts, V3* mid) {
             if (std::fabs(a.y - b.y) > 0.03f || std::fabs(a.z - b.z) > 0.03f) continue;
             if (!(a.y > 0.7f && a.y < 1.6f && -a.z > -0.1f && -a.z < 0.8f) || a.y <= top) continue;
             top = a.y, *mid = V3{0, (a.y + b.y) / 2, (a.z + b.z) / 2};
+            if (half) *half = w / 2;
         }
     return top > 0;
 }

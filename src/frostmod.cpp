@@ -34,8 +34,6 @@
 #include <cmath>      // radar/ESP geometry (sinf/cosf/sqrtf/atan2f)
 #include <ctime>      // _time64: protection log timestamps
 #include <GL/gl.h>    // immediate-mode GL overlay
-#define DIRECTINPUT_VERSION 0x0800
-#include <dinput.h>   // the keyboard kept from the game while typing on the video screen
 #include <winhttp.h>  // the announcement feed (the launcher already uses WinHTTP)
 
 // The Windows SDK ships an OpenGL 1.1 gl.h, so GL 2.0+ tokens aren't declared and
@@ -5979,8 +5977,8 @@ static void BuildOverlayDrawLists() {
         sprintf_s(hint, "Video screen %s, %s: %s   arrows, PgUp/PgDn move (Shift faster)   T/G tilt   Y/H turn   +/- size   "
                   "Q next spot   A view/bike   O on/off   %s keep   Backspace cancel", g_scr.on ? "on" : "off",
                   g_scr.bike ? "on the bike" : "in the view", floatscreen::SpotName(g_scrSpot, !g_scr.bike), mk);
-        DQuad(0.02f, 0.02f, 0.98f, 0.06f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
-        DText(0.5f, 0.028f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.016f, 1);
+        DQuad(0.05f, 0.52f, 0.95f, 0.56f, ToABGR(0.0f, 0.0f, 0.0f, 0.55f));
+        DText(0.5f, 0.528f, hint, ToABGR(1.0f, 1.0f, 1.0f, 0.95f), 0.018f, 1);
     }
     if (!g_overlayOn.load() && !g_menuOpen.load() && !g_reloadActive.load()
         && !g_trkOpen.load() && !g_swOpen.load() && !g_dcOpen.load() && !g_msOpen.load()
@@ -6909,51 +6907,6 @@ static LRESULT CALLBACK ScrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (typing || (mouse && m != WM_MOUSEMOVE && (g_smHover.load() || g_smGrab.load()))) return 0;
     }
     return CallWindowProcW(g_smOrig, h, m, w, l);
-}
-
-// While typing on the screen the game reads no keys: it reads its rider controls through
-// DirectInput, which no window message reaches, so every letter would also steer, shift or
-// switch the camera. The keyboard's GetDeviceState and GetDeviceData are hooked once (all
-// devices share dinput8.dll's code) and come back empty while the screen has the focus.
-typedef HRESULT(WINAPI* DiState_t)(IDirectInputDevice8A*, DWORD, LPVOID);
-typedef HRESULT(WINAPI* DiData_t)(IDirectInputDevice8A*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
-static DiState_t o_diState = nullptr;
-static DiData_t  o_diData = nullptr;
-static bool DiKeyboard(IDirectInputDevice8A* dev) {
-    DIDEVCAPS caps{};
-    caps.dwSize = sizeof(caps);
-    return SUCCEEDED(dev->GetCapabilities(&caps)) && GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD;
-}
-static HRESULT WINAPI hkDiState(IDirectInputDevice8A* dev, DWORD cb, LPVOID out) {
-    const HRESULT r = o_diState(dev, cb, out);
-    if (SUCCEEDED(r) && out && g_smFocus.load() && DiKeyboard(dev)) memset(out, 0, cb);
-    return r;
-}
-static HRESULT WINAPI hkDiData(IDirectInputDevice8A* dev, DWORD cb, LPDIDEVICEOBJECTDATA out, LPDWORD n, DWORD fl) {
-    const HRESULT r = o_diData(dev, cb, out, n, fl);   // read anyway: the keys typed are used up
-    if (SUCCEEDED(r) && n && g_smFocus.load() && DiKeyboard(dev)) *n = 0;
-    return r;
-}
-static void HookDiKeyboard() {
-    static bool tried = false;
-    if (tried) return;
-    tried = true;
-    typedef HRESULT(WINAPI* Create_t)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
-    const HMODULE dm = GetModuleHandleA("dinput8.dll");
-    const Create_t create = dm ? (Create_t)GetProcAddress(dm, "DirectInput8Create") : nullptr;
-    IDirectInput8A* di = nullptr;
-    IDirectInputDevice8A* kb = nullptr;
-    if (create && SUCCEEDED(create(GetModuleHandleA(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8A, (void**)&di, nullptr)) &&
-        SUCCEEDED(di->CreateDevice(GUID_SysKeyboard, &kb, nullptr))) {
-        void** vt = *(void***)kb;   // 9 GetDeviceState, 10 GetDeviceData
-        const bool ok = InstallHook(vt[9], (void*)&hkDiState, (void**)&o_diState, "IDirectInputDevice8::GetDeviceState") &&
-                        InstallHook(vt[10], (void*)&hkDiData, (void**)&o_diData, "IDirectInputDevice8::GetDeviceData");
-        Log("[screen] game keys %s while typing on the screen", ok ? "held back" : "not held back (no hook)");
-    } else {
-        Log("[screen] no DirectInput keyboard: game keys not held back while typing");
-    }
-    if (kb) kb->Release();
-    if (di) di->Release();
 }
 
 // The input block (src/displayinput.h): made by whichever of the game and MXB App opens it first.
@@ -8573,7 +8526,6 @@ void Tick() {
         const bool down = (GetAsyncKeyState(VK_OEM_5) & 0x8000) != 0;
         if (down && !prevUse && g_scr.on && !g_smFocus.load()) {
             const bool use = !g_scrUse.load();
-            if (use) HookDiKeyboard();
             g_scrUse.store(use);
             SetStatus(use ? "video screen: click it, drag the bar to move, the corner to size, right-drag to tilt (\\ to ride)"
                       : "video screen: riding", use ? 5000 : 2000);
@@ -8916,10 +8868,9 @@ static coachline::Mat4 AxesMatrix(const coachline::Axes& ax) {
     return m;
 }
 
-// Where the screen was put on the bike by the last frame that drew the bike (PipSwap): drawn
-// there again while the game draws none (the pause screen), so it can still be seen and placed.
+// Where PipSwap put the screen on the bike this frame, if it drew the bike.
 static coachline::Mat4 g_scrBikeProj, g_scrBikeMv;
-static bool g_scrBikeHave = false, g_scrBikeLive = false;
+static bool g_scrBikeLive = false;
 static bool g_swapFbo = false;   // the frame goes to an offscreen target: draw nothing into it
 
 /// At the swap, before the game's own: pick this frame's camera, then draw Pip through it.
@@ -9137,7 +9088,7 @@ static void PipSwap(HDC hdc) {
                 coachline::Mat4 sm;
                 floatscreen::ModelMatrix(g_scr.at, hands.x, hands.y, hands.z, sm.m);
                 g_scrBikeMv = coachline::Mul(bikeMv, sm), g_scrBikeProj = drawProj;
-                g_scrBikeHave = g_scrBikeLive = true;
+                g_scrBikeLive = true;
             }
         }
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));
@@ -9231,7 +9182,7 @@ static void PipSwap(HDC hdc) {
 
 /// The floating screen, after Pip: fixed in the view (its own projection, so it is there on every
 /// camera and on the pause screen, over everything), or on the bike where PipSwap put it this
-/// frame (behind what is nearer) or, while the game draws no bike, where it last did.
+/// frame (behind what is nearer).
 static void ScreenSwap(HDC hdc) {
     const bool view = !g_scr.bike;
     coachline::Mat4 proj, mv;
@@ -9242,7 +9193,7 @@ static void ScreenSwap(HDC hdc) {
     } else {
         proj = g_scrBikeProj, mv = g_scrBikeMv;
     }
-    const bool placed = view || g_scrBikeHave;
+    const bool placed = view || g_scrBikeLive;
     if (g_scrMove.load() || g_scrUse.load()) {
         if (!g_smHwnd)
             if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
@@ -9268,7 +9219,7 @@ static void ScreenSwap(HDC hdc) {
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_FOG); glDisable(GL_ALPHA_TEST);
     glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST); glDisable(GL_SCISSOR_TEST);
-    if (view || !g_scrBikeLive) glDisable(GL_DEPTH_TEST); else glEnable(GL_DEPTH_TEST);
+    if (view) glDisable(GL_DEPTH_TEST); else glEnable(GL_DEPTH_TEST);
     glDepthFunc(depthFunc == GL_GREATER || depthFunc == GL_GEQUAL ? GL_GEQUAL : GL_LEQUAL);
     glDepthMask(GL_TRUE);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);

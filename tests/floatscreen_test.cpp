@@ -129,38 +129,36 @@ static void Hit_() {
     CHECK(!Plane(binv.m, 0, 0, &x, &y), "a screen behind the eye is never hit");
 }
 
-// The tablet's picture corners as model.edf has them in the steer object (x right, y up, z
-// forward: bottom edge 0.3932 up 0.0041 back, top edge 0.4720 up 0.0575 forward, 0.2 m wide), hung
-// on chassis_steer (0, 1.013, 0.357) raked back 26.1 degrees, land through kTablet on the matching
-// corners of the picture: top left 0,0, bottom right 1,1, seen from the rider's eye.
+// The tablet's picture, drawn by the steer object's matrix (here tipped back and turned, as when
+// steering) from its corners as model.edf stores them: every corner and the middle of the drawn
+// picture come back from the mouse as that spot's uv, top left 0,0.
 static void Tablet_() {
-    const float rake = 26.1f * 0.017453293f, sw = 0.200f;
-    const float edge[2][2] = {{0.3932f, -0.0041f}, {0.4720f, 0.0575f}};   // bottom, top: steer up, forward
-    coachline::Mat4 sm, proj, inv;
-    ModelMatrix(kTablet, 0, 0, 0, sm.m);
-    const float eye[3] = {0, 1.62f, -0.02f};   // standing over the bars, in the bike's model space
-    for (int k = 0; k < 3; ++k) sm.m[12 + k] -= eye[k];
+    coachline::Mat4 steer, fm, proj, inv;
+    const float a = 0.45f, b = 0.3f;   // rake-like tip about x, a turn of the bars about y
+    const float m[16] = {std::cos(b), 0, -std::sin(b), 0, std::sin(a) * std::sin(b), std::cos(a), std::sin(a) * std::cos(b), 0,
+                         std::cos(a) * std::sin(b), -std::sin(a), std::cos(a) * std::cos(b), 0, 0.02f, -0.6f, -0.55f, 1};
+    std::memcpy(steer.m, m, sizeof(m));
+    FaceMatrix(kTabletTL, kTabletTR, kTabletBL, fm.m);
     CHECK(coachline::Frustum(-0.1, 0.1, -0.0563, 0.0563, 0.1, 100, proj), "a 16:9 frustum");
-    const coachline::Mat4 pm = coachline::Mul(proj, sm);
-    coachline::Mat4 toFace;
-    CHECK(coachline::Inverse(pm, inv) && coachline::Inverse(sm, toFace), "invertible");
-    for (const float su : {-1.0f, 1.0f})
-        for (const float sv : {-1.0f, 1.0f}) {
-            // the corner in the bike's model space (x the rider's left, forward -Z), from the eye
-            const float* g = edge[sv > 0 ? 1 : 0];
-            const float up = 1.013f + g[0] * std::cos(rake) + g[1] * std::sin(rake), fwd = 0.357f - g[0] * std::sin(rake) + g[1] * std::cos(rake);
-            const float m[3] = {-su * sw / 2 - eye[0], up - eye[1], -fwd - eye[2]};
-            const float* K = toFace.m;
-            float f[4];
-            for (int r = 0; r < 4; ++r) f[r] = K[r] * m[0] + K[4 + r] * m[1] + K[8 + r] * m[2] + K[12 + r];
-            CHECK(Near(f[2], 0), "corner %+.0f %+.0f on the face (%.4f off it)", su, sv, f[2]);
-            float s[4];
-            for (int r = 0; r < 4; ++r) s[r] = pm.m[r] * f[0] + pm.m[4 + r] * f[1] + pm.m[12 + r];
-            float x = 0, y = 0, u = 0, v = 0;
-            CHECK(Plane(inv.m, s[0] / s[3], s[1] / s[3], &x, &y), "corner %+.0f %+.0f hit", su, sv);
-            Uv(x * 0.999f, y * 0.999f, kTablet.width, &u, &v);
-            CHECK(Near(u, su < 0 ? 0 : 1) && Near(v, sv > 0 ? 0 : 1), "corner %+.0f %+.0f at uv %.3f %.3f", su, sv, u, v);
-        }
+    const coachline::Mat4 drawn = coachline::Mul(proj, steer);
+    CHECK(coachline::Inverse(coachline::Mul(drawn, fm), inv), "invertible");
+    float br[3];
+    for (int k = 0; k < 3; ++k) br[k] = kTabletTR[k] + kTabletBL[k] - kTabletTL[k];
+    const struct { const float* p; float u, v; } spots[] = {{kTabletTL, 0, 0}, {kTabletTR, 1, 0}, {kTabletBL, 0, 1}, {br, 1, 1}};
+    float mid[3] = {0, 0, 0};
+    for (const auto& sp : spots) {
+        float c[4];
+        for (int r = 0; r < 4; ++r) c[r] = drawn.m[r] * sp.p[0] + drawn.m[4 + r] * sp.p[1] + drawn.m[8 + r] * sp.p[2] + drawn.m[12 + r];
+        float x = 0, y = 0, u = 0, v = 0;
+        CHECK(Plane(inv.m, c[0] / c[3], c[1] / c[3], &x, &y), "corner %.0f %.0f hit", sp.u, sp.v);
+        Uv(x * 0.999f, y * 0.999f, kTabletWidth, &u, &v);
+        CHECK(Near(u, sp.u) && Near(v, sp.v), "corner %.0f %.0f at uv %.3f %.3f", sp.u, sp.v, u, v);
+        for (int k = 0; k < 3; ++k) mid[k] += sp.p[k] / 4;
+    }
+    float c[4], x = 0, y = 0, u = 0, v = 0;
+    for (int r = 0; r < 4; ++r) c[r] = drawn.m[r] * mid[0] + drawn.m[4 + r] * mid[1] + drawn.m[8 + r] * mid[2] + drawn.m[12 + r];
+    CHECK(Plane(inv.m, c[0] / c[3], c[1] / c[3], &x, &y) && Uv(x, y, kTabletWidth, &u, &v) && Near(u, 0.5f) && Near(v, 0.5f),
+          "the middle at uv %.3f %.3f", u, v);
 }
 
 // A drag moves the screen along its own face: across is the rider's right turned by the yaw, up

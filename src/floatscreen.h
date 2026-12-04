@@ -74,6 +74,44 @@ inline void ModelMatrix(const Place& p, float gx, float gy, float gz, float* m) 
     std::memcpy(m, r, sizeof(r));
 }
 
+/// Where the line of sight through a point on the game's picture (nx, ny: -1..1, y up) meets
+/// the screen's plane, in the screen's own metres (x right, y up from its middle). `inv` is the
+/// inverse of projection * the screen's modelview (column-major).
+inline bool Plane(const float* inv, float nx, float ny, float* x, float* y) {
+    float p[2][3];
+    for (int k = 0; k < 2; ++k) {
+        const float in[4] = {nx, ny, k ? 1.0f : -1.0f, 1};
+        float o[4];
+        for (int r = 0; r < 4; ++r) o[r] = inv[r] * in[0] + inv[4 + r] * in[1] + inv[8 + r] * in[2] + inv[12 + r] * in[3];
+        if (!(std::fabs(o[3]) > 1e-9f)) return false;
+        for (int r = 0; r < 3; ++r) p[k][r] = o[r] / o[3];
+    }
+    const float dz = p[0][2] - p[1][2];
+    if (!(std::fabs(dz) > 1e-9f)) return false;   // looking along the face
+    const float t = p[0][2] / dz;
+    if (t < 0) return false;                        // the face is behind the eye
+    *x = p[0][0] + (p[1][0] - p[0][0]) * t, *y = p[0][1] + (p[1][1] - p[0][1]) * t;
+    return std::isfinite(*x) && std::isfinite(*y);
+}
+
+/// The picture under a point of the plane, 0..1 from its top left; false off the picture.
+inline bool Uv(float x, float y, float width, float* u, float* v) {
+    const float hw = width / 2, hh = width / 4;
+    *u = (x + hw) / (2 * hw), *v = (hh - y) / (2 * hh);
+    return *u >= 0 && *u <= 1 && *v >= 0 && *v <= 1;
+}
+
+/// Slides the screen within its own plane by dx right, dy up (its metres), as a mouse drag does.
+inline void Slide(Place& p, float dx, float dy) {
+    const float a = p.pitch * 0.017453293f, b = p.yaw * 0.017453293f;
+    // The face's right and up in the rider's terms (right, up, back), as ModelMatrix builds them.
+    const float u[3] = {std::cos(b), 0, -std::sin(b)};
+    const float v[3] = {-std::sin(b) * std::sin(a), std::cos(a), -std::cos(b) * std::sin(a)};
+    p.right += dx * u[0] + dy * v[0];
+    p.up += dx * u[1] + dy * v[1];
+    p.ahead -= dx * u[2] + dy * v[2];
+}
+
 /// One settings line. True if it was one of ours.
 inline bool ParseCfgLine(const char* line, Config& c) {
     struct K { const char* k; float* f; };

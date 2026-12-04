@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-03 - v0.61.2
+
+### Fixed
+- **Video displays cost frames.** A custom display face now builds its smaller mip levels on the
+  graphics card and no longer asks the driver for state on every new picture, so a bike with a
+  video display rides as smoothly as one without. `laptimerperf=1` logs the frame time and the
+  display cost every 10 s.
+
 ## 2026-12-03 - v0.61.1
 
 ### Fixed

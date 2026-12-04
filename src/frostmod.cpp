@@ -4755,6 +4755,7 @@ static std::atomic<bool> g_memDiag{false};
 // default; read at load like memdiag, so a change needs a game restart).
 static std::atomic<bool> g_ltOn{true};
 static std::atomic<bool> g_ltDebug{false};   // laptimerdebug=1: one log line per texture upload
+static std::atomic<bool> g_ltPerf{false};    // laptimerperf=1: frame time and face cost every 10 s
 static std::atomic<bool> g_texCompress{false};
 static std::atomic<bool> g_tcDebug{false};
 static std::atomic<int>  g_tcMinDim{256};
@@ -6721,12 +6722,21 @@ static uint8_t* DfView() {
     return g_dfView;
 }
 
-// One face's pixels (row 0 = image top) into its texture and every mip we saw.
+// One face's pixels (row 0 = image top) into its texture and every mip we saw. The GPU makes
+// the mips when it can: box-filtering a 1024x1024 face on the CPU took the render thread
+// milliseconds for every new display frame.
 static void LtUpload(const LtFace& f, laptimer::Image& im) {
+    using GenMip_t = void(APIENTRY*)(GLenum);
+    static GenMip_t genMip = [] {
+        auto p = (GenMip_t)wglGetProcAddress("glGenerateMipmap");
+        if (reinterpret_cast<uintptr_t>(p) <= 3) p = (GenMip_t)wglGetProcAddress("glGenerateMipmapEXT");
+        return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p;
+    }();
     static std::vector<uint8_t> a, b;
     laptimer::ToUpload(im.px, f.w, f.h, f.o);
     glBindTexture(GL_TEXTURE_2D, f.id);
     g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, im.px.data());
+    if (f.levels > 1 && genMip) { genMip(GL_TEXTURE_2D); return; }
     a = im.px;
     int w = f.w, h = f.h;
     for (int lvl = 1; lvl < f.levels; ++lvl) {
@@ -6740,7 +6750,30 @@ static void LtUpload(const LtFace& f, laptimer::Image& im) {
 // Tick(), render thread, context current: draw the faces and upload them. A built-in face is
 // redrawn when its text changes; a custom face when its channel has a new frame (or once, idle,
 // while nothing has drawn on it).
+static void LtRenderTickBody();
+// laptimerperf=1: every 10 s, the frame time and what the faces cost on the render thread.
 static void LtRenderTick() {
+    if (!g_ltPerf.load(std::memory_order_relaxed)) { LtRenderTickBody(); return; }
+    static LARGE_INTEGER hz{}, start{}, prev{};
+    static double spent = 0, worst = 0, worstFrame = 0;
+    static int frames = 0;
+    LARGE_INTEGER a, b;
+    QueryPerformanceCounter(&a);
+    if (!hz.QuadPart) QueryPerformanceFrequency(&hz), start = a;
+    if (prev.QuadPart) worstFrame = (std::max)(worstFrame, double(a.QuadPart - prev.QuadPart) * 1000.0 / hz.QuadPart);
+    prev = a;
+    LtRenderTickBody();
+    QueryPerformanceCounter(&b);
+    const double ms = double(b.QuadPart - a.QuadPart) * 1000.0 / hz.QuadPart;
+    spent += ms; worst = (std::max)(worst, ms); ++frames;
+    const double span = double(b.QuadPart - start.QuadPart) * 1000.0 / hz.QuadPart;
+    if (span >= 10000) {
+        Log("[laptimer] perf: %d frames in %.1f s, %.2f ms a frame (worst %.1f) | faces %.3f ms a frame (worst %.2f)",
+            frames, span / 1000.0, span / frames, worstFrame, spent / frames, worst);
+        start = b; spent = worst = worstFrame = 0; frames = 0;
+    }
+}
+static void LtRenderTickBody() {
     if (!g_ltLive.load(std::memory_order_relaxed)) return;
     static std::vector<LtFace> faces;
     static std::string lastKey;
@@ -6802,11 +6835,17 @@ static void LtRenderTick() {
     }
     if (!builtinDue && !anyCustom) return;   // nothing new to show
 
-    GLint prevTex = 0, pbo = 0;
-    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &prevTex);
-    glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
-    if (pbo != 0) return;   // the game has an unpack buffer bound: next frame
+    // glGet* waits for the driver's worker thread, so the unpack buffer is asked at most once a
+    // second, and the binding is put back with glPushAttrib instead of being read.
+    static uint64_t pboAskMs = 0;
+    static GLint pbo = 0;
+    if (GetTickCount64() - pboAskMs >= 1000) {
+        pboAskMs = GetTickCount64();
+        glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+    }
+    if (pbo != 0) return;   // the game has an unpack buffer bound: try again later
     lastKey = key; lastChanges = ch;
+    glPushAttrib(GL_TEXTURE_BIT);
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -6816,9 +6855,7 @@ static void LtRenderTick() {
     glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
     static laptimer::Image im;
     bool read[displayfeed::kChannels + 1] = {};
-    std::vector<GLuint> gone;
-    for (const LtFace& f : faces) {
-        if (!glIsTexture(f.id)) { gone.push_back(f.id); continue; }
+    for (const LtFace& f : faces) {   // a deleted face is already gone (hkMdDeleteTex)
         if (f.kind != laptimer::K_CUSTOM) {
             if (!builtinDue) continue;
             laptimer::Render(im, f.w, f.h, v, f.kind);
@@ -6844,9 +6881,8 @@ static void LtRenderTick() {
             shown = 0;
         }
     }
-    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
     glPopClientAttrib();
-    if (!gone.empty()) LtOnDelete((GLsizei)gone.size(), gone.data());
+    glPopAttrib();
 }
 
 static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
@@ -6990,6 +7026,7 @@ static bool MdFlagSet() {
         else if (sscanf_s(line, "texcompressmin=%d", &v) == 1 && v >= 4 && v <= 16384) g_tcMinDim.store(v);
         else if (sscanf_s(line, "laptimer=%d", &v) == 1) g_ltOn.store(v != 0);
         else if (sscanf_s(line, "laptimerdebug=%d", &v) == 1) g_ltDebug.store(v != 0);
+        else if (sscanf_s(line, "laptimerperf=%d", &v) == 1) g_ltPerf.store(v != 0);
     }
     fclose(f);
     return g_memDiag.load() || g_texCompress.load();

@@ -7005,7 +7005,7 @@ static void ScrMouse(const coachline::Mat4& pm, bool tablet) {
     const bool ok = coachline::Inverse(pm, inv);
     const bool use = !g_scrMove.load();
     // The tablet is part of the bike: only its picture takes the mouse, and it never moves.
-    const float width = tablet ? floatscreen::kTablet.width : floatscreen::Active(g_scr).width, hw = width / 2, hh = width / 4;
+    const float width = tablet ? floatscreen::kTabletWidth : floatscreen::Active(g_scr).width, hw = width / 2, hh = width / 4;
     auto at = [&](float nx, float ny, float* x, float* y) { return ok && floatscreen::Plane(inv.m, nx, ny, x, y); };
     // The window as drawn: the picture, its glass rim, the grab bar under it and the corner handle.
     auto onWindow = [&](float x, float y) { return !tablet && std::fabs(x) <= hw + 0.03f && y <= hh + 0.01f && y >= -hh - 0.03f; };
@@ -9245,11 +9245,23 @@ static void PipSwap(HDC hdc) {
                 g_scrBikeLive = true;
                 coachline::Mat4 vi;
                 if (coachline::Inverse(pick.view, vi)) heldWorld = coachline::Mul(vi, bikeMv), heldProj = drawProj, held = true;
-            } else if (tablet) {   // the bars straight: it turns with them
-                coachline::Mat4 sm;
-                floatscreen::ModelMatrix(floatscreen::kTablet, 0, 0, 0, sm.m);
-                g_scrBikeMv = coachline::Mul(bikeMv, sm), g_scrBikeProj = drawProj;
-                g_scrBikeLive = true;
+            } else if (tablet) {
+                // The tablet is drawn with the steer object's own matrix (turned with the bars): the
+                // load that sits on the steering head. Its picture's corners are in that space.
+                int steer = -1;
+                float best = 0.08f * 0.08f;
+                for (size_t i = 0; i < g_frameLoads.size(); ++i) {
+                    const coachline::Mat4 at = coachline::Mul(toBike, g_frameLoads[i]);
+                    float d = 0;
+                    for (int k = 0; k < 3; ++k) d += (at.m[12 + k] - floatscreen::kTabletSteer[k]) * (at.m[12 + k] - floatscreen::kTabletSteer[k]);
+                    if (d < best) best = d, steer = (int)i;
+                }
+                if (steer >= 0) {
+                    coachline::Mat4 fm;
+                    floatscreen::FaceMatrix(floatscreen::kTabletTL, floatscreen::kTabletTR, floatscreen::kTabletBL, fm.m);
+                    g_scrBikeMv = coachline::Mul(g_frameLoads[(size_t)steer], fm), g_scrBikeProj = g_frameProjs[(size_t)steer];
+                    g_scrBikeLive = true;
+                }
             }
         }
         coachline::Mat4 lm; std::memcpy(lm.m, local, sizeof(lm.m));

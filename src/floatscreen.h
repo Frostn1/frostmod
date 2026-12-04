@@ -52,12 +52,15 @@ inline const Place* Spots(int* n, bool view) {
     *n = 3;
     return view ? v : k;
 }
-/// FROST_VIDEO's own tablet face (frost_custom5, 0.200 x 0.100 m), from the bike's origin (not the
-/// hands): model.edf puts its middle at 0.4326 up, 0.0267 forward in the steer object, tipped back
-/// 38 degrees there, and the steer object hangs on chassis_steer (0, 1.013, 0.357 in the .geom)
-/// raked back 26.1 degrees, so in the bike it is 1.413 up, 0.191 forward, tipped back 11.9. Used
-/// with the mouse like the floating screen (\). It turns with the bars; this is them straight.
-constexpr Place kTablet{0, 1.4132f, 0.1907f, 11.9f, 0, 0.200f};
+/// FROST_VIDEO's tablet picture (frost_custom5) as model.edf stores it in the steer object, the
+/// space the game draws it in: its top left, top right and bottom left corners, in metres (x right,
+/// y up, z forward). Used with the mouse like the floating screen (\).
+constexpr float kTabletTL[3] = {-0.1f, 0.472f, 0.0575f}, kTabletTR[3] = {0.1f, 0.472f, 0.0575f},
+                kTabletBL[3] = {-0.1f, 0.3932f, -0.0041f};
+constexpr float kTabletWidth = 0.200f;
+/// Where the steer object hangs in the bike's model space (Y up, -Z forward): FROST_VIDEO.geom's
+/// chassis_steer. The load drawn there is the steer object's matrix (2.9 cm lower on the rig).
+constexpr float kTabletSteer[3] = {0, 1.013f, -0.357f};
 constexpr char kTabletBike[] = "FROST_VIDEO";
 
 inline const char* SpotName(int i, bool view) {
@@ -135,6 +138,19 @@ inline bool Uv(float x, float y, float width, float* u, float* v) {
     const float hw = width / 2, hh = width / 4;
     *u = (x + hw) / (2 * hw), *v = (hh - y) / (2 * hh);
     return *u >= 0 && *u <= 1 && *v >= 0 && *v <= 1;
+}
+
+/// Column-major: a picture's own metres (x right, y up across it, z out of it, from its middle) to
+/// the space its top left, top right and bottom left corners are given in, as ModelMatrix's are.
+inline void FaceMatrix(const float* tl, const float* tr, const float* bl, float* m) {
+    float r[3], u[3];
+    for (int k = 0; k < 3; ++k) r[k] = tr[k] - tl[k], u[k] = tl[k] - bl[k];
+    const float rl = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]), ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    for (int k = 0; k < 3; ++k) r[k] /= rl, u[k] /= ul;
+    const float n[3] = {r[1] * u[2] - r[2] * u[1], r[2] * u[0] - r[0] * u[2], r[0] * u[1] - r[1] * u[0]};
+    const float c[16] = {r[0], r[1], r[2], 0, u[0], u[1], u[2], 0, n[0], n[1], n[2], 0,
+                         (tr[0] + bl[0]) / 2, (tr[1] + bl[1]) / 2, (tr[2] + bl[2]) / 2, 1};
+    std::memcpy(m, c, sizeof(c));
 }
 
 /// Slides the screen within its own plane by dx right, dy up (its metres), as a mouse drag does.

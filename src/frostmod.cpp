@@ -6937,7 +6937,8 @@ static void ScrMouse(const coachline::Mat4& pm) {
     auto at = [&](float nx, float ny, float* x, float* y) { return ok && floatscreen::Plane(inv.m, nx, ny, x, y); };
     // The window as drawn: the picture, its glass rim, the grab bar under it and the corner handle.
     auto onWindow = [&](float x, float y) { return std::fabs(x) <= hw + 0.03f && y <= hh + 0.01f && y >= -hh - 0.03f; };
-    auto onCorner = [&](float x, float y) { return std::fabs(x - hw) < 0.03f && std::fabs(y + hh) < 0.03f; };
+    // just outside the picture, so a click in the picture's own corner still goes to the page
+    auto onCorner = [&](float x, float y) { return std::fabs(x - hw) < 0.03f && std::fabs(y + hh) < 0.03f && (x > hw || y < -hh); };
     const float cnx = g_smNx.load(), cny = g_smNy.load();
     float cx = 0, cy = 0, cu = 0, cv = 0;
     const bool on = at(cnx, cny, &cx, &cy);

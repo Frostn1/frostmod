@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.63.1")
+set(FROSTMOD_VERSION "0.63.2")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
@@ -100,7 +100,7 @@ FetchContent_MakeAvailable(minhook)
 
 # --- the mod DLL ---------------------------------------------------------------
 add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
-target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp)
+target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxguid)
 # Be explicit about MinHook's headers in case the target doesn't export them.
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(frostmod PROPERTIES OUTPUT_NAME "frostmod" PREFIX "")

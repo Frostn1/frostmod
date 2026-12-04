@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-03 - v0.63.2
+
+### Fixed
+- **Typing into the video screen drove the bike.** While the screen is in use (\), the game no
+  longer reads the keyboard: keys typed into the page don't steer, shift or open menus. Esc still
+  pauses the race, except an Esc that leaves the page.
+
 ## 2026-12-03 - v0.63.1
 
 ### Fixed

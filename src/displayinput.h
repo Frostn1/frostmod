@@ -8,6 +8,8 @@
 // 2 * (n + 1)), and the header's count goes to n + 1 after that, so a reader that fell more than
 // kSlots behind skips ahead and never reads a half-written slot.
 //
+// KeyGate is the other way: what the game's own keyboard still reads while the screen is used.
+//
 // A wire contract with MXB App's reader: fixed offsets, little-endian. No Win32 here, so
 // tests/displayinput_test.cpp runs in CI.
 #pragma once
@@ -66,5 +68,34 @@ inline void Push(uint8_t* base, const Event& e) {
     seq->store(2 * (n + 1), std::memory_order_release);
     cnt->store(n + 1, std::memory_order_release);
 }
+
+/// The game's own DirectInput keyboard while the screen is used (\): the game reads no key but
+/// Esc, and not that one either while the page has the focus. An Esc pressed into the page stays
+/// the page's until it comes up, so dropping the focus on it doesn't pause the race on the way.
+struct KeyGate {
+    static constexpr uint8_t kDikEscape = 0x01;
+    bool escToPage = false;
+
+    bool Keep(uint8_t dik, bool down, bool focus) {
+        if (dik != kDikEscape) return false;
+        if (down && focus) escToPage = true;
+        const bool keep = !escToPage;
+        if (!down) escToPage = false;
+        return keep;
+    }
+    /// GetDeviceState: the 256 DIK bytes, high bit set while held.
+    void State(uint8_t* keys, bool focus) {
+        for (int k = 0; k < 256; ++k)
+            if (!Keep((uint8_t)k, (keys[k] & 0x80) != 0, focus)) keys[k] = 0;
+    }
+    /// GetDeviceData: `n` buffered key events (dwOfs the DIK code, dwData's high bit down), the
+    /// kept ones packed to the front. Returns how many are kept.
+    template <class Obj> uint32_t Data(Obj* ev, uint32_t n, bool focus) {
+        uint32_t out = 0;
+        for (uint32_t i = 0; i < n; ++i)
+            if (Keep((uint8_t)ev[i].dwOfs, (ev[i].dwData & 0x80) != 0, focus)) ev[out++] = ev[i];
+        return out;
+    }
+};
 
 }  // namespace displayinput

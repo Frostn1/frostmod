@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-04 - v0.64.0
+## 2026-12-05 - v0.65.0
 
 ### Added
 - **The video screen stays in view.** By default it now floats at a fixed spot in front of your
@@ -12,6 +12,10 @@
   tablet: clicks, moves and wheel notches on its picture go to MXB App like on the floating screen.
 
 ### Fixed
+- **Higher frame rate.** The game re-created two textures every frame (about 5 MB each, 178 times a
+  second). FrostMod now keeps the storage when the size and format are unchanged.
+- **Clicks on FROST_VIDEO's tablet landed off-centre** and the outer third gave no hit. Clicks now land
+  on the picture where the bike draws it.
 - **A key held when \ went on stuck after the screen was used.** Its release now reaches the game.
 - **On the bike, the screen no longer cuts through your view when you lean into it.** It fades out
   as the eye comes within a few centimetres.

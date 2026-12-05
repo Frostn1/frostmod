@@ -110,6 +110,7 @@ amber. `plugins\display_lite.log` says `texture ... is a frost_custom6 screen` w
 
 ## With the game integration or MXB App installed
 
-If the full game integration runs in the same game, display-lite draws nothing and says
-so in its log: the integration draws the `frost_custom` screens from MXB App instead, and two
-writers on one screen would flicker. Remove either one and the other carries on alone.
+display-lite keeps drawing its screens when the rider also has the game integration and MXB App.
+A screen MXB App is drawing on (the same `frost_custom` number) is left to the app while it draws,
+so the two never fight over one screen. When the app stops, display-lite takes it back within
+two seconds. Every other screen on the model stays display-lite's.

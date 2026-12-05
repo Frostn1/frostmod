@@ -97,6 +97,22 @@ int main() {
         CHECK(Is(im, pad + 1, y, s.accent2), "past the shift point the bar is accent2");
     }
 
+    // Another writer on a channel: live while its count moves, history before the first move,
+    // free again kHoldMs after the last one.
+    {
+        Writers w;
+        w.observe(6, 40, 1000);
+        CHECK(!w.live(6, 1000), "a count already there when we look is an app that stopped");
+        w.observe(6, 42, 1100);
+        CHECK(w.live(6, 1100) && w.live(6, 1100 + Writers::kHoldMs - 1), "a moving count is a writer");
+        CHECK(!w.live(5, 1100), "other channels stay free");
+        CHECK(!w.live(6, 1100 + Writers::kHoldMs), "the writer stopped: the channel is free again");
+        Writers z;
+        z.observe(2, 0, 0);
+        z.observe(2, 0, 10);
+        CHECK(!z.live(2, 10), "a channel never written is free");
+    }
+
     if (g_failures) std::printf("%d failure(s)\n", g_failures);
     else std::printf("displaylite: all passed\n");
     return g_failures ? 1 : 0;

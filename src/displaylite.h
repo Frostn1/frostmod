@@ -241,4 +241,27 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
     }
 }
 
+/// Which channels another writer is feeding through the game integration's display block, from each
+/// channel's seqlock count: a channel whose count moved in the last `kHoldMs` is live. Counts seen
+/// before the first change are history (an app that has since stopped), not a writer.
+class Writers {
+public:
+    static constexpr uint64_t kHoldMs = 1500;
+    void observe(int ch, uint32_t seq, uint64_t nowMs) {
+        if (ch < 1 || ch > laptimer::kChannels) return;
+        Slot& s = slot_[ch];
+        if (!s.seen) s.seen = true, s.seq = seq;
+        else if (seq != s.seq) s.seq = seq, s.movedAt = nowMs, s.moved = true;
+    }
+    bool live(int ch, uint64_t nowMs) const {
+        if (ch < 1 || ch > laptimer::kChannels) return false;
+        const Slot& s = slot_[ch];
+        return s.moved && s.seq != 0 && nowMs - s.movedAt < kHoldMs;
+    }
+
+private:
+    struct Slot { bool seen = false, moved = false; uint32_t seq = 0; uint64_t movedAt = 0; };
+    Slot slot_[laptimer::kChannels + 1];
+};
+
 }  // namespace displaylite

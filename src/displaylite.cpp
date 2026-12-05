@@ -5,8 +5,8 @@
 // It is FrostMod's LAPTIMER path (src/frostmod.cpp) cut down: hooks on glTexImage2D and
 // glDeleteTextures find the template among the game's uploads, and each frame, from the
 // wglSwapBuffers hook, the screens in display_lite.ini are drawn and glTexSubImage2D'd into the
-// texture. When FrostMod is in the game too, this copy draws nothing: FrostMod owns the
-// frost_custom faces there (MXB App draws them), and two writers on one texture flicker.
+// texture. With FrostMod in the game too, a channel MXB App is drawing through FrostMod is left to
+// it (two writers on one texture flicker); every other channel stays this plugin's.
 #include <windows.h>
 #include <GL/gl.h>
 
@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "MinHook.h"
+#include "displayfeed.h"
 #include "displaylite.h"
 #include "pluginsdk.h"
 
@@ -117,7 +118,6 @@ struct Face {
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
 };
 std::vector<Face> g_faces;
-bool g_yield = false;   // FrostMod is in the game: it draws the faces
 
 using TexImage2D_t = void(APIENTRY*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
 using DeleteTex_t  = void(APIENTRY*)(GLsizei, const GLuint*);
@@ -127,7 +127,7 @@ DeleteTex_t  g_oDeleteTex = nullptr;
 Swap_t       g_oSwap = nullptr;
 
 void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* px) {
-    if (target != GL_TEXTURE_2D || g_yield) return;
+    if (target != GL_TEXTURE_2D) return;
     const bool candidate = level == 0 && px && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32;
     if (!candidate && g_faces.empty()) return;
     GLint bound = 0;
@@ -208,17 +208,34 @@ bool FrostModHere() {
     return h != nullptr;
 }
 
-void Frame() {
-    static uint64_t nextCheck = 0;
-    if (GetTickCount64() >= nextCheck) {
-        nextCheck = GetTickCount64() + 2000;
-        if (FrostModHere()) {
-            g_yield = true;
-            g_faces.clear();
-            Log("FrostMod is in this game: it draws the frost_custom screens, display-lite stands down");
-        }
+// With FrostMod in the game, the channels MXB App is drawing right now: FrostMod shows those, so
+// this plugin leaves them alone until the app stops. Without FrostMod nobody shows the app's
+// frames, so every channel stays ours. The block is only read, never made or written.
+displaylite::Writers g_writers;
+const uint8_t* Block(uint64_t now) {
+    static bool frostmod = false;
+    static const uint8_t* view = nullptr;
+    static uint64_t nextTry = 0;
+    if (view || now < nextTry) return view;
+    nextTry = now + 2000;
+    if (!frostmod && !(frostmod = FrostModHere())) return nullptr;
+    HANDLE map = OpenFileMappingA(FILE_MAP_READ, FALSE, displayfeed::kMappingName);
+    if (!map) return nullptr;
+    const auto* v = (const uint8_t*)MapViewOfFile(map, FILE_MAP_READ, 0, 0, displayfeed::kBytes);
+    CloseHandle(map);   // the view keeps the block
+    if (v && displayfeed::Valid(v, displayfeed::kBytes)) {
+        Log("FrostMod and MXB App's screens are in this game: a channel the app draws is left to it");
+        return view = v;
     }
-    if (g_yield || g_faces.empty()) return;
+    if (v) UnmapViewOfFile(v);
+    return nullptr;
+}
+
+void Frame() {
+    if (g_faces.empty()) return;
+    const uint64_t now = GetTickCount64();
+    if (const uint8_t* block = Block(now))
+        for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
     displaylite::Config cfg;
     displaylite::Values v;
     {
@@ -243,6 +260,11 @@ void Frame() {
     static Image canvas;
     bool bound = false;
     for (Face& f : g_faces) {
+        if (g_writers.live(f.channel, now)) {
+            if (!f.shown.empty()) Log("frost_custom%d: MXB App draws it now, display-lite steps aside", f.channel);
+            f.shown.clear();   // drawn again as soon as the app stops
+            continue;
+        }
         displaylite::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
         if (!bound) {
@@ -308,13 +330,12 @@ __declspec(dllexport) int Startup(char* savePath) {
     g_save = savePath ? savePath : "";
     if (!g_save.empty() && g_save.back() != '\\') g_save += '\\';
     g_log = _fsopen((g_dir + "display_lite.log").c_str(), "w", _SH_DENYWR);   // readable while the game runs
-    if (FrostModHere()) {
-        g_yield = true;
-        Log("FrostMod is in this game: it draws the frost_custom screens, display-lite stands down");
-    } else {
-        Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
-                   : "off: the GL hooks did not go in");
-    }
+    // Held for the life of the game: FrostMod sees it and keeps its idle picture off our faces.
+    char name[64];
+    sprintf_s(name, "Local\\FrostModDisplayLite-%lu", GetCurrentProcessId());
+    CreateMutexA(nullptr, FALSE, name);
+    Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
+               : "off: the GL hooks did not go in");
     return 1;   // telemetry at 50 Hz: the rpm moves smoothly
 }
 

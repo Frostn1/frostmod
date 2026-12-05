@@ -7226,8 +7226,15 @@ static void LtRenderTickBody() {
             LtUpload(f, im);
             shown = fr.seq;
         } else if (shown == ~0u) {   // nothing on the channel yet: show which one feeds it
-            laptimer::RenderCustomIdle(im, f.w, f.h, f.channel);
-            LtUpload(f, im);
+            // unless display_lite.dlo (docs/DISPLAY_LITE.md) is in the game: it draws the face then
+            char name[64];
+            sprintf_s(name, "Local\\FrostModDisplayLite-%lu", GetCurrentProcessId());
+            HANDLE lite = OpenMutexA(SYNCHRONIZE, FALSE, name);
+            if (lite) CloseHandle(lite);
+            else {
+                laptimer::RenderCustomIdle(im, f.w, f.h, f.channel);
+                LtUpload(f, im);
+            }
             shown = 0;
         }
     }

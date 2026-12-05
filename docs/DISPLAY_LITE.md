@@ -85,7 +85,7 @@ bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like
 
 ## 4. Example: the watch on a bike's bar pad
 
-Our square watch (`watch-model\`) has its face on `frost_custom6` and ships as `watch_LOD0.fbx`.
+The example square watch has its face on `frost_custom6` and ships as `watch_LOD0.fbx`.
 To put it on a bike's bar pad:
 
 1. **Open the bike's source blend** and find the steer part (the collection that becomes `steer`,

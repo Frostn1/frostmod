@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <mutex>
+#include <share.h>
 #include <string>
 #include <vector>
 
@@ -306,7 +307,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     g_dir.resize(g_dir.find_last_of('\\') + 1);
     g_save = savePath ? savePath : "";
     if (!g_save.empty() && g_save.back() != '\\') g_save += '\\';
-    fopen_s(&g_log, (g_dir + "display_lite.log").c_str(), "w");
+    g_log = _fsopen((g_dir + "display_lite.log").c_str(), "w", _SH_DENYWR);   // readable while the game runs
     if (FrostModHere()) {
         g_yield = true;
         Log("FrostMod is in this game: it draws the frost_custom screens, display-lite stands down");

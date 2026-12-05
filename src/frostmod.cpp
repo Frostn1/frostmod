@@ -6815,37 +6815,6 @@ static uint8_t* DfView() {
     return g_dfView;
 }
 
-// The web screen without MXB App: frostmod_display.exe beside this plugin renders a web page on
-// channel 5 and steps aside while MXB App runs, so the block keeps one writer. Started once, off
-// the render thread, the first time the tablet or the floating screen needs channel 5; the job
-// ends it (and its browser) with the game, however the game exits.
-static DWORD WINAPI DisplayHostThread(void*) {
-    char exe[MAX_PATH] = {0};
-    GetModuleFileNameA(g_selfModule, exe, sizeof(exe));
-    char* slash = strrchr(exe, '\\');
-    if (!slash) return 0;
-    strcpy_s(slash + 1, exe + sizeof(exe) - (slash + 1), "frostmod_display.exe");
-    if (GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES) return 0;
-    HANDLE job = CreateJobObjectA(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
-    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit))) return 0;
-    STARTUPINFOA si = {sizeof(si)};
-    PROCESS_INFORMATION pi = {};
-    // Suspended until it is in the job, so no browser process it starts can escape it.
-    if (!CreateProcessA(exe, nullptr, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
-        Log("[display] web screen not started: error %lu", GetLastError());
-        return 0;
-    }
-    if (AssignProcessToJobObject(job, pi.hProcess)) ResumeThread(pi.hThread);
-    else TerminateProcess(pi.hProcess, 0);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    // `job` stays open: the game's exit closes it, and that ends the helper.
-    Log("[display] web screen started (pid %lu)", pi.dwProcessId);
-    return 0;
-}
-
 // One face's pixels (row 0 = image top) into its texture and every mip we saw. The GPU makes
 // the mips when it can: box-filtering a 1024x1024 face on the CPU took the render thread
 // milliseconds for every new display frame.
@@ -7170,10 +7139,34 @@ static void LtRenderTickBody() {
         customSeq.swap(keep);
     }
     const bool builtinDue = key != lastKey || faceSetChanged;
+    // The web screen without MXB App: frostmod_display.exe beside this plugin renders a web page on
+    // channel 5 and steps aside while MXB App runs, so the block keeps one writer. Started once, the
+    // first time the tablet or the floating screen needs channel 5, in a job that ends it (and its
+    // browser) with the game, however the game exits.
     static bool hostStarted = false;
     if (!hostStarted && (g_scrOn.load() || g_tabOn.load())) {
         hostStarted = true;
-        if (HANDLE t = CreateThread(nullptr, 0, DisplayHostThread, nullptr, 0, nullptr)) CloseHandle(t);
+        char exe[MAX_PATH] = {0};
+        GetModuleFileNameA(g_selfModule, exe, sizeof(exe));
+        char* slash = strrchr(exe, '\\');
+        if (slash) strcpy_s(slash + 1, exe + sizeof(exe) - (slash + 1), "frostmod_display.exe");
+        HANDLE job = slash && GetFileAttributesA(exe) != INVALID_FILE_ATTRIBUTES ? CreateJobObjectA(nullptr, nullptr) : nullptr;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        STARTUPINFOA si = {sizeof(si)};
+        PROCESS_INFORMATION pi = {};
+        // Suspended until it is in the job, so no browser process it starts can escape it. `job`
+        // stays open: the game's exit closes it, and that ends the helper.
+        if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)) &&
+            CreateProcessA(exe, nullptr, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+            if (AssignProcessToJobObject(job, pi.hProcess)) ResumeThread(pi.hThread);
+            else TerminateProcess(pi.hProcess, 0);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            Log("[display] web screen started (pid %lu)", pi.dwProcessId);
+        } else if (job) {
+            Log("[display] web screen not started: error %lu", GetLastError());
+        }
     }
     uint8_t* dview = customSeq.empty() && !g_scrOn.load() ? nullptr : DfView();
 

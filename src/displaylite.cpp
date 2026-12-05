@@ -115,6 +115,7 @@ struct Face {
     int    w = 0, h = 0, levels = 1, channel = 0;
     laptimer::Orient o = laptimer::TOP_FIRST;
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
+    uint64_t nextAt = 0;          // an animated screen: next frame due (ms), 30 a second at most
 };
 std::vector<Face> g_faces;
 bool g_yield = false;   // FrostMod is in the game: it draws the faces
@@ -239,11 +240,18 @@ void Frame() {
     SYSTEMTIME t;
     GetLocalTime(&t);
     v.hour = t.wHour, v.minute = t.wMinute;
+    const uint64_t now = GetTickCount64();
+    v.t = double(now % 86400000ull) / 1000.0;
 
     static Image canvas;
     bool bound = false;
     for (Face& f : g_faces) {
-        displaylite::Draw(canvas, cfg.spec[f.channel], v);
+        const displaylite::Spec& spec = cfg.spec[f.channel];
+        if (spec.animated()) {
+            if (now < f.nextAt) continue;
+            f.nextAt = now + 33;
+        }
+        displaylite::Draw(canvas, spec, v);
         if (canvas.px == f.shown) continue;
         if (!bound) {
             GLint pbo = 0;   // the game has an unpack buffer bound: try next frame
@@ -354,6 +362,7 @@ __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float 
     g_laps.on_sample(time, pos);
     QueryPerformanceCounter(&g_sampleAt);
     g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
+    if (size >= 148) std::memcpy(&g_tele.throttle, (const uint8_t*)data + 144, 4);   // SPluginsBikeData_t::m_fThrottle
 }
 
 __declspec(dllexport) void RunLap(void* data, int size) {

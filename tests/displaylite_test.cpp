@@ -30,6 +30,14 @@ static int Count(const Image& im, Rgba c, int y0 = 0, int y1 = -1) {
     return n;
 }
 
+static double Mean(const Image& im, int y0, int y1) {
+    double sum = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = 0; x < im.w; ++x)
+            for (int i = 0; i < 3; ++i) sum += im.px[(size_t(y) * im.w + x) * 4 + i];
+    return sum / (3.0 * im.w * (y1 - y0));
+}
+
 int main() {
     // The ini: sections per channel, case and comments ignored, colours as hex.
     {
@@ -51,6 +59,47 @@ int main() {
         CHECK(c.spec[2].preset == P_WATCH && c.spec[2].widget == W_RPM && c.spec[2].cw == 0,
               "a bad value keeps the default, the good line still counts");
         CHECK(bad == "preset=dash\n[channel9]\npreset=dahs\ncanvas=5x5\n", "every bad line named: %s", bad.c_str());
+    }
+
+    // Liveries: glow and flames read from the ini, at the 512 x 256 display size.
+    {
+        std::string bad;
+        const Config c = Parse("[channel7]\npreset=glow\nbands=5\n[channel8]\npreset=flames\n[channel1]\nbands=0\n", &bad);
+        CHECK(c.spec[7].preset == P_GLOW && c.spec[7].bands == 5 && c.spec[7].width() == 512 && c.spec[7].height() == 256,
+              "glow read");
+        CHECK(c.spec[8].preset == P_FLAMES && c.spec[8].animated(), "flames read");
+        CHECK(bad == "bands=0\n", "bands out of range flagged: %s", bad.c_str());
+    }
+    {
+        Spec s;
+        s.preset = P_FLAMES;
+        Values v;
+        v.redline = 12000, v.t = 3.0;
+        Image idle, high;
+        v.rpm = 1800, v.throttle = 0.1f;
+        Draw(idle, s, v);
+        v.rpm = 11500, v.throttle = 0.6f;
+        Draw(high, s, v);
+        const int lowLit = idle.w * idle.h - Count(idle, s.bg), highLit = high.w * high.h - Count(high, s.bg);
+        CHECK(highLit > lowLit * 2, "flames reach further with the rpm: %d vs %d", highLit, lowLit);
+        const Rgba boost{170, 220, 255, 255};
+        CHECK(Count(high, boost) == 0, "no blue core part throttle");
+        v.throttle = 1.0f;
+        Draw(high, s, v);
+        CHECK(Count(high, boost) > 0, "flat out the core turns blue");
+    }
+    {
+        Spec s;
+        s.preset = P_GLOW;
+        s.bands = 2;
+        Values v;
+        Image a, b;
+        Draw(a, s, v);
+        v.t = 0.4;
+        Draw(b, s, v);
+        CHECK(a.px != b.px, "the glow moves with time");
+        CHECK(Mean(a, 0, 2) * 3 < Mean(a, 60, 68), "each band: dim at its edges, lit along the tube: %.1f vs %.1f",
+              Mean(a, 0, 2), Mean(a, 60, 68));
     }
 
     // Tenths are cut, like the game's HUD: 68.49 is 1:08.4, never 1:08.5.

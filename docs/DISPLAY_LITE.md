@@ -66,9 +66,10 @@ text = FF3030
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen | `watch` |
+| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`glow`: a neon tube along outline ribbons (livery)<br>`flames`: flames from the front edge of a panel, longer with the rpm, hotter with the throttle (livery) | `watch` |
+| `bands` | `glow`: how many outline ribbons share the texture, 1 to 16 | `1` |
 | `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
-| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, others `256x128` |
+| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, glow and flames `512x256`, others `256x128` |
 | `units` | `kmh`, `mph` | `kmh` |
 | `background` | hex colour | `000000` |
 | `text` | hex colour: the main value | `FFFFFF` |
@@ -82,6 +83,32 @@ written to `plugins\display_lite.log`.
 PB is the rider's best valid lap ever on this track with this bike, kept in
 `plugins\display_lite_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
 bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
+
+## Liveries: glow and flames
+
+The two livery presets animate a part of the bodywork instead of showing numbers. Give the part
+its own thin copy of the plastic (a panel 2 to 3 mm off the shroud, or a ribbon 10 mm wide along
+an edge) with the template as its texture. The plugin redraws them 30 times a second.
+
+- **flames:** UV the panel as seen from the side, the front edge of the panel at the left of the
+  image (u = 0) and its top at the top. Both sides can share the texture. `accent1` is the yellow,
+  `accent2` the orange, `text` the white core, `background` the panel colour.
+- **glow:** one ribbon per outline, each in its own horizontal band of the image, top to bottom
+  in order, `bands` saying how many. In a band the plastic's edge is at the top and u runs once
+  round the outline. The tube flows from `accent1` to `accent2`.
+
+```ini
+[channel7]
+preset = glow
+bands = 5
+accent1 = 00E5FF
+accent2 = FF2BD6
+
+[channel8]
+preset = flames
+accent1 = FFD21A
+accent2 = FF4A00
+```
 
 ## 4. Example: the watch on a bike's bar pad
 

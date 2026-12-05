@@ -8,11 +8,13 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "laptimer.h"
 
@@ -21,7 +23,7 @@ namespace displaylite {
 using laptimer::Image;
 using laptimer::Rgba;
 
-enum Preset { P_WATCH, P_DASH, P_SINGLE };
+enum Preset { P_WATCH, P_DASH, P_SINGLE, P_GLOW, P_FLAMES };
 enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK };
 
 /// One channel's screen, from its [channel<n>] section.
@@ -29,10 +31,12 @@ struct Spec {
     Preset preset = P_WATCH;
     Widget widget = W_LAP;   // preset = single only
     int    cw = 0, ch = 0;   // canvas; 0 = the preset's own
+    int    bands = 1;        // preset = glow: outline loops, one horizontal band each
     bool   mph = false;
     Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
-    int width() const { return cw > 0 ? cw : preset == P_WATCH ? 232 : 256; }
-    int height() const { return ch > 0 ? ch : preset == P_WATCH ? 256 : 128; }
+    bool animated() const { return preset == P_GLOW || preset == P_FLAMES; }
+    int width() const { return cw > 0 ? cw : preset == P_WATCH ? 232 : animated() ? 512 : 256; }
+    int height() const { return ch > 0 ? ch : preset == P_WATCH || animated() ? 256 : 128; }
 };
 
 struct Config {
@@ -89,6 +93,8 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
             if (v == "watch") s.preset = P_WATCH;
             else if (v == "dash") s.preset = P_DASH;
             else if (v == "single") s.preset = P_SINGLE;
+            else if (v == "glow") s.preset = P_GLOW;
+            else if (v == "flames") s.preset = P_FLAMES;
             else ok = false;
         } else if (k == "widget") {
             static const char* names[] = {"lap", "last", "pb", "avg", "rpm", "speed", "gear", "clock"};
@@ -98,6 +104,9 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
         } else if (k == "canvas") {
             ok = std::sscanf(v.c_str(), "%dx%d", &s.cw, &s.ch) == 2 && s.cw >= 16 && s.ch >= 16 && s.cw <= 2048 && s.ch <= 2048;
             if (!ok) s.cw = s.ch = 0;
+        } else if (k == "bands") {
+            ok = std::sscanf(v.c_str(), "%d", &s.bands) == 1 && s.bands >= 1 && s.bands <= 16;
+            if (!ok) s.bands = 1;
         } else if (k == "units") {
             ok = v == "kmh" || v == "mph";
             s.mph = v == "mph";
@@ -116,6 +125,8 @@ struct Values {
     double live = -1, last = -1, pb = -1, avg = -1;   // seconds
     int    rpm = 0, gear = 0, redline = 0, shift = 0;
     float  speed = -1;                                // m/s
+    float  throttle = 0;                              // 0..1
+    double t = 0;                                     // seconds, drives the livery animations
     int    hour = -1, minute = -1;
 };
 
@@ -204,6 +215,94 @@ inline std::string Value(Widget w, const Values& v, bool mph) {
     }
 }
 
+inline double Frac(double x) { return x - std::floor(x); }
+
+inline uint8_t Byte(double x) { return uint8_t(x <= 0 ? 0 : x >= 255 ? 255 : x + 0.5); }
+
+/// Smooth value noise in [0, 1].
+inline double Noise(double x, double y) {
+    auto h = [](int i, int j) {
+        uint32_t n = uint32_t(i) * 374761393u + uint32_t(j) * 668265263u;
+        n = (n ^ (n >> 13)) * 1274126177u;
+        return double((n ^ (n >> 16)) & 0xffff) / 65535.0;
+    };
+    const int i = int(std::floor(x)), j = int(std::floor(y));
+    double fx = x - i, fy = y - j;
+    fx = fx * fx * (3 - 2 * fx), fy = fy * fy * (3 - 2 * fy);
+    const double a = h(i, j) + (h(i + 1, j) - h(i, j)) * fx, b = h(i, j + 1) + (h(i + 1, j + 1) - h(i, j + 1)) * fx;
+    return a + (b - a) * fy;
+}
+
+/// A neon tube along each outline loop: one horizontal band per loop, the plastic's edge at the band
+/// top, u round the loop. It breathes, a bright pulse runs round it, and the colour flows from accent1
+/// to accent2 and back along its length.
+inline void Glow(Image& im, const Spec& s, const Values& v) {
+    const int W = im.w, H = im.h, n = s.bands;
+    const double kPi = 3.14159265358979, breathe = 0.62 + 0.38 * std::sin(2 * kPi * 0.8 * v.t);
+    std::vector<double> lit(W), mix(W);
+    for (int k = 0; k < n; ++k) {
+        const double head = Frac(0.28 * v.t + k * 0.37);
+        for (int x = 0; x < W; ++x) {
+            const double u = (x + 0.5) / W, d = Frac(u - head + 1.0), back = d > 0.5 ? 1 - d : d;
+            lit[x] = breathe + 1.4 * std::exp(-(back * back) / (0.07 * 0.07));
+            mix[x] = 0.5 + 0.5 * std::sin(2 * kPi * (2 * u - 0.18 * v.t));
+        }
+        const int y0 = k * H / n, y1 = (k + 1) * H / n;
+        for (int y = y0; y < y1; ++y) {
+            const double a = (y - y0 + 0.5) / (y1 - y0) - 0.5;
+            const double tube = std::exp(-(a * a) / (0.2 * 0.2)) + 0.35 * std::exp(-(a * a) / (0.5 * 0.5));
+            uint8_t* p = &im.px[size_t(y) * W * 4];
+            for (int x = 0; x < W; ++x, p += 4) {
+                const double e = tube * lit[x], m = mix[x], on = e > 1 ? 1 : e, hot = e > 0.95 ? (e - 0.95) * 0.9 : 0;
+                const double c[3] = {s.accent1.r + (s.accent2.r - s.accent1.r) * m, s.accent1.g + (s.accent2.g - s.accent1.g) * m,
+                                     s.accent1.b + (s.accent2.b - s.accent1.b) * m};
+                const double bg[3] = {double(s.bg.r), double(s.bg.g), double(s.bg.b)};
+                for (int i = 0; i < 3; ++i) p[i] = Byte(bg[i] * (1 - on) + c[i] * on + 255 * hot);
+                p[3] = 255;
+            }
+        }
+    }
+}
+
+/// Flames streaming back from the front edge (u = 0) of a side panel. They reach further with the
+/// rpm and flicker faster and burn hotter with the throttle; flat out the core turns blue-white.
+inline void Flames(Image& im, const Spec& s, const Values& v) {
+    const int W = im.w, H = im.h;
+    const double kPi = 3.14159265358979;
+    const double rev = v.redline > 0 ? double(v.rpm) / v.redline : 0, r = rev < 0 ? 0 : rev > 1 ? 1 : rev;
+    const double thr = v.throttle < 0 ? 0 : v.throttle > 1 ? 1 : v.throttle;
+    const double reach = 0.22 + 0.78 * r, speed = 1.2 + 5.0 * thr, t = v.t * speed;
+    // heat 0 (the tip) .. 1 (the root) -> colour: bg, accent2 darkened, accent2, accent1, the core
+    const Rgba core = thr > 0.85 ? Rgba{170, 220, 255, 255} : s.text;
+    const Rgba stops[5] = {s.bg, Rgba{uint8_t(s.accent2.r * 0.55), uint8_t(s.accent2.g * 0.35), uint8_t(s.accent2.b * 0.35), 255},
+                           s.accent2, s.accent1, core};
+    uint8_t lut[256][3];
+    for (int i = 0; i < 256; ++i) {
+        const double h = i / 255.0 * 4;
+        const int a = int(h) > 3 ? 3 : int(h);
+        const double f = h - a;
+        const Rgba& c0 = stops[a];
+        const Rgba& c1 = stops[a + 1];
+        lut[i][0] = Byte(c0.r + (c1.r - c0.r) * f), lut[i][1] = Byte(c0.g + (c1.g - c0.g) * f), lut[i][2] = Byte(c0.b + (c1.b - c0.b) * f);
+    }
+    const double glow = 0.75 + 0.25 * thr;
+    for (int y = 0; y < H; ++y) {
+        const double vv = (y + 0.5) / H;
+        const double tongue = 0.5 + 0.5 * std::cos(2 * kPi * (vv * 3.2 + 0.11 * t + 0.15 * std::sin(0.7 * t)));
+        const double len = reach * (0.3 + 0.7 * std::pow(tongue, 1.6)) * (0.8 + 0.35 * Noise(vv * 8, t * 1.3));
+        uint8_t* p = &im.px[size_t(y) * W * 4];
+        for (int x = 0; x < W; ++x, p += 4) {
+            const double u = (x + 0.5) / W;
+            const double wob = 0.05 * (Noise(u * 6 - t * 1.8, vv * 10) - 0.5) * (0.4 + u);
+            const double q = (u + wob) / len;
+            double heat = q >= 1 ? 0 : (1 - q) * glow + 0.18 * (Noise(u * 14 - t * 2.4, vv * 16) - 0.5);
+            heat = heat < 0 ? 0 : heat > 1 ? 1 : heat;
+            const uint8_t* c = lut[int(heat * 255)];
+            p[0] = c[0], p[1] = c[1], p[2] = c[2], p[3] = 255;
+        }
+    }
+}
+
 /// The screen, row 0 = image top, at the spec's canvas size.
 inline void Draw(Image& im, const Spec& s, const Values& v) {
     const int W = s.width(), H = s.height();
@@ -227,6 +326,8 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
             Fit(im, Tenths(v.live), sx, r2, W - sx - pad, H - r2 - pad, s.text);
             break;
         }
+        case P_GLOW: Glow(im, s, v); break;
+        case P_FLAMES: Flames(im, s, v); break;
         case P_SINGLE: {  // one widget filling the screen, its name under it
             const int bigH = H * 64 / 100;
             if (s.widget == W_RPM) {

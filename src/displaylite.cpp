@@ -365,6 +365,8 @@ __declspec(dllexport) void RunLap(void* data, int size) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (lap[1] == 0 && lap[2] > 0) g_avg.add(lap[2] / 1000.0);
+        Log("lap %s%s, average %s", displaylite::Tenths(lap[2] / 1000.0).c_str(), lap[1] ? " (invalid)" : "",
+            displaylite::Tenths(g_avg.value()).c_str());
         if (!g_laps.on_lap(data, size)) return;
         key = g_pbKey, pb = g_laps.pb();
     }

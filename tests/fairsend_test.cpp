@@ -185,6 +185,21 @@ int main() {
         CHECK(a[0].pad04 == 0x12345678u, "and so did the field we do not read");
     }
 
+    // ---- the hook site the dinput8 shim checks -------------------------------------
+    {
+        int32_t d = 0;
+        for (int i = 0; i < 4; ++i) d |= (int32_t)((uint32_t)kCallSite[9 + i] << (8 * i));
+        CHECK(kCallSite[8] == 0xe8 && (uintptr_t)((int64_t)kRvaBuilderCallRet + d) == kRvaWriterInit,
+              "the builder's call lands on writer_init");
+        CHECK(kWriterInit[kWriterInitLen - 1] == 0xc3, "writer_init is the whole 16-byte function");
+        // The builder's lea in each build: beta21g's, and beta21f's 0x40 lower with the disp 0x40 larger.
+        const uint8_t lea21g[7] = {0x48, 0x8d, 0x0d, 0xdc, 0xa9, 0x73, 0x00};
+        const uint8_t lea21f[7] = {0x48, 0x8d, 0x0d, 0x1c, 0xaa, 0x73, 0x00};
+        CHECK(LeaTarget(lea21g, kRvaCandidatesLea) == kRvaCandidates, "beta21g lea names the candidates");
+        CHECK(LeaTarget(lea21f, kRvaCandidatesLea - kBeta21fShift) == kRvaCandidates,
+              "beta21f lea names the same candidates");
+    }
+
     if (g_failures == 0) std::printf("fairsend_test: all checks passed\n");
     else                 std::printf("fairsend_test: %d FAILURE(S)\n", g_failures);
     return g_failures == 0 ? 0 : 1;

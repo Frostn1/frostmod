@@ -515,7 +515,7 @@ void Upload(const Face& f, const Image& canvas) {
 // fraction between them, then its mips made: smooth at any frame rate. The CPU path (Upload) cost
 // ~10 ms a frame for a 1024 paint with mips (LtBlit in frostmod measured the same). False = the
 // face can't be drawn into (a compressed format): the caller uploads whole frames instead.
-static int g_paintUpdates = 0, g_paintGpuN = 0;
+static int g_paintUpdates = 0, g_paintGpuN = 0, g_screenUploads = 0;
 static double g_paintMs = 0, g_paintGpuMs = 0;   // CPU time in Frame, GPU time from a timer query
 
 bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
@@ -865,9 +865,9 @@ void Frame() {
     ++frames;
     if (GetTickCount64() - rateFrom >= 10000) {
         const double s = (GetTickCount64() - rateFrom) / 1000.0;
-        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms CPU + %.3f ms GPU each, top speed %.0f km/h", frames / s, g_paintUpdates / s,
-            g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0, g_paintGpuN ? g_paintGpuMs / g_paintGpuN : 0.0, g_topKmh);
-        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0, g_paintGpuN = 0, g_paintGpuMs = 0, g_topKmh = 0;
+        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms CPU + %.3f ms GPU each, screens %.0f uploads a second, top speed %.0f km/h", frames / s, g_paintUpdates / s,
+            g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0, g_paintGpuN ? g_paintGpuMs / g_paintGpuN : 0.0, g_screenUploads / s, g_topKmh);
+        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0, g_paintGpuN = 0, g_paintGpuMs = 0, g_screenUploads = 0, g_topKmh = 0;
     }
     {
         std::lock_guard<std::mutex> lk(g_mu);   // before the early return: the stock-paint run logs its speed too
@@ -1075,13 +1075,14 @@ void Frame() {
         f.glow = spec.glow;
         if (spec.animated()) {
             if (now < f.nextAt) continue;
-            f.nextAt = now + 33;
+            f.nextAt = (std::max)(f.nextAt + 33, now);   // due times step from the last one: frame lateness doesn't add up below 30 a second
         }
         if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
         else animate::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
         if (!begin()) return;
         Upload(f, canvas);
+        ++g_screenUploads;
         f.shown = canvas.px;
     }
     if (bound) {

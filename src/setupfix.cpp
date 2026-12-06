@@ -6,22 +6,28 @@
 // the server start-up (event 45) instead. So frostserver.dlo cannot reach a dedicated server.
 // mxbikes.exe does import DINPUT8.dll (DirectInput8Create, one function), and Windows looks for
 // it beside the exe first. This file is that dinput8.dll: it forwards DirectInput8Create to the
-// system's dinput8.dll untouched, and in a -dedicated process it installs the setup guard
-// (setupguard.h) and nothing else.
+// system's dinput8.dll untouched, and in a -dedicated process it installs FrostServer's server
+// fixes: the setup guard (setupguard.h), the rejoin fix (serverrejoin.h), the rider-info crash
+// guard (sessionguards.h, riderinfo) and fair send (fairsend.h).
 //
 // In a normal game (no -dedicated) it does nothing but forward. FrostMod covers players who host
 // from the game, since the game does load plugins.
 //
-// The hooks go in from a background thread once the game's code matches beta21f byte for byte
-// (the exe's code is not final while DllMain runs). On any other build it logs that and stays
-// out. The log is setupfix.log beside this file, rewritten each start.
+// The hooks go in from a background thread once the game's code is final (it is not while
+// DllMain runs). Each fix checks its own bytes against beta21g and beta21f and goes in only on
+// an exact match; on any other build it logs that and stays out. The log is setupfix.log beside
+// this file, rewritten each start.
 #include <windows.h>
+#include <intrin.h>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 #include "MinHook.h"
+#include "fairsend.h"
+#include "serverrejoin.h"
+#include "sessionguards.h"
 #include "setupguard.h"
 #include "version.h"
 
@@ -66,12 +72,17 @@ bool IsMxBikes() {
     return _stricmp(leaf ? leaf + 1 : exe, "mxbikes.exe") == 0;
 }
 
-bool CodeIs(uintptr_t base, uintptr_t rva, const uint8_t* want, size_t n) {
+bool ReadCode(uintptr_t base, uintptr_t rva, void* out, size_t n) {
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
     if (rva + n > nt->OptionalHeader.SizeOfImage) return false;
-    __try { return memcmp(reinterpret_cast<const void*>(base + rva), want, n) == 0; }
+    __try { memcpy(out, reinterpret_cast<const void*>(base + rva), n); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool CodeIs(uintptr_t base, uintptr_t rva, const uint8_t* want, size_t n) {
+    uint8_t got[64];
+    return n <= sizeof(got) && ReadCode(base, rva, got, n) && memcmp(got, want, n) == 0;
 }
 
 // ---- the guard (same rule as FrostServer / FrostMod, setupguard.h) -----------------------
@@ -132,21 +143,18 @@ int GuardSetupJob(int world, const uint8_t* setup) {
     return rc;
 }
 
-DWORD WINAPI InstallThread(void*) {
-    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+bool SetupMatches(uintptr_t base) {
     using namespace setupguard;
-    // Wait for the game's code to be final, then require beta21f's exact bytes (up to 60 s).
-    bool match = false;
-    for (int i = 0; i < 600 && !match; ++i) {
-        match = CodeIs(base, kRvaValidator, kValidator, kValidatorLen) &&
-                CodeIs(base, kRvaSetupJob, kSetupJob, kSetupJobLen);
-        if (!match) Sleep(100);
+    return CodeIs(base, kRvaValidator, kValidator, kValidatorLen) &&
+           CodeIs(base, kRvaSetupJob, kSetupJob, kSetupJobLen);
+}
+
+void InstallSetupGuard(uintptr_t base) {
+    using namespace setupguard;
+    if (!SetupMatches(base)) {
+        Log("[setup] not applied: this mxbikes.exe is not beta21g (or the setup check moved). Nothing patched.");
+        return;
     }
-    if (!match) {
-        Log("[setup] not applied: this mxbikes.exe is not beta21f (or the setup check moved). Nothing patched.");
-        return 0;
-    }
-    if (MH_Initialize() != MH_OK) { Log("[setup] not applied: MinHook init failed"); return 0; }
     void* v = reinterpret_cast<void*>(base + kRvaValidator);
     void* j = reinterpret_cast<void*>(base + kRvaSetupJob);
     if (MH_CreateHook(v, reinterpret_cast<void*>(&GuardValidate), reinterpret_cast<void**>(&g_validateOrig)) != MH_OK ||
@@ -156,11 +164,211 @@ DWORD WINAPI InstallThread(void*) {
         MH_DisableHook(j);
         Log("[setup] not applied: could not hook +0x%llX / +0x%llX", (unsigned long long)kRvaValidator,
             (unsigned long long)kRvaSetupJob);
-        return 0;
+        return;
     }
     Log("[setup] on: a setup the game rejects is re-checked field by field; only a tyre size checked "
         "against an empty size list on this server is let through (hooks at +0x%llX, +0x%llX)",
         (unsigned long long)kRvaValidator, (unsigned long long)kRvaSetupJob);
+}
+
+bool Hook(uintptr_t at, void* detour, void** orig) {
+    void* target = reinterpret_cast<void*>(at);
+    if (MH_CreateHook(target, detour, orig) != MH_OK) return false;
+    if (MH_EnableHook(target) == MH_OK) return true;
+    MH_RemoveHook(target);
+    return false;
+}
+
+// ---- rejoin: a rider who leaves is removed from every screen (serverrejoin.h) ------------
+struct RejoinSites {
+    const char* build;
+    uintptr_t left, remove, walk;
+    const uint8_t *leftBytes, *removeBytes, *walkBytes;
+};
+constexpr RejoinSites kRejoinSites[] = {
+    {"beta21g", serverrejoin::kRvaClientLeft, serverrejoin::kRvaEntityRemove, serverrejoin::kRvaRemoveWalk,
+     serverrejoin::kLeft, serverrejoin::kRemove, serverrejoin::kRemoveWalk},
+    {"beta21f", serverrejoin::kRvaClientLeft21f, serverrejoin::kRvaEntityRemove21f, serverrejoin::kRvaRemoveWalk21f,
+     serverrejoin::kLeft21f, serverrejoin::kRemove21f, serverrejoin::kRemoveWalk21f},
+};
+
+const RejoinSites* FindRejoin(uintptr_t base) {
+    using namespace serverrejoin;
+    for (const auto& s : kRejoinSites)
+        if (CodeIs(base, s.left, s.leftBytes, kLeftLen) && CodeIs(base, s.remove, s.removeBytes, kRemoveLen) &&
+            CodeIs(base, s.walk, s.walkBytes, kRemoveWalkLen) && DecodeTable(s.walkBytes, s.walk) == kRvaEntities)
+            return &s;
+    return nullptr;
+}
+
+using ClientLeftFn   = int (*)(void* client, int reason, int a, int b);
+using EntityRemoveFn = int (*)(int id);
+ClientLeftFn   g_clientLeftOrig = nullptr;
+EntityRemoveFn g_entityRemove   = nullptr;
+uintptr_t      g_entities       = 0;   // VA of record 0's id
+std::atomic<unsigned long long> g_rejoinRemoved{0};
+
+int RejoinClientLeft(void* client, int reason, int a, int b) {
+    const int rc = g_clientLeftOrig(client, reason, a, b);
+    if (!client) return rc;
+    const int32_t id = *reinterpret_cast<const int32_t*>(client);
+    int32_t owned[serverrejoin::kEntities];
+    const int n = serverrejoin::OwnedBy(id, [](int i, int32_t* flag, int32_t* eid, int32_t* owner) {
+        const uint8_t* rec = reinterpret_cast<const uint8_t*>(g_entities + (size_t)i * serverrejoin::kEntityStride);
+        *flag  = *reinterpret_cast<const int32_t*>(rec - 4);
+        *eid   = *reinterpret_cast<const int32_t*>(rec + serverrejoin::kIdAt);
+        *owner = *reinterpret_cast<const int32_t*>(rec + serverrejoin::kOwnerAt);
+        return true;
+    }, owned, serverrejoin::kEntities);
+    int removed = 0;
+    for (int i = 0; i < n; ++i)
+        if (g_entityRemove(owned[i]) == 0) ++removed;
+    if (removed) {
+        const unsigned long long total = g_rejoinRemoved.fetch_add((unsigned)removed) + removed;
+        if (ShouldLog(total))
+            Log("[rejoin] client %d left (reason %d): removed %d rider entit%s from every screen (%llu so far)",
+                id, reason, removed, removed == 1 ? "y" : "ies", total);
+    }
+    return rc;
+}
+
+void InstallRejoin(uintptr_t base) {
+    const RejoinSites* s = FindRejoin(base);
+    if (!s) {
+        Log("[rejoin] not applied: the departure code is neither beta21g's nor beta21f's. Nothing patched.");
+        return;
+    }
+    g_entities = base + serverrejoin::kRvaEntities;
+    g_entityRemove = reinterpret_cast<EntityRemoveFn>(base + s->remove);
+    if (!Hook(base + s->left, reinterpret_cast<void*>(&RejoinClientLeft), reinterpret_cast<void**>(&g_clientLeftOrig))) {
+        Log("[rejoin] not applied: could not hook +0x%llX", (unsigned long long)s->left);
+        return;
+    }
+    Log("[rejoin] on (%s): a rider who leaves is removed from every client's track, not just the rider "
+        "list (hook at +0x%llX)", s->build, (unsigned long long)s->left);
+}
+
+// ---- rider info: the host-side crash at +0x7A860 (sessionguards.h, riderinfo) -------------
+struct RiderInfoSites {
+    const char* build;
+    uintptr_t fn;
+    const uint8_t *fnBytes, *caseBytes;
+};
+constexpr RiderInfoSites kRiderInfoSites[] = {
+    {"beta21g", sessionguards::riderinfo::kRvaFn, sessionguards::riderinfo::kFn, sessionguards::riderinfo::kCase},
+    {"beta21f", sessionguards::riderinfo::kRvaFn21f, sessionguards::riderinfo::kFn21f, sessionguards::riderinfo::kCase21f},
+};
+
+const RiderInfoSites* FindRiderInfo(uintptr_t base) {
+    using namespace sessionguards::riderinfo;
+    // The dispatcher's table must send job 0x27A to the case we check.
+    uint8_t entry[4];
+    if (!ReadCode(base, kRvaJumpTable + 4 * kJob, entry, sizeof(entry)) ||
+        (uint32_t)sessionguards::Disp32(entry) != (uint32_t)kRvaCase)
+        return nullptr;
+    for (const auto& s : kRiderInfoSites)
+        if (CodeIs(base, s.fn, s.fnBytes, kFnLen) && CodeIs(base, kRvaCase, s.caseBytes, kCaseLen) &&
+            CodeIs(base, kRvaCaller, kCaller, kCallerLen))
+            return &s;
+    return nullptr;
+}
+
+using RiderInfoFn = int (*)(int id, void* out);
+RiderInfoFn g_riderInfoOrig = nullptr;
+std::atomic<unsigned long long> g_riderInfoCleared{0};
+
+int GuardRiderInfo(int id, void* out) {
+    const int rc = g_riderInfoOrig(id, out);
+    if (!sessionguards::riderinfo::ShouldClear(rc, out)) return rc;
+    memset(out, 0, sessionguards::riderinfo::kOutBytes);
+    const unsigned long long n = g_riderInfoCleared.fetch_add(1) + 1;
+    if (ShouldLog(n))
+        Log("[guard] rider %d asked about is not in the list; answered empty instead of the crash at "
+            "mxbikes.exe+0x7A860 (%llu so far)", id, n);
+    return rc;
+}
+
+void InstallRiderInfo(uintptr_t base) {
+    const RiderInfoSites* s = FindRiderInfo(base);
+    if (!s) {
+        Log("[guard] rider-info guard not applied: the bytes are neither beta21g's nor beta21f's. Nothing patched.");
+        return;
+    }
+    if (!Hook(base + s->fn, reinterpret_cast<void*>(&GuardRiderInfo), reinterpret_cast<void**>(&g_riderInfoOrig))) {
+        Log("[guard] rider-info guard not applied: could not hook +0x%llX", (unsigned long long)s->fn);
+        return;
+    }
+    Log("[guard] on (%s): details asked for a rider who is not in the list come back empty (the crash at "
+        "+0x%llX)", s->build, (unsigned long long)sessionguards::riderinfo::kRvaFault);
+}
+
+// ---- fair send: keeping a starved rider in the packet (fairsend.h) -----------------------
+// beta21g's sites, or beta21f's 0x40 lower; nothing else.
+bool FairSendAt(uintptr_t base, uintptr_t shift) {
+    using namespace fairsend;
+    uint8_t lea[7];
+    return CodeIs(base, kRvaWriterInit - shift, kWriterInit, kWriterInitLen) &&
+           CodeIs(base, kRvaBuilderCallRet - shift - kCallSiteLen, kCallSite, kCallSiteLen) &&
+           ReadCode(base, kRvaCandidatesLea - shift, lea, sizeof(lea)) && lea[0] == 0x48 && lea[1] == 0x8d &&
+           (lea[2] & 0xC7) == 0x05 && LeaTarget(lea, kRvaCandidatesLea - shift) == kRvaCandidates;
+}
+
+using WriterInitFn = void* (*)(void*, void*, int);
+WriterInitFn g_writerInitOrig = nullptr;
+uintptr_t    g_builderRet = 0;
+uintptr_t    g_candidates = 0;
+std::atomic<bool> g_fairSaid{false};
+
+void* FairWriterInit(void* w, void* buf, int cap) {
+    if ((uintptr_t)_ReturnAddress() == g_builderRet) {
+        auto* recs = reinterpret_cast<fairsend::Record*>(g_candidates);
+        const int n = fairsend::CountFilled(recs, (int)fairsend::kMaxRecords);
+        // Said once: this runs about thirty times a second per rider.
+        if (fairsend::Promote(recs, n, fairsend::kPromoteAtTicks) && !g_fairSaid.exchange(true))
+            Log("[fairsend] this server is starving riders on a full gate; keeping them drawn from here on");
+    }
+    return g_writerInitOrig(w, buf, cap);
+}
+
+void InstallFairSend(uintptr_t base) {
+    using namespace fairsend;
+    uintptr_t shift;
+    if (FairSendAt(base, 0)) shift = 0;
+    else if (FairSendAt(base, kBeta21fShift)) shift = kBeta21fShift;
+    else {
+        Log("[fairsend] not applied: the packet builder is neither beta21g's nor beta21f's. Nothing patched.");
+        return;
+    }
+    g_builderRet = base + kRvaBuilderCallRet - shift;
+    g_candidates = base + kRvaCandidates;
+    if (!Hook(base + kRvaWriterInit - shift, reinterpret_cast<void*>(&FairWriterInit),
+              reinterpret_cast<void**>(&g_writerInitOrig))) {
+        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)(kRvaWriterInit - shift));
+        return;
+    }
+    Log("[fairsend] on (%s): a rider silent for %d ticks goes to the front of the next packet (their game "
+        "gives up at %d)", shift ? "beta21f" : "beta21g", kPromoteAtTicks, kCliffTicks);
+}
+
+DWORD WINAPI InstallThread(void*) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+    // The exe's code is not final while DllMain runs. Wait until one known site shows up (up to
+    // 60 s); each fix then checks its own bytes and stays out on a build it does not know.
+    bool ready = false;
+    for (int i = 0; i < 600 && !ready; ++i) {
+        ready = SetupMatches(base) || FindRejoin(base) || FindRiderInfo(base) || FairSendAt(base, 0) ||
+                FairSendAt(base, fairsend::kBeta21fShift);
+        if (!ready) Sleep(100);
+    }
+    if (!ready) {
+        Log("not applied: this mxbikes.exe is neither beta21g nor beta21f. Nothing patched.");
+        return 0;
+    }
+    if (MH_Initialize() != MH_OK) { Log("not applied: MinHook init failed"); return 0; }
+    InstallSetupGuard(base);
+    InstallRejoin(base);
+    InstallRiderInfo(base);
+    InstallFairSend(base);
     return 0;
 }
 

@@ -962,7 +962,7 @@ static void StartRejoinFix() {
     if (!base) return;
     using namespace serverrejoin;
     if (!CodeIs(base, kRvaClientLeft, kLeft, kLeftLen) || !CodeIs(base, kRvaEntityRemove, kRemove, kRemoveLen) ||
-        !CodeIs(base, kRvaRemoveWalk, kRemoveWalk, kRemoveWalkLen) || DecodeTable(kRemoveWalk) != kRvaEntities) {
+        !CodeIs(base, kRvaRemoveWalk, kRemoveWalk, kRemoveWalkLen) || DecodeTable(kRemoveWalk, kRvaRemoveWalk) != kRvaEntities) {
         Log("[rejoin] not applied: the departure code is not the beta21e we know (game updated?)");
         return;
     }
@@ -1112,9 +1112,6 @@ static void StartSetupGuard() {
         (unsigned long long)kRvaSetupJob);
 }
 
-constexpr uintptr_t kRvaWriterInit = 0x2837F0;   // writer_init(w, buf, cap)
-constexpr uintptr_t kRvaBuilderCallRet = 0x29D710;  // the instruction after the builder's call
-
 using WriterInitFn = void* (*)(void*, void*, int);
 static WriterInitFn g_writerInitOrig = nullptr;
 static uintptr_t    g_gameBase       = 0;
@@ -1127,7 +1124,7 @@ static std::atomic<unsigned long long> g_fairPasses{0};
 
 static void* FairWriterInit(void* w, void* buf, int cap) {
     if (g_fairOn.load(std::memory_order_relaxed) &&
-        (uintptr_t)_ReturnAddress() == g_gameBase + kRvaBuilderCallRet) {
+        (uintptr_t)_ReturnAddress() == g_gameBase + fairsend::kRvaBuilderCallRet) {
         auto* recs = reinterpret_cast<fairsend::Record*>(g_gameBase + fairsend::kRvaCandidates);
         const int n = fairsend::CountFilled(recs, (int)fairsend::kMaxRecords);
         const int moved = fairsend::Promote(recs, n, g_fairTicks.load(std::memory_order_relaxed));
@@ -1169,10 +1166,10 @@ static void StartFairSend() {
     if (!g_gameBase) { Log("[fairsend] not applied: no module base"); return; }
 
     if (!MinHookReady()) { Log("[fairsend] not applied: MinHook init failed"); return; }
-    void* target = reinterpret_cast<void*>(g_gameBase + kRvaWriterInit);
+    void* target = reinterpret_cast<void*>(g_gameBase + fairsend::kRvaWriterInit);
     if (MH_CreateHook(target, reinterpret_cast<void*>(&FairWriterInit),
                       reinterpret_cast<void**>(&g_writerInitOrig)) != MH_OK) {
-        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)kRvaWriterInit);
+        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)fairsend::kRvaWriterInit);
         return;
     }
     if (MH_EnableHook(target) != MH_OK) {

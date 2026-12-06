@@ -44,6 +44,8 @@
 #ifndef FROSTSERVER_EXE
 #include <intrin.h>     // _ReturnAddress: which call site reached our writer_init detour
 #include "MinHook.h"
+#include "hookutil.h"
+#include "offsets.h"
 #endif
 
 #include "fairsend.h"   // the promotion rule, and the game's candidate-list layout
@@ -912,14 +914,10 @@ static uintptr_t MxbBase(const char* tag) {
         Log("[%s] not applied: host is '%s', the offsets are MX Bikes'", tag, leaf);
         return 0;
     }
-    return reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-}
-
-static bool CodeIs(uintptr_t base, uintptr_t rva, const uint8_t* want, size_t n) {
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (rva + n > nt->OptionalHeader.SizeOfImage) return false;
-    return memcmp(reinterpret_cast<const void*>(base + rva), want, n) == 0;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+    hookutil::SetLog(&Log);
+    hookutil::SetGameContext(base, &GAME_MXB);
+    return base;
 }
 
 // ---- rejoin: a rider who leaves is removed from every screen (serverrejoin.h) -----------
@@ -961,15 +959,19 @@ static void StartRejoinFix() {
     const uintptr_t base = MxbBase("rejoin");
     if (!base) return;
     using namespace serverrejoin;
-    if (!CodeIs(base, kRvaClientLeft, kLeft, kLeftLen) || !CodeIs(base, kRvaEntityRemove, kRemove, kRemoveLen) ||
-        !CodeIs(base, kRvaRemoveWalk, kRemoveWalk, kRemoveWalkLen) || DecodeTable(kRemoveWalk) != kRvaEntities) {
+    using hookutil::Code;
+    using hookutil::CodeMatches;
+    const uint8_t* walk = reinterpret_cast<const uint8_t*>(Code(kRvaRemoveWalk));
+    if (!CodeMatches(kRvaClientLeft, kLeft, kLeftLen) || !CodeMatches(kRvaEntityRemove, kRemove, kRemoveLen) ||
+        !walk || !CodeMatches(kRvaRemoveWalk, kRemoveWalk, kRemoveWalkLen) ||
+        DecodeTable(walk) + (reinterpret_cast<uintptr_t>(walk) - base - kRvaRemoveWalk) != kRvaEntities) {
         Log("[rejoin] not applied: the departure code is not the beta21e we know (game updated?)");
         return;
     }
     if (!MinHookReady()) { Log("[rejoin] not applied: MinHook init failed"); return; }
     g_entities = base + kRvaEntities;
-    g_entityRemove = reinterpret_cast<EntityRemoveFn>(base + kRvaEntityRemove);
-    void* target = reinterpret_cast<void*>(base + kRvaClientLeft);
+    g_entityRemove = reinterpret_cast<EntityRemoveFn>(Code(kRvaEntityRemove));
+    void* target = reinterpret_cast<void*>(Code(kRvaClientLeft));
     if (MH_CreateHook(target, reinterpret_cast<void*>(&RejoinClientLeft),
                       reinterpret_cast<void**>(&g_clientLeftOrig)) != MH_OK ||
         MH_EnableHook(target) != MH_OK) {
@@ -1005,15 +1007,17 @@ static void StartCrashGuards() {
     const uintptr_t base = MxbBase("guard");
     if (!base) return;
     using namespace sessionguards::riderinfo;
-    const uint8_t* entry = reinterpret_cast<const uint8_t*>(base + kRvaJumpTable + 4 * kJob);
-    if (!CodeIs(base, kRvaFn, kFn, kFnLen) || !CodeIs(base, kRvaCase, kCase, kCaseLen) ||
-        !CodeIs(base, kRvaCaller, kCaller, kCallerLen) ||
-        (uint32_t)sessionguards::Disp32(entry) != (uint32_t)kRvaCase) {
+    using hookutil::Code;
+    using hookutil::CodeMatches;
+    const uint8_t* entry = reinterpret_cast<const uint8_t*>(Code(kRvaJumpTable + 4 * kJob));
+    if (!entry || !CodeMatches(kRvaFn, kFn, kFnLen) || !CodeMatches(kRvaCase, kCase, kCaseLen) ||
+        !CodeMatches(kRvaCaller, kCaller, kCallerLen) ||
+        (uint32_t)sessionguards::Disp32(entry) != (uint32_t)(Code(kRvaCase) - base)) {
         Log("[guard] rider-info guard not applied: the bytes are not beta21e's");
         return;
     }
     if (!MinHookReady()) { Log("[guard] not applied: MinHook init failed"); return; }
-    void* target = reinterpret_cast<void*>(base + kRvaFn);
+    void* target = reinterpret_cast<void*>(Code(kRvaFn));
     if (MH_CreateHook(target, reinterpret_cast<void*>(&GuardRiderInfo),
                       reinterpret_cast<void**>(&g_riderInfoOrig)) != MH_OK ||
         MH_EnableHook(target) != MH_OK) {
@@ -1090,14 +1094,14 @@ static void StartSetupGuard() {
     const uintptr_t base = MxbBase("setup");
     if (!base) return;
     using namespace setupguard;
-    if (!CodeIs(base, kRvaValidator, kValidator, kValidatorLen) ||
-        !CodeIs(base, kRvaSetupJob, kSetupJob, kSetupJobLen)) {
+    if (!hookutil::CodeMatches(kRvaValidator, kValidator, kValidatorLen) ||
+        !hookutil::CodeMatches(kRvaSetupJob, kSetupJob, kSetupJobLen)) {
         Log("[setup] not applied: the setup check is not beta21f's (another game build)");
         return;
     }
     if (!MinHookReady()) { Log("[setup] not applied: MinHook init failed"); return; }
-    void* v = reinterpret_cast<void*>(base + kRvaValidator);
-    void* j = reinterpret_cast<void*>(base + kRvaSetupJob);
+    void* v = reinterpret_cast<void*>(hookutil::Code(kRvaValidator));
+    void* j = reinterpret_cast<void*>(hookutil::Code(kRvaSetupJob));
     if (MH_CreateHook(v, reinterpret_cast<void*>(&GuardValidate), reinterpret_cast<void**>(&g_validateOrig)) != MH_OK ||
         MH_CreateHook(j, reinterpret_cast<void*>(&GuardSetupJob), reinterpret_cast<void**>(&g_setupJobOrig)) != MH_OK ||
         MH_EnableHook(v) != MH_OK || MH_EnableHook(j) != MH_OK) {
@@ -1118,6 +1122,7 @@ constexpr uintptr_t kRvaBuilderCallRet = 0x29D710;  // the instruction after the
 using WriterInitFn = void* (*)(void*, void*, int);
 static WriterInitFn g_writerInitOrig = nullptr;
 static uintptr_t    g_gameBase       = 0;
+static uintptr_t    g_builderRet     = 0;   // VA of kRvaBuilderCallRet in this build
 static std::atomic<bool> g_fairOn{false};
 static std::atomic<int>  g_fairTicks{fairsend::kPromoteAtTicks};
 // Promotions are counted rather than logged. This runs about thirty times a second for every
@@ -1127,7 +1132,7 @@ static std::atomic<unsigned long long> g_fairPasses{0};
 
 static void* FairWriterInit(void* w, void* buf, int cap) {
     if (g_fairOn.load(std::memory_order_relaxed) &&
-        (uintptr_t)_ReturnAddress() == g_gameBase + kRvaBuilderCallRet) {
+        (uintptr_t)_ReturnAddress() == g_builderRet) {
         auto* recs = reinterpret_cast<fairsend::Record*>(g_gameBase + fairsend::kRvaCandidates);
         const int n = fairsend::CountFilled(recs, (int)fairsend::kMaxRecords);
         const int moved = fairsend::Promote(recs, n, g_fairTicks.load(std::memory_order_relaxed));
@@ -1156,20 +1161,12 @@ static void StartFairSend() {
     // MX Bikes only. The addresses are that title's, and the same offsets inside GP Bikes or
     // Kart Racing Pro are unrelated code. GetModID() already limits the plugin to MX Bikes,
     // so this is the second lock on the same door rather than the only one.
-    char exe[MAX_PATH] = {0};
-    GetModuleFileNameA(nullptr, exe, sizeof(exe));
-    const char* leaf = strrchr(exe, '\\');
-    leaf = leaf ? leaf + 1 : exe;
-    if (_stricmp(leaf, "mxbikes.exe") != 0) {
-        Log("[fairsend] not applied: host is '%s', the offsets are MX Bikes'", leaf);
-        return;
-    }
-
-    g_gameBase = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-    if (!g_gameBase) { Log("[fairsend] not applied: no module base"); return; }
-
+    g_gameBase = MxbBase("fairsend");
+    if (!g_gameBase) return;
+    g_builderRet = hookutil::Code(kRvaBuilderCallRet);
+    void* target = reinterpret_cast<void*>(hookutil::Code(kRvaWriterInit));
+    if (!g_builderRet || !target) return;
     if (!MinHookReady()) { Log("[fairsend] not applied: MinHook init failed"); return; }
-    void* target = reinterpret_cast<void*>(g_gameBase + kRvaWriterInit);
     if (MH_CreateHook(target, reinterpret_cast<void*>(&FairWriterInit),
                       reinterpret_cast<void**>(&g_writerInitOrig)) != MH_OK) {
         Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)kRvaWriterInit);

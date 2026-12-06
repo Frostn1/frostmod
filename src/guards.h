@@ -14,7 +14,6 @@ using ProtectionCatchFn = void (*)(protection::Kind);
 struct Host {
     LogFn log = nullptr;
     uintptr_t game_base = 0;
-    intptr_t sig_delta = 0;
     const GameOffsets* game = nullptr;
     ProtectionCatchFn protection_catch = nullptr;
 };
@@ -47,9 +46,9 @@ void InstallSessionGuards();
 void Tick();
 
 bool NanRecoverInstall(const uint8_t* sim_step);
-const uint8_t* ResolveSimStep(intptr_t delta, const char* log_tag);
+const uint8_t* ResolveSimStep(const char* log_tag);
 bool InstallSimStepHook(const uint8_t* sim_step, void* detour, void** original);
-bool InstallNanRecoverHook(intptr_t delta);
+bool InstallNanRecoverHook();
 void NanRecoverCheck(int32_t slot, bool before);
 void NanRecoverSetLive(bool live);
 bool NanRecoverLive();

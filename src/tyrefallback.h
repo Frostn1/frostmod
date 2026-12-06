@@ -66,13 +66,6 @@ constexpr uint8_t kSpanBytes[kSpanLen] = {
     0x24, 0xb8, 0x00, 0x00, 0x00,
 };
 
-inline bool SpanMatches(const uint8_t* p) {
-    if (!p) return false;
-    for (size_t i = 0; i < kSpanLen; ++i)
-        if (p[i] != kSpanBytes[i]) return false;
-    return true;
-}
-
 // The index to continue with. Any loaded tyre is better than a junk one; with none loaded
 // there is nothing valid to give, so the game's own value stands.
 inline int PickIndex(int tyreCount, int gameValue) { return tyreCount > 0 ? 0 : gameValue; }
@@ -171,13 +164,6 @@ constexpr uint8_t kSpanBytes[kSpanLen] = {
     0x00, 0x00, 0x00, 0xeb, 0x0e, 0x8b, 0x9c, 0x24, 0xb8, 0x00, 0x00, 0x00, 0x89, 0x9c, 0x24, 0xb4,
     0x00, 0x00, 0x00,
 };
-
-inline bool SpanMatches(const uint8_t* p) {
-    if (!p) return false;
-    for (size_t i = 0; i < kSpanLen; ++i)
-        if (p[i] != kSpanBytes[i]) return false;
-    return true;
-}
 
 }  // namespace trainerload
 

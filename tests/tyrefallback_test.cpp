@@ -29,12 +29,6 @@ static int32_t Rel32(const uint8_t* p) {
 int main() {
     // --- the span ---------------------------------------------------------------------
     CHECK(kRvaJoin == 0xE8C8B, "join is 0xE8C8B");
-    CHECK(SpanMatches(kSpanBytes), "span matches itself");
-    CHECK(!SpanMatches(nullptr), "null never matches");
-    uint8_t bad[kSpanLen];
-    std::memcpy(bad, kSpanBytes, kSpanLen);
-    bad[kSpanLen - 1] ^= 1;
-    CHECK(!SpanMatches(bad), "one changed byte refuses");
 
     // Every site is the seven-byte `mov ebp, [rsp+0xB8]`, inside the span, and the span ends
     // with the last one, so the join follows it directly.
@@ -104,7 +98,6 @@ int main() {
     // --- the trainer loader -------------------------------------------------------------
     {
         namespace tl = tyrefallback::trainerload;
-        CHECK(tl::SpanMatches(tl::kSpanBytes) && !tl::SpanMatches(nullptr), "trainer span matches itself");
         for (int i = 0; i < kSiteCount; ++i) {
             const uintptr_t off = tl::kRvaSites[i] - tl::kRvaSpan;
             CHECK(off + kSiteLen <= tl::kSpanLen, "trainer site %d inside span", i);

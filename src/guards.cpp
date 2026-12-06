@@ -27,6 +27,8 @@
 namespace guards {
 
 using hookutil::AllocNear;
+using hookutil::Code;
+using hookutil::CodeMatches;
 using hookutil::GetExecRange;
 using hookutil::InstallHook;
 using hookutil::MatchAt;
@@ -54,7 +56,6 @@ namespace {
 
 Host g_host{};
 uintptr_t g_base = 0;
-intptr_t g_sigDelta = 0;
 const GameOffsets* g_game = &GAME_MXB;
 std::atomic<bool> g_unloading{false};
 std::atomic<bool> g_nrLive{false};
@@ -242,21 +243,13 @@ static int32_t hkGhsSave(int32_t pool, const char* path, const char* tag, int32_
 }
 
 /// Place one of the two GHS hooks, by signature, refusing rather than guessing.
-static bool PlaceGhsHook(intptr_t delta, uintptr_t rva, const char* sig, const char* mask,
+static bool PlaceGhsHook(uintptr_t rva, const char* sig, const char* mask,
                          void* detour, void** orig, const char* name) {
-    uint8_t *begin, *end;
-    if (!GetExecRange(g_base, &begin, &end)) return false;
-    uint8_t* fn = (uint8_t*)(g_base + rva + delta);
-    if (fn < begin || fn >= end || !MatchAt(fn, sig, mask)) {
-        uint8_t* found = PatternScan(begin, end, sig, mask);
-        if (!found) {
-            Log("[trainer] %s not found by signature in this build's .text. If the game "
-                "updated, re-derive it before trusting the RVA.", name);
-            return false;
-        }
-        Log("[trainer] %s RELOCATED: found at RVA 0x%zx (offsets.h says 0x%zx).", name,
-            (size_t)(found - g_base), (size_t)rva);
-        fn = found;
+    uint8_t* fn = (uint8_t*)Code(rva);
+    if (!fn || !MatchAt(fn, sig, mask)) {
+        Log("[trainer] %s not found by signature in this build's .text. If the game "
+            "updated, re-derive it before trusting the RVA.", name);
+        return false;
     }
     // Somebody else got here first. Two detours on one function is how you make this worse.
     if (mxb::LooksDetoured(fn)) {
@@ -267,15 +260,15 @@ static bool PlaceGhsHook(intptr_t delta, uintptr_t rva, const char* sig, const c
     return InstallHook(fn, detour, orig, name);
 }
 
-static void InstallTrainerGuard(intptr_t delta) {
+static void InstallTrainerGuardImpl() {
     if (!g_game->offsets_complete) {
         Log("[trainer] guard off for %s - the trainer record is MX Bikes' and has no twin here.",
             g_game->display);
         return;
     }
-    const bool in = PlaceGhsHook(delta, mxb::RVA_GHS_LOAD, mxb::SIG_GHS_LOAD, mxb::SIG_GHS_LOAD_MASK,
+    const bool in = PlaceGhsHook(mxb::RVA_GHS_LOAD, mxb::SIG_GHS_LOAD, mxb::SIG_GHS_LOAD_MASK,
                                  (void*)&hkGhsLoad, (void**)&g_origGhsLoad, "ghsLoad(0x11dab0)");
-    const bool out = PlaceGhsHook(delta, mxb::RVA_GHS_SAVE, mxb::SIG_GHS_SAVE, mxb::SIG_GHS_SAVE_MASK,
+    const bool out = PlaceGhsHook(mxb::RVA_GHS_SAVE, mxb::SIG_GHS_SAVE, mxb::SIG_GHS_SAVE_MASK,
                                   (void*)&hkGhsSave, (void**)&g_origGhsSave, "ghsSave(0x11de10)");
     if (in)
         Log("[trainer] load guard live. A trainer already damaged on disk now loads instead of "
@@ -295,6 +288,7 @@ static void InstallTrainerGuard(intptr_t delta) {
 // ===========================================================================
 static std::atomic<unsigned> g_tyreFallbacks{0};
 static uintptr_t g_tyreSpan = 0;   // VA of the patched span, 0 = not patched
+static uint8_t   g_tyreOrig[tyrefallback::kSpanLen];   // the span as this build had it
 
 // Put the game's own bytes back. Called from Shutdown(): the game unloads the plugin at exit,
 // and a jump into a stub that calls into an unloaded dll would be a crash of our own making.
@@ -305,7 +299,7 @@ static void TyreFallbackRevert() {
     DWORD prot = 0;
     if (!VirtualProtect((void*)g_tyreSpan, tyrefallback::kSpanLen, PAGE_EXECUTE_READWRITE, &prot))
         return;
-    memcpy((void*)g_tyreSpan, tyrefallback::kSpanBytes, tyrefallback::kSpanLen);
+    memcpy((void*)g_tyreSpan, g_tyreOrig, tyrefallback::kSpanLen);
     VirtualProtect((void*)g_tyreSpan, tyrefallback::kSpanLen, prot, &prot);
     FlushInstructionCache(GetCurrentProcess(), (void*)g_tyreSpan, tyrefallback::kSpanLen);
     g_tyreSpan = 0;
@@ -351,6 +345,7 @@ static int TyreFallbackPick(int site, const uint8_t* gameRsp, int bikeIndex) {
 // ---- the same three exits in the trainer loader (tyrefallback.h, namespace trainer) --------
 static std::atomic<unsigned> g_trnTyreFallbacks{0};
 static uintptr_t g_trnTyreSpan = 0;   // VA of the patched span, 0 = not patched
+static uint8_t   g_trnTyreOrig[tyrefallback::trainerload::kSpanLen];
 
 static void TrainerTyreRevert() {
     if (!g_trnTyreSpan) return;
@@ -358,7 +353,7 @@ static void TrainerTyreRevert() {
     DWORD prot = 0;
     if (!VirtualProtect((void*)g_trnTyreSpan, trainerload::kSpanLen, PAGE_EXECUTE_READWRITE, &prot))
         return;
-    memcpy((void*)g_trnTyreSpan, trainerload::kSpanBytes, trainerload::kSpanLen);
+    memcpy((void*)g_trnTyreSpan, g_trnTyreOrig, trainerload::kSpanLen);
     VirtualProtect((void*)g_trnTyreSpan, trainerload::kSpanLen, prot, &prot);
     FlushInstructionCache(GetCurrentProcess(), (void*)g_trnTyreSpan, trainerload::kSpanLen);
     g_trnTyreSpan = 0;
@@ -398,10 +393,8 @@ static int TrainerTyrePick(int site, const uint8_t* gameRsp, const uint8_t* rec)
 static void InstallTrainerTyreFallback() {
     using namespace tyrefallback;
     if (g_trnTyreSpan) return;
-    const uintptr_t span = g_base + trainerload::kRvaSpan;
-    uint8_t *tb, *te;
-    if (!GetExecRange(g_base, &tb, &te) || (uint8_t*)span < tb ||
-        (uint8_t*)span + trainerload::kSpanLen > te || !trainerload::SpanMatches((const uint8_t*)span)) {
+    const uintptr_t span = Code(trainerload::kRvaSpan);
+    if (!span || !CodeMatches(trainerload::kRvaSpan, trainerload::kSpanBytes, trainerload::kSpanLen)) {
         Log("[tyres] trainer fallback not applied: the bytes at +0x%llX are not the trainer's "
             "tyre lookup we expect (game updated?). Nothing patched.",
             (unsigned long long)trainerload::kRvaSpan);
@@ -412,7 +405,7 @@ static void InstallTrainerTyreFallback() {
     uint8_t patch[kSiteCount][kSiteLen];
     for (int i = 0; i < kSiteCount; ++i) {
         uint8_t* stub = stubs + i * 0x60;
-        const uintptr_t site = g_base + trainerload::kRvaSites[i];
+        const uintptr_t site = span + (trainerload::kRvaSites[i] - trainerload::kRvaSpan);
         // Back to the instruction after the mov: the game's own path from there on.
         BuildStub(stub, i, (uint64_t)&TrainerTyrePick, (uint64_t)(site + kSiteLen), Arg3::R15,
                   Dest::Ebx);
@@ -429,8 +422,9 @@ static void InstallTrainerTyreFallback() {
         Log("[tyres] trainer fallback not applied: VirtualProtect failed (%lu)", GetLastError());
         return;
     }
+    memcpy(g_trnTyreOrig, (const void*)span, trainerload::kSpanLen);
     for (int i = 0; i < kSiteCount; ++i)
-        memcpy((void*)(g_base + trainerload::kRvaSites[i]), patch[i], kSiteLen);
+        memcpy((void*)(span + (trainerload::kRvaSites[i] - trainerload::kRvaSpan)), patch[i], kSiteLen);
     VirtualProtect((void*)span, trainerload::kSpanLen, prot, &prot);
     FlushInstructionCache(GetCurrentProcess(), (void*)span, trainerload::kSpanLen);
     g_trnTyreSpan = span;
@@ -439,19 +433,17 @@ static void InstallTrainerTyreFallback() {
         (unsigned long long)trainerload::kRvaSpan);
 }
 
-static void InstallTyreFallback(intptr_t delta) {
+static void InstallTyreFallbackImpl() {
     using namespace tyrefallback;
     if (g_game != &GAME_MXB) {
         Log("[tyres] fallback off for %s - the offsets are MX Bikes' only.", g_game->display);
         return;
     }
     InstallTrainerTyreFallback();   // its own exact-bytes check; independent of the bike list's
-    const uintptr_t span = g_base + kRvaSpan + delta;
-    uint8_t *tb, *te;
-    if (!GetExecRange(g_base, &tb, &te) || (uint8_t*)span < tb || (uint8_t*)span + kSpanLen > te ||
-        !SpanMatches((const uint8_t*)span)) {
+    const uintptr_t span = Code(kRvaSpan);
+    if (!span || !CodeMatches(kRvaSpan, kSpanBytes, kSpanLen)) {
         Log("[tyres] fallback not applied: the bytes at +0x%llX are not the tyre lookup we "
-            "expect (game updated?). Nothing patched.", (unsigned long long)(kRvaSpan + delta));
+            "expect (game updated?). Nothing patched.", (unsigned long long)kRvaSpan);
         return;
     }
     uint8_t* stubs = (uint8_t*)AllocNear(span, kSiteCount * 0x60, PAGE_EXECUTE_READWRITE);
@@ -460,8 +452,8 @@ static void InstallTyreFallback(intptr_t delta) {
     uint8_t patch[kSiteCount][kSiteLen];
     for (int i = 0; i < kSiteCount; ++i) {
         uint8_t* stub = stubs + i * 0x60;
-        BuildStub(stub, i, (uint64_t)&TyreFallbackPick, (uint64_t)(g_base + kRvaJoin + delta));
-        const uintptr_t site = g_base + kRvaSites[i] + delta;
+        BuildStub(stub, i, (uint64_t)&TyreFallbackPick, (uint64_t)(span + (kRvaJoin - kRvaSpan)));
+        const uintptr_t site = span + (kRvaSites[i] - kRvaSpan);
         if (!BuildSitePatch(site, (uintptr_t)stub, patch[i])) {
             VirtualFree(stubs, 0, MEM_RELEASE);
             Log("[tyres] fallback not applied: stub out of rel32 reach");
@@ -474,13 +466,14 @@ static void InstallTyreFallback(intptr_t delta) {
         Log("[tyres] fallback not applied: VirtualProtect failed (%lu)", GetLastError());
         return;
     }
+    memcpy(g_tyreOrig, (const void*)span, kSpanLen);
     for (int i = 0; i < kSiteCount; ++i)
-        memcpy((void*)(g_base + kRvaSites[i] + delta), patch[i], kSiteLen);
+        memcpy((void*)(span + (kRvaSites[i] - kRvaSpan)), patch[i], kSiteLen);
     VirtualProtect((void*)span, kSpanLen, prot, &prot);
     FlushInstructionCache(GetCurrentProcess(), (void*)span, kSpanLen);
     g_tyreSpan = span;
     Log("[tyres] fallback live: a bike naming a tyre that isn't loaded gets the first loaded "
-        "tyre instead of crashing the bike list (+0x%llX).", (unsigned long long)(kRvaSpan + delta));
+        "tyre instead of crashing the bike list (+0x%llX).", (unsigned long long)(span - g_base));
 }
 
 // ===========================================================================
@@ -518,6 +511,8 @@ static MgGetBufParamFn       g_mgGetBufParam = nullptr;
 static bool                  g_mgGetBufParamLooked = false;
 static uintptr_t             g_mgSpan = 0;              // VA of the map call, 0 = not patched
 static uint8_t*              g_mgStubs = nullptr;       // kept after revert: a thread may be on its way through
+static uintptr_t             g_mgMapFn = 0, g_mgUnmapFn = 0, g_mgBindFn = 0;   // where this build has them
+static uint8_t               g_mgMapOrig[mapguard::kCallLen], g_mgUnmapOrig[mapguard::kCallLen];
 
 static mapguard::Verdict MgClassify(const void* p, size_t size, mapguard::Region* bad) {
     return mapguard::Classify((uintptr_t)p, size, [](uintptr_t a, mapguard::Region* r) {
@@ -553,7 +548,7 @@ static MgSlot* MgSlotFor(const void* vb, size_t size) {
 
 // Called by the flush instead of 0x22AC50, with the flush's own frame.
 static void* MgMap(void* vb) {
-    void* p = ((MgMapFn)(g_base + mapguard::kRvaMapFn))(vb);
+    void* p = ((MgMapFn)g_mgMapFn)(vb);
     const uint8_t* rec = (const uint8_t*)vb;
     const int every = mapguard_test_every.load(std::memory_order_relaxed);
     const bool forced = every > 0 && mapguard::ForceThis(++g_mgMaps, every);
@@ -612,7 +607,7 @@ static int MgUnmap(void* vb, int first, int count) {
         if (!s->live) count = 0;
     }
     if (!s || !s->live)
-        return ((MgUnmapFn)(g_base + mapguard::kRvaUnmapFn))(vb, first, count);
+        return ((MgUnmapFn)g_mgUnmapFn)(vb, first, count);
 
     const size_t n = s->live;
     s->live = 0;
@@ -620,12 +615,12 @@ static int MgUnmap(void* vb, int first, int count) {
     if (act == mapguard::UnmapAction::Game) {
         // No GL buffer: the game's unmap returns 1 without touching GL. The flush's writes
         // went into our scratch, which stays allocated, so nothing is left pointing at junk.
-        return mapguard::UnmapResult(act, ((MgUnmapFn)(g_base + mapguard::kRvaUnmapFn))(vb, first, count));
+        return mapguard::UnmapResult(act, ((MgUnmapFn)g_mgUnmapFn)(vb, first, count));
     }
     auto subData = *(MgSubDataFn*)(g_base + mapguard::kRvaGlBufferSubData);
     auto unmapBuf = *(MgUnmapBufferFn*)(g_base + mapguard::kRvaGlUnmapBuffer);
     // The buffer the map bound; re-bound through the game's cache so the cache stays right.
-    ((MgBindFn)(g_base + mapguard::kRvaBindFn))(vb);
+    ((MgBindFn)g_mgBindFn)(vb);
     if (act == mapguard::UnmapAction::CloseThenUpload) {
         // SubData on a buffer GL still has mapped is an error, so a mapping that "succeeded"
         // with a junk pointer (or a forced one) is closed first. If GL says it is not mapped,
@@ -656,6 +651,7 @@ static int MgUnmap(void* vb, int first, int count) {
 // and only for an rip inside the walker's quad loop.
 static PVOID                 g_mgVeh = nullptr;
 static uintptr_t             g_mgBatchTable = 0;      // VA of the ten batch pointers
+static uintptr_t             g_mgWalker = 0;          // VA of the quad walker; its RVAs are relative to it
 static std::atomic<unsigned> g_mgMoved{0}, g_mgStopped{0};
 
 static MgSlot* MgSlotOf(const void* vb) {
@@ -670,7 +666,8 @@ static LONG CALLBACK MgWalkerFault(EXCEPTION_POINTERS* ep) {
     if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 ||
         er->ExceptionInformation[0] != 1 /*write*/ || !g_mgSpan || !g_mgBatchTable)
         return EXCEPTION_CONTINUE_SEARCH;
-    if (c->Rip < g_base || !InWalkerStores(c->Rip - g_base)) return EXCEPTION_CONTINUE_SEARCH;
+    if (c->Rip < g_mgWalker || !InWalkerStores(c->Rip - g_mgWalker + kRvaWalker))
+        return EXCEPTION_CONTINUE_SEARCH;
 
     uint8_t* b = (uint8_t*)c->Rsi;
     bool known = false;
@@ -721,7 +718,7 @@ static LONG CALLBACK MgWalkerFault(EXCEPTION_POINTERS* ep) {
     // Stop: leave this frame through the walker's own epilogue.
     if (s) s->stopped = true;
     const uintptr_t storeRva = c->Rip - g_base;
-    c->Rip = g_base + kRvaWalkExit;
+    c->Rip = g_mgWalker + (kRvaWalkExit - kRvaWalker);
     const unsigned n = g_mgStopped.fetch_add(1, std::memory_order_relaxed) + 1;
     if (ShouldLog(n)) {
         Log("[mapguard] the quad walker ran past its buffer (store at +0x%llX writing %p, %d "
@@ -748,16 +745,17 @@ static void InstallWalkerFaultGuard() {
     using namespace mapguard;
     if (!g_mgSpan || g_mgVeh) return;
     // The table the flush indexes, decoded from its own `lea r13, [rip+disp]` at 0x240A89.
-    const uintptr_t table = (uintptr_t)((int64_t)(kRvaMapWin + 7) +
-        (int32_t)((uint32_t)kMapWin[3] | (uint32_t)kMapWin[4] << 8 | (uint32_t)kMapWin[5] << 16 |
-                  (uint32_t)kMapWin[6] << 24));
-    if (table != kRvaBatchTable ||
-        !Matches((const uint8_t*)(g_base + kRvaWalkLoLoop), kWalkHead, kWalkHeadLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaWalkExit), kWalkExit, kWalkExitLen)) {
+    const uint8_t* lea = (const uint8_t*)Code(kRvaMapWin);
+    int32_t disp = 0;
+    if (lea) memcpy(&disp, lea + 3, sizeof(disp));
+    g_mgWalker = Code(kRvaWalker);
+    if (!lea || !g_mgWalker || (uintptr_t)(lea + 7 + disp) != g_base + kRvaBatchTable ||
+        !CodeMatches(kRvaWalkLoLoop, kWalkHead, kWalkHeadLen) ||
+        !CodeMatches(kRvaWalkExit, kWalkExit, kWalkExitLen)) {
         Log("[mapguard] walker fault guard not applied: the walker's bytes are not what we expect.");
         return;
     }
-    g_mgBatchTable = g_base + table;
+    g_mgBatchTable = g_base + kRvaBatchTable;
     g_mgVeh = AddVectoredExceptionHandler(1 /*first*/, MgWalkerFault);
     if (!g_mgVeh) { g_mgBatchTable = 0; Log("[mapguard] walker fault guard not applied: no handler"); return; }
     Log("[mapguard] walker fault guard on: a quad-walker store that faults (+0x%llX..+0x%llX) "
@@ -771,15 +769,15 @@ static void MgRevert() {
     if (g_mgVeh) { RemoveVectoredExceptionHandler(g_mgVeh); g_mgVeh = nullptr; }
     if (!g_mgSpan) return;
     using namespace mapguard;
-    const uintptr_t mapSite = g_base + kRvaMapCall, unmapSite = g_base + kRvaUnmapCall;
+    const uintptr_t mapSite = g_mgSpan, unmapSite = g_mgSpan + (kRvaUnmapCall - kRvaMapCall);
     const size_t span = (unmapSite + kCallLen) - mapSite;
     DWORD prot = 0;
     if (!VirtualProtect((void*)mapSite, span, PAGE_EXECUTE_READWRITE, &prot)) {
         Log("[mapguard] could not revert: VirtualProtect failed (%lu)", GetLastError());
         return;
     }
-    memcpy((void*)mapSite, kMapWin + kMapCallInWin, kCallLen);
-    memcpy((void*)unmapSite, kUnmapWin + kUnmapCallInWin, kCallLen);
+    memcpy((void*)mapSite, g_mgMapOrig, kCallLen);
+    memcpy((void*)unmapSite, g_mgUnmapOrig, kCallLen);
     VirtualProtect((void*)mapSite, span, prot, &prot);
     FlushInstructionCache(GetCurrentProcess(), (void*)mapSite, span);
     g_mgSpan = 0;
@@ -798,14 +796,15 @@ static void InstallMapGuardImpl() {
     if (!mapguard_on.load()) { Log("[mapguard] off by config (mapguard=0)"); return; }
     if (g_mgSpan) return;
     if (g_unloading.load()) return;
-    const uintptr_t mapSite = g_base + kRvaMapCall, unmapSite = g_base + kRvaUnmapCall;
-    uint8_t *tb, *te;
-    if (!GetExecRange(g_base, &tb, &te) ||
-        (uint8_t*)(g_base + kRvaMapFn) < tb || (uint8_t*)(g_base + kRvaUnmapWin + kUnmapWinLen) > te ||
-        !Matches((const uint8_t*)(g_base + kRvaMapWin), kMapWin, kMapWinLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaUnmapWin), kUnmapWin, kUnmapWinLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaMapFn), kMapFnBytes, kMapFnLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaUnmapFn), kUnmapFnBytes, kUnmapFnLen)) {
+    const uintptr_t mapSite = Code(kRvaMapCall), unmapSite = Code(kRvaUnmapCall);
+    g_mgMapFn = Code(kRvaMapFn);
+    g_mgUnmapFn = Code(kRvaUnmapFn);
+    g_mgBindFn = Code(kRvaBindFn);
+    if (!mapSite || !g_mgMapFn || !g_mgUnmapFn || !g_mgBindFn ||
+        !CodeMatches(kRvaMapWin, kMapWin, kMapWinLen) ||
+        !CodeMatches(kRvaUnmapWin, kUnmapWin, kUnmapWinLen) ||
+        !CodeMatches(kRvaMapFn, kMapFnBytes, kMapFnLen) ||
+        !CodeMatches(kRvaUnmapFn, kUnmapFnBytes, kUnmapFnLen)) {
         Log("[mapguard] not applied: the bytes at +0x%llX / +0x%llX are not the quad-batch map "
             "and unmap calls we expect (game updated?). Nothing patched.",
             (unsigned long long)kRvaMapCall, (unsigned long long)kRvaUnmapCall);
@@ -829,6 +828,8 @@ static void InstallMapGuardImpl() {
         Log("[mapguard] not applied: VirtualProtect failed (%lu)", GetLastError());
         return;
     }
+    memcpy(g_mgMapOrig, (const void*)mapSite, kCallLen);
+    memcpy(g_mgUnmapOrig, (const void*)unmapSite, kCallLen);
     // Unmap first: until the map side is ours nothing is lent, so a flush that runs between
     // the two writes still pairs the game's own map with the game's own unmap.
     memcpy((void*)unmapSite, unmapPatch, kCallLen);
@@ -879,50 +880,29 @@ static int32_t hkTerrainSample2(void* obj, void* a2, void* a3, float x, float y)
     return g_origTerrain2(obj, a2, a3, x, y);
 }
 
-static void InstallTerrainGuard2(intptr_t delta, uint8_t* begin, uint8_t* end) {
-    uint8_t* fn = (uint8_t*)(g_base + mxb::RVA_TERRAIN_SAMPLE2 + delta);
-    if (fn < begin || fn >= end ||
-        !MatchAt(fn, mxb::SIG_TERRAIN_SAMPLE2, mxb::SIG_TERRAIN_SAMPLE2_MASK)) {
-        uint8_t* found =
-            PatternScan(begin, end, mxb::SIG_TERRAIN_SAMPLE2, mxb::SIG_TERRAIN_SAMPLE2_MASK);
-        if (!found) {
-            Log("[terrain] second guard off: 0x1F1D10's signature is not in this build's .text.");
-            return;
-        }
-        Log("[terrain] second sampler RELOCATED: found at RVA 0x%zx (offsets.h says 0x%zx).",
-            (size_t)(found - g_base), (size_t)mxb::RVA_TERRAIN_SAMPLE2);
-        fn = found;
+static void InstallTerrainGuard2() {
+    uint8_t* fn = (uint8_t*)Code(mxb::RVA_TERRAIN_SAMPLE2);
+    if (!fn || !MatchAt(fn, mxb::SIG_TERRAIN_SAMPLE2, mxb::SIG_TERRAIN_SAMPLE2_MASK)) {
+        Log("[terrain] second guard off: 0x1F1D10's signature is not in this build's .text.");
+        return;
     }
     if (InstallHook(fn, (void*)&hkTerrainSample2, (void**)&g_origTerrain2,
                     "terrainSample2(0x1f1d10)"))
         Log("[terrain] second height-query guard live @ RVA 0x%zx.", (size_t)(fn - g_base));
 }
 
-static void InstallTerrainGuard(intptr_t delta) {
+static void InstallTerrainGuardImpl() {
     if (!g_game->offsets_complete) {
         Log("[terrain] guard off for %s - the sampler is MX Bikes' and has no twin here.",
             g_game->display);
         return;
     }
-    uint8_t *begin, *end;
-    if (!GetExecRange(g_base, &begin, &end)) {
-        Log("[terrain] guard off: can't read the module's sections to place it.");
+    InstallTerrainGuard2();
+    uint8_t* fn = (uint8_t*)Code(mxb::RVA_TERRAIN_SAMPLE);
+    if (!fn || !MatchAt(fn, mxb::SIG_TERRAIN_SAMPLE, mxb::SIG_TERRAIN_SAMPLE_MASK)) {
+        Log("[terrain] guard off: the sampler's signature is not in this build's .text. "
+            "If the game updated, re-derive RVA_TERRAIN_SAMPLE before trusting it.");
         return;
-    }
-    InstallTerrainGuard2(delta, begin, end);
-    uint8_t* fn = (uint8_t*)(g_base + mxb::RVA_TERRAIN_SAMPLE + delta);
-    if (fn < begin || fn >= end ||
-        !MatchAt(fn, mxb::SIG_TERRAIN_SAMPLE, mxb::SIG_TERRAIN_SAMPLE_MASK)) {
-        uint8_t* found =
-            PatternScan(begin, end, mxb::SIG_TERRAIN_SAMPLE, mxb::SIG_TERRAIN_SAMPLE_MASK);
-        if (!found) {
-            Log("[terrain] guard off: the sampler's signature is not in this build's .text. "
-                "If the game updated, re-derive RVA_TERRAIN_SAMPLE before trusting it.");
-            return;
-        }
-        Log("[terrain] sampler RELOCATED: found at RVA 0x%zx (offsets.h says 0x%zx).",
-            (size_t)(found - g_base), (size_t)mxb::RVA_TERRAIN_SAMPLE);
-        fn = found;
     }
     if (InstallHook(fn, (void*)&hkTerrainSample, (void**)&g_origTerrain,
                     "terrainSample(0x1f1720)"))
@@ -949,6 +929,7 @@ static void InstallTerrainGuard(intptr_t delta) {
 static uintptr_t         g_sgSite   = 0;         // VA of the call we repointed, 0 = not patched
 static uint8_t*          g_sgStub   = nullptr;   // kept after revert: a thread may be on its way through
 static uint32_t          g_sgLogged = 0;         // the count at the last log line
+static int32_t           g_sgOrigRel = 0;        // the call's rel32 as this build had it
 
 static void ShockGuardTick() {
     if (!g_sgStub) return;
@@ -987,10 +968,8 @@ static void SgRevert() {
     }
     // Same as the install: only the rel32 differs, and the physics thread may be running this
     // call, so it goes back with one aligned store where it can.
-    int32_t orig = 0;
-    memcpy(&orig, kWin + kCallInWin + 1, sizeof(orig));
-    if (((g_sgSite + 1) & 3) == 0) InterlockedExchange((volatile LONG*)(g_sgSite + 1), (LONG)orig);
-    else                           memcpy((void*)(g_sgSite + 1), &orig, sizeof(orig));
+    if (((g_sgSite + 1) & 3) == 0) InterlockedExchange((volatile LONG*)(g_sgSite + 1), (LONG)g_sgOrigRel);
+    else                           memcpy((void*)(g_sgSite + 1), &g_sgOrigRel, sizeof(g_sgOrigRel));
     VirtualProtect((void*)g_sgSite, kCallLen, prot, &prot);
     FlushInstructionCache(GetCurrentProcess(), (void*)g_sgSite, kCallLen);
     g_sgSite = 0;
@@ -1008,14 +987,11 @@ static void InstallShockGuardImpl() {
     if (!shockguard_on.load()) { Log("[shock] guard off by config (shockguard=0)"); return; }
     if (g_sgSite) return;
     if (g_unloading.load()) return;
-    const uintptr_t site = g_base + kRvaCall;
-    uint8_t *tb, *te;
-    if (!GetExecRange(g_base, &tb, &te) ||
-        (uint8_t*)(g_base + kRvaCurveFn) < tb || (uint8_t*)(g_base + kRvaWin + kWinLen) > te ||
-        !Matches((const uint8_t*)(g_base + kRvaWin), kWin, kWinLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaCurveFn), kFnBytes, kFnLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaLenLoad), kLenLoad, kLoadLen) ||
-        !Matches((const uint8_t*)(g_base + kRvaStrokeLoad), kStrokeLoad, kLoadLen)) {
+    const uintptr_t site = Code(kRvaCall), curveFn = Code(kRvaCurveFn);
+    if (!site || !curveFn || !CodeMatches(kRvaWin, kWin, kWinLen) ||
+        !CodeMatches(kRvaCurveFn, kFnBytes, kFnLen) ||
+        !CodeMatches(kRvaLenLoad, kLenLoad, kLoadLen) ||
+        !CodeMatches(kRvaStrokeLoad, kStrokeLoad, kLoadLen)) {
         Log("[shock] guard not applied: the bytes at +0x%llX are not the rear shock's curve "
             "lookup we expect (game updated?). Nothing patched.", (unsigned long long)kRvaCall);
         return;
@@ -1024,10 +1000,11 @@ static void InstallShockGuardImpl() {
     if (!g_sgStub) { Log("[shock] guard not applied: no free page within reach"); return; }
     memset(g_sgStub, 0xCC, kPageBytes);
     memset(g_sgStub + kCountOff, 0, kPageBytes - kCountOff);
-    BuildStub(g_sgStub, (uintptr_t)g_sgStub, (uint64_t)(g_base + kRvaCurveFn));
+    BuildStub(g_sgStub, (uintptr_t)g_sgStub, (uint64_t)curveFn);
     FlushInstructionCache(GetCurrentProcess(), g_sgStub, kPageBytes);
     g_sgLogged = 0;
 
+    memcpy(&g_sgOrigRel, (const void*)(site + 1), sizeof(g_sgOrigRel));
     int32_t rel = 0;
     if (!CallRel(site, (uintptr_t)g_sgStub, &rel)) {
         Log("[shock] guard not applied: stub out of rel32 reach");
@@ -1074,18 +1051,12 @@ static void InstallShockGuardImpl() {
 // frame, as the shock guard does; the detours log from the call, at most ~20 lines a session.
 // ===========================================================================
 
-/// The bytes at `rva` are `want`, inside .text. beta21e only: every guard below refuses
-/// rather than looking elsewhere.
-static bool SsgCodeIs(uintptr_t rva, const uint8_t* want, size_t n) {
-    uint8_t *tb, *te;
-    if (!GetExecRange(g_base, &tb, &te)) return false;
-    const uint8_t* p = (const uint8_t*)(g_base + rva);
-    return p >= tb && p + n <= te && sessionguards::Matches(p, want, n);
-}
-
-/// The data cell a rip-relative operand we have already matched names, if it is in the image.
-static void* SsgCell(const uint8_t* insn, uintptr_t rva, size_t dispAt, size_t len, size_t bytes) {
-    const uintptr_t cell = sessionguards::RipTarget(insn, rva, dispAt, len);
+/// The data cell the rip-relative operand of the instruction at code RVA `rva` names, decoded
+/// from this build's own bytes, if it is in the image.
+static void* SsgCell(uintptr_t rva, size_t dispAt, size_t len, size_t bytes) {
+    const uint8_t* insn = (const uint8_t*)Code(rva);
+    if (!insn) return nullptr;
+    const uintptr_t cell = sessionguards::RipTarget(insn, (uintptr_t)insn - g_base, dispAt, len);
     auto* dos = (IMAGE_DOS_HEADER*)g_base;
     auto* nt  = (IMAGE_NT_HEADERS*)(g_base + dos->e_lfanew);
     if (cell < 0x1000 || cell + bytes > nt->OptionalHeader.SizeOfImage) return nullptr;
@@ -1128,30 +1099,30 @@ static void InstallBikeListGuard() {
     if (!SsgMxbOnly("bikelist")) return;
     if (!bikelistguard_on.load()) { Log("[bikelist] guard off by config (bikelistguard=0)"); return; }
     if (g_origBikeCat || g_unloading.load()) return;
-    if (!SsgCodeIs(kRvaFn, kFn, kFnLen) ||
-        !SsgCodeIs(kRvaBikeCount, kBikeCount, sizeof(kBikeCount)) ||
-        !SsgCodeIs(kRvaBikeTable, kBikeTable, sizeof(kBikeTable)) ||
-        !SsgCodeIs(kRvaCatCount, kCatCount, sizeof(kCatCount)) ||
-        !SsgCodeIs(kRvaCatTable, kCatTable, sizeof(kCatTable))) {
+    if (!CodeMatches(kRvaFn, kFn, kFnLen) ||
+        !CodeMatches(kRvaBikeCount, kBikeCount, sizeof(kBikeCount)) ||
+        !CodeMatches(kRvaBikeTable, kBikeTable, sizeof(kBikeTable)) ||
+        !CodeMatches(kRvaCatCount, kCatCount, sizeof(kCatCount)) ||
+        !CodeMatches(kRvaCatTable, kCatTable, sizeof(kCatTable))) {
         Log("[bikelist] guard not applied: the bytes at +0x%llX are not the bike-list lookup we "
             "expect (game updated?). Nothing patched.", (unsigned long long)kRvaFn);
         return;
     }
     // The cells, decoded from the function's own loads; the counts from the loops that read
     // the same tables, which must decode to the same cells.
-    void* list  = SsgCell(kFn + kBikeTableAt, kRvaFn + kBikeTableAt, kLoadDisp, kLoadLen, 8);
-    void* cats  = SsgCell(kFn + kCatTableAt, kRvaFn + kCatTableAt, kLoadDisp, kLoadLen, 8);
-    void* list2 = SsgCell(kBikeTable, kRvaBikeTable, 3, 7, 8);
-    void* cats2 = SsgCell(kCatTable, kRvaCatTable, 3, 7, 8);
-    void* count = SsgCell(kBikeCount, kRvaBikeCount, 2, 6, 4);
-    void* catn  = SsgCell(kCatCount, kRvaCatCount, 2, 6, 4);
+    void* list  = SsgCell(kRvaFn + kBikeTableAt, kLoadDisp, kLoadLen, 8);
+    void* cats  = SsgCell(kRvaFn + kCatTableAt, kLoadDisp, kLoadLen, 8);
+    void* list2 = SsgCell(kRvaBikeTable, 3, 7, 8);
+    void* cats2 = SsgCell(kRvaCatTable, 3, 7, 8);
+    void* count = SsgCell(kRvaBikeCount, 2, 6, 4);
+    void* catn  = SsgCell(kRvaCatCount, 2, 6, 4);
     if (!list || !cats || !count || !catn || list != list2 || cats != cats2) {
         Log("[bikelist] guard not applied: the list and count cells do not decode consistently.");
         return;
     }
     g_blList = (void* volatile*)list;  g_blCount = (volatile const int32_t*)count;
     g_blCats = (void* volatile*)cats;  g_blCatCount = (volatile const int32_t*)catn;
-    if (!InstallHook((void*)(g_base + kRvaFn), (void*)&hkBikeCat, (void**)&g_origBikeCat,
+    if (!InstallHook((void*)Code(kRvaFn), (void*)&hkBikeCat, (void**)&g_origBikeCat,
                      "bikeListLookup(0x4580)")) {
         g_origBikeCat = nullptr;
         return;
@@ -1187,23 +1158,23 @@ static void InstallWakeGuard() {
     if (!SsgMxbOnly("wake")) return;
     if (!wakeguard_on.load()) { Log("[wake] guard off by config (wakeguard=0)"); return; }
     if (g_origWake || g_unloading.load()) return;
-    if (!SsgCodeIs(kRvaFn, kHead, kHeadLen) ||
-        !SsgCodeIs(kRvaCountStore, kCountStore, sizeof(kCountStore)) ||
-        !SsgCodeIs(kRvaLoop, kLoop, kLoopLen)) {
+    if (!CodeMatches(kRvaFn, kHead, kHeadLen) ||
+        !CodeMatches(kRvaCountStore, kCountStore, sizeof(kCountStore)) ||
+        !CodeMatches(kRvaLoop, kLoop, kLoopLen)) {
         Log("[wake] guard not applied: the bytes at +0x%llX are not the wake-effect update we "
             "expect (game updated?). Nothing patched.", (unsigned long long)kRvaFn);
         return;
     }
-    void* list  = SsgCell(kHead + kListAt, kRvaFn + kListAt, 3, 7, 8);
-    void* verts = SsgCell(kHead + kVertsAt, kRvaFn + kVertsAt, 3, 7, 8);
-    void* count = SsgCell(kCountStore, kRvaCountStore, 3, 7, 4);
+    void* list  = SsgCell(kRvaFn + kListAt, 3, 7, 8);
+    void* verts = SsgCell(kRvaFn + kVertsAt, 3, 7, 8);
+    void* count = SsgCell(kRvaCountStore, 3, 7, 4);
     if (!list || !verts || !count) {
         Log("[wake] guard not applied: the decoded cells are outside the module.");
         return;
     }
     g_wkList = (void* volatile*)list; g_wkVerts = (void* volatile*)verts;
     g_wkCount = (volatile int32_t*)count;
-    if (!InstallHook((void*)(g_base + kRvaFn), (void*)&hkWake, (void**)&g_origWake,
+    if (!InstallHook((void*)Code(kRvaFn), (void*)&hkWake, (void**)&g_origWake,
                      "wakeUpdate(0x3b8e0)")) {
         g_origWake = nullptr;
         return;
@@ -1222,18 +1193,18 @@ static void InstallListBoxGuard() {
     if (!SsgMxbOnly("listbox")) return;
     if (!listboxguard_on.load()) { Log("[listbox] guard off by config (listboxguard=0)"); return; }
     if (g_lbTramp || g_unloading.load()) return;
-    if (!SsgCodeIs(kRvaWin, kWin, kWinLen) || !SsgCodeIs(kRvaTail, kTail, sizeof(kTail)) ||
-        !SsgCodeIs(kRvaAdd, kAdd, kAddLen)) {
+    if (!CodeMatches(kRvaWin, kWin, kWinLen) || !CodeMatches(kRvaTail, kTail, sizeof(kTail)) ||
+        !CodeMatches(kRvaAdd, kAdd, kAddLen)) {
         Log("[listbox] guard not applied: the bytes at +0x%llX are not the list-box draw we "
             "expect (game updated?). Nothing patched.", (unsigned long long)kRvaSite);
         return;
     }
-    const uintptr_t site = g_base + kRvaSite;
+    const uintptr_t site = Code(kRvaSite);
     if (!g_lbStub) g_lbStub = (uint8_t*)AllocNear(site, kPageBytes, PAGE_EXECUTE_READWRITE);
     if (!g_lbStub) { Log("[listbox] guard not applied: no page for the stub"); return; }
     memset(g_lbStub, 0xCC, kPageBytes);
     memset(g_lbStub + kCountOff, 0, kPageBytes - kCountOff);
-    BuildStub(g_lbStub, (uintptr_t)g_lbStub, (uint64_t)(g_base + kRvaBack), (uint64_t)(g_base + kRvaSkip));
+    BuildStub(g_lbStub, (uintptr_t)g_lbStub, (uint64_t)Code(kRvaBack), (uint64_t)Code(kRvaSkip));
     FlushInstructionCache(GetCurrentProcess(), g_lbStub, kPageBytes);
     g_lbLogged = 0;
     if (!InstallHook((void*)site, g_lbStub, &g_lbTramp, "listBoxLine(0x1fed8c)")) {
@@ -1256,35 +1227,31 @@ static void InstallPtr64Fix() {
     if (!ptr64fix_on.load()) { Log("[ptr64] fix off by config (ptr64fix=0)"); return; }
     if (g_p64Tramp || g_unloading.load()) return;
     {
-        uint8_t *fb, *fe;
-        const uint8_t* fixedEntry = (const uint8_t*)(g_base + kRvaJumpTable + 4 * kFixedJob);
-        if (SsgCodeIs(kRvaFixedSite, kFixedSite, kFixedLen) && GetExecRange(g_base, &fb, &fe) &&
-            fixedEntry >= fb && fixedEntry + 4 <= fe &&
-            (uint32_t)sessionguards::Disp32(fixedEntry) == (uint32_t)kRvaFixedSite) {
+        const uint8_t* fixedEntry = (const uint8_t*)Code(kRvaJumpTable + 4 * kFixedJob);
+        if (fixedEntry && CodeMatches(kRvaFixedSite, kFixedSite, kFixedLen) &&
+            (uint32_t)sessionguards::Disp32(fixedEntry) == (uint32_t)(Code(kRvaFixedSite) - g_base)) {
             Log("[ptr64] not needed: this build loads job %d's pointer in 64 bits itself (fixed by "
                 "the game in beta21f, at +0x%llX). Nothing patched.", kFixedJob,
                 (unsigned long long)kRvaFixedSite);
             return;
         }
     }
-    bool ok = SsgCodeIs(kRvaSite, kSite, kSiteLen) && SsgCodeIs(kRvaCallee, kCallee, sizeof(kCallee)) &&
-              SsgCodeIs(kRvaDispatch, kDispatch, kDispatchLen);
+    bool ok = CodeMatches(kRvaSite, kSite, kSiteLen) && CodeMatches(kRvaCallee, kCallee, sizeof(kCallee)) &&
+              CodeMatches(kRvaDispatch, kDispatch, kDispatchLen);
     // And the dispatcher's table sends job 863 here.
-    uint8_t *tb, *te;
-    const uint8_t* entry = (const uint8_t*)(g_base + kRvaJumpTable + 4 * kJob);
-    ok = ok && GetExecRange(g_base, &tb, &te) && entry >= tb && entry + 4 <= te &&
-         (uint32_t)sessionguards::Disp32(entry) == (uint32_t)kRvaSite;
+    const uint8_t* entry = (const uint8_t*)Code(kRvaJumpTable + 4 * kJob);
+    ok = ok && entry && (uint32_t)sessionguards::Disp32(entry) == (uint32_t)(Code(kRvaSite) - g_base);
     if (!ok) {
         Log("[ptr64] fix not applied: the bytes at +0x%llX are not job 863 as we expect it "
             "(game updated?). Nothing patched.", (unsigned long long)kRvaSite);
         return;
     }
-    const uintptr_t site = g_base + kRvaSite;
+    const uintptr_t site = Code(kRvaSite);
     if (!g_p64Stub) g_p64Stub = (uint8_t*)AllocNear(site, kPageBytes, PAGE_EXECUTE_READWRITE);
     if (!g_p64Stub) { Log("[ptr64] fix not applied: no page for the stub"); return; }
     memset(g_p64Stub, 0xCC, kPageBytes);
     memset(g_p64Stub + kCountOff, 0, kPageBytes - kCountOff);
-    BuildStub(g_p64Stub, (uintptr_t)g_p64Stub, (uint64_t)(g_base + kRvaBack));
+    BuildStub(g_p64Stub, (uintptr_t)g_p64Stub, (uint64_t)Code(kRvaBack));
     FlushInstructionCache(GetCurrentProcess(), g_p64Stub, kPageBytes);
     g_p64Logged = 0;
     if (!InstallHook((void*)site, g_p64Stub, &g_p64Tramp, "job863Pointer(0x127109)")) {
@@ -1321,20 +1288,19 @@ static void InstallRiderInfoGuard() {
     if (!SsgMxbOnly("riderinfo")) return;
     if (!riderinfoguard_on.load()) { Log("[riderinfo] guard off by config (riderinfoguard=0)"); return; }
     if (g_origRiderInfo || g_unloading.load()) return;
-    bool ok = SsgCodeIs(kRvaFn, kFn, kFnLen) && SsgCodeIs(kRvaCase, kCase, kCaseLen) &&
-              SsgCodeIs(kRvaCaller, kCaller, kCallerLen);
+    bool ok = CodeMatches(kRvaFn, kFn, kFnLen) && CodeMatches(kRvaCase, kCase, kCaseLen) &&
+              CodeMatches(kRvaCaller, kCaller, kCallerLen);
     // The tail jump goes to the fill, and the dispatcher's table sends job 0x279 to the case.
-    ok = ok && sessionguards::RipTarget(kFn + kTailJmpAt, kRvaFn + kTailJmpAt, 1, 5) == kRvaFill;
-    uint8_t *tb, *te;
-    const uint8_t* entry = (const uint8_t*)(g_base + kRvaJumpTable + 4 * kJob);
-    ok = ok && GetExecRange(g_base, &tb, &te) && entry >= tb && entry + 4 <= te &&
-         (uint32_t)sessionguards::Disp32(entry) == (uint32_t)kRvaCase;
+    const uint8_t* tail = (const uint8_t*)Code(kRvaFn + kTailJmpAt);
+    ok = ok && tail && sessionguards::RipTarget(tail, (uintptr_t)tail - g_base, 1, 5) + g_base == Code(kRvaFill);
+    const uint8_t* entry = (const uint8_t*)Code(kRvaJumpTable + 4 * kJob);
+    ok = ok && entry && (uint32_t)sessionguards::Disp32(entry) == (uint32_t)(Code(kRvaCase) - g_base);
     if (!ok) {
         Log("[riderinfo] guard not applied: the bytes at +0x%llX are not job 633 as we expect it "
             "(game updated?). Nothing patched.", (unsigned long long)kRvaFn);
         return;
     }
-    if (!InstallHook((void*)(g_base + kRvaFn), (void*)&hkRiderInfo, (void**)&g_origRiderInfo,
+    if (!InstallHook((void*)Code(kRvaFn), (void*)&hkRiderInfo, (void**)&g_origRiderInfo,
                      "riderInfo(0x1b44c0)")) {
         g_origRiderInfo = nullptr;
         return;
@@ -1375,8 +1341,8 @@ static void InstallMipmapGuard() {
     if (!SsgMxbOnly("mipmap")) return;
     if (!mipmapguard_on.load()) { Log("[mipmap] guard off by config (mipmapguard=0)"); return; }
     if (g_origMip[0] || g_unloading.load()) return;
-    if (!SsgCodeIs(kRvaBox, kBox, kHeadLen) || !SsgCodeIs(kRvaColumn, kColumn, kHeadLen) ||
-        !SsgCodeIs(kRvaRow, kRow, kHeadLen)) {
+    if (!CodeMatches(kRvaBox, kBox, kHeadLen) || !CodeMatches(kRvaColumn, kColumn, kHeadLen) ||
+        !CodeMatches(kRvaRow, kRow, kHeadLen)) {
         Log("[mipmap] guard not applied: the mipmap filters are not the bytes we expect (game "
             "updated?). Nothing patched.");
         return;
@@ -1387,7 +1353,7 @@ static void InstallMipmapGuard() {
         {kRvaRow, (void*)&hkMipRow, "mipRow(0x255e30)"},
     };
     for (int i = 0; i < 3; ++i) {
-        if (!InstallHook((void*)(g_base + fns[i].rva), fns[i].hk, (void**)&g_origMip[i], fns[i].name)) {
+        if (!InstallHook((void*)Code(fns[i].rva), fns[i].hk, (void**)&g_origMip[i], fns[i].name)) {
             g_origMip[i] = nullptr;
             Log("[mipmap] guard only partly applied: %s did not hook.", fns[i].name);
         }
@@ -1407,19 +1373,18 @@ static void InstallEventCfgGuard() {
     if (!SsgMxbOnly("eventcfg")) return;
     if (!eventcfgguard_on.load()) { Log("[eventcfg] guard off by config (eventcfgguard=0)"); return; }
     if (g_ecTramp || g_unloading.load()) return;
-    if (!SsgCodeIs(kRvaFn, kFn, kFnLen) || !SsgCodeIs(kRvaCallWin, kCallWin, kCallWinLen)) {
+    if (!CodeMatches(kRvaFn, kFn, kFnLen) || !CodeMatches(kRvaCallWin, kCallWin, kCallWinLen)) {
         Log("[eventcfg] guard not applied: the bytes at +0x%llX are not the event-settings "
             "getter we expect (game updated?). Nothing patched.", (unsigned long long)kRvaFn);
         return;
     }
-    g_ecMode = (const int32_t*)SsgCell((const uint8_t*)(g_base + kRvaFn + kModeLoadAt),
-                                       kRvaFn + kModeLoadAt, 2, 6, sizeof(int32_t));
-    const uintptr_t site = g_base + kRvaSite;
+    g_ecMode = (const int32_t*)SsgCell(kRvaFn + kModeLoadAt, 2, 6, sizeof(int32_t));
+    const uintptr_t site = Code(kRvaSite);
     if (!g_ecStub) g_ecStub = (uint8_t*)AllocNear(site, kPageBytes, PAGE_EXECUTE_READWRITE);
     if (!g_ecStub) { Log("[eventcfg] guard not applied: no page for the stub"); return; }
     memset(g_ecStub, 0xCC, kPageBytes);
     memset(g_ecStub + kCountOff, 0, kPageBytes - kCountOff);
-    BuildStub(g_ecStub, (uintptr_t)g_ecStub, (uint64_t)(g_base + kRvaBack));
+    BuildStub(g_ecStub, (uintptr_t)g_ecStub, (uint64_t)Code(kRvaBack));
     FlushInstructionCache(GetCurrentProcess(), g_ecStub, kPageBytes);
     g_ecLogged = 0;
     if (!InstallHook((void*)site, g_ecStub, &g_ecTramp, "eventCfgNull(0x5ab31)")) {
@@ -1492,11 +1457,13 @@ static void SessionGuardsTick() {
 static uint8_t*  g_lgPage = nullptr;
 static bool      g_lgOn[lookupguard::kSlots] = {};
 static uint32_t  g_lgLogged[lookupguard::kSlots] = {};
+static uintptr_t g_lgAt[lookupguard::kSlots] = {};        // VA of each patched site
+static uint8_t   g_lgOrig[lookupguard::kSlots][16] = {};  // its bytes as this build had them
 
-/// Write `len` bytes of `patch` over the game at `rva` (or put `orig` back). One site.
-static bool LgWrite(uint32_t rva, const uint8_t* bytes, size_t len) {
+/// Write `len` bytes over the game at `p`. One site.
+static bool LgWrite(uintptr_t at, const uint8_t* bytes, size_t len) {
     DWORD prot = 0;
-    void* p = (void*)(g_base + rva);
+    void* p = (void*)at;
     if (!VirtualProtect(p, len, PAGE_EXECUTE_READWRITE, &prot)) return false;
     memcpy(p, bytes, len);
     VirtualProtect(p, len, prot, &prot);
@@ -1508,10 +1475,9 @@ static void LookupGuardRevert() {
     using namespace lookupguard;
     for (size_t i = 0; i < kSlots; ++i) {
         if (!g_lgOn[i]) continue;
-        if (i < kClampCount) LgWrite(kClamps[i].rva, kClamps[i].bytes, kClamps[i].len);
-        else if (i == kAnimSlot) LgWrite(kAnimSite, kAnimWinBytes + (kAnimSite - kAnimWin), kAnimLen);
-        else if (i == kNull1Slot) LgWrite(kNull1Site, kNull1Bytes, kNull1Len);
-        else if (i == kNull2Slot) LgWrite(kNull2Site, kNull2Bytes, kNull2Len);
+        const size_t len = i < kClampCount ? kClamps[i].len : i == kAnimSlot ? kAnimLen
+                         : i == kNull1Slot ? kNull1Len : kNull2Len;
+        LgWrite(g_lgAt[i], g_lgOrig[i], len);
         g_lgOn[i] = false;
     }
 }
@@ -1535,9 +1501,12 @@ static void InstallLookupGuard() {
     auto counter = [&](size_t slot) { return (uint64_t)(uintptr_t)(g_lgPage + kCountBase + 4 * slot); };
     auto stub = [&](size_t slot) { return g_lgPage + slot * kSlot; };
     auto place = [&](size_t slot, uint32_t rva, size_t len) {
+        const uintptr_t at = Code(rva);
         uint8_t patch[16];
-        if (!BuildSitePatch(g_base + rva, (uintptr_t)stub(slot), len, patch)) return false;
-        if (!LgWrite(rva, patch, len)) return false;
+        if (!at || !BuildSitePatch(at, (uintptr_t)stub(slot), len, patch)) return false;
+        memcpy(g_lgOrig[slot], (const void*)at, len);
+        if (!LgWrite(at, patch, len)) return false;
+        g_lgAt[slot] = at;
         g_lgOn[slot] = true;
         return true;
     };
@@ -1545,24 +1514,30 @@ static void InstallLookupGuard() {
     if (lookups) {
         for (size_t i = 0; i < kClampCount; ++i) {
             const ClampSite& c = kClamps[i];
-            bool ok = SsgCodeIs(c.rva, c.bytes, c.len) && c.count + 4 <= image;
+            const uintptr_t back = Code(c.back);
+            bool ok = back && CodeMatches(c.rva, c.bytes, c.len) && c.count + 4 <= image;
             if (ok && c.cmpRva) {
-                const uint8_t* cmp = (const uint8_t*)(g_base + c.cmpRva);
-                ok = SsgCodeIs(c.cmpRva, cmp, c.cmpLen) &&
-                     sessionguards::RipTarget(cmp, c.cmpRva, c.cmpLen - 4, c.cmpLen) == c.count;
+                const uint8_t* cmp = (const uint8_t*)Code(c.cmpRva);
+                ok = cmp && sessionguards::RipTarget(cmp, (uintptr_t)cmp - g_base, c.cmpLen - 4,
+                                                     c.cmpLen) == c.count;
             }
             if (!ok) { ++missed; continue; }
-            BuildClamp(stub(i), (uintptr_t)stub(i), g_base, c, counter(i));
+            ClampSite live = c;   // the list's count is .data and stays put; the code it returns to moves
+            live.back = (uint32_t)(back - g_base);
+            BuildClamp(stub(i), (uintptr_t)stub(i), g_base, live, counter(i));
             if (place(i, c.rva, c.len)) ++clamps; else ++missed;
         }
         FlushInstructionCache(GetCurrentProcess(), g_lgPage, kCountBase);
-        if (SsgCodeIs(kNull1Site, kNull1Bytes, kNull1Len) && SsgCodeIs(kNull1CallRva, kNull1Call, sizeof(kNull1Call))) {
-            BuildNull1(stub(kNull1Slot), (uintptr_t)stub(kNull1Slot), g_base, counter(kNull1Slot));
+        if (CodeMatches(kNull1Site, kNull1Bytes, kNull1Len) && CodeMatches(kNull1CallRva, kNull1Call, sizeof(kNull1Call))) {
+            // Its skip and back are in the same function: they share its shift from beta21g.
+            BuildNull1(stub(kNull1Slot), (uintptr_t)stub(kNull1Slot), Code(kNull1Site) - kNull1Site,
+                       counter(kNull1Slot));
             FlushInstructionCache(GetCurrentProcess(), stub(kNull1Slot), kSlot);
             place(kNull1Slot, kNull1Site, kNull1Len);
         }
-        if (SsgCodeIs(kNull2Site, kNull2Bytes, kNull2Len) && SsgCodeIs(kNull2LoadRva, kNull2Load, sizeof(kNull2Load))) {
-            BuildNull2(stub(kNull2Slot), (uintptr_t)stub(kNull2Slot), g_base, counter(kNull2Slot));
+        if (CodeMatches(kNull2Site, kNull2Bytes, kNull2Len) && CodeMatches(kNull2LoadRva, kNull2Load, sizeof(kNull2Load))) {
+            BuildNull2(stub(kNull2Slot), (uintptr_t)stub(kNull2Slot), Code(kNull2Site) - kNull2Site,
+                       counter(kNull2Slot));
             FlushInstructionCache(GetCurrentProcess(), stub(kNull2Slot), kSlot);
             place(kNull2Slot, kNull2Site, kNull2Len);
         }
@@ -1577,8 +1552,9 @@ static void InstallLookupGuard() {
             g_lgOn[kNull1Slot] ? "on" : "not applied", g_lgOn[kNull2Slot] ? "on" : "not applied");
     }
     if (anim) {
-        if (SsgCodeIs(kAnimWin, kAnimWinBytes, kAnimWinLen)) {
-            BuildAnim(stub(kAnimSlot), (uintptr_t)stub(kAnimSlot), g_base, counter(kAnimSlot));
+        if (CodeMatches(kAnimWin, kAnimWinBytes, kAnimWinLen)) {
+            BuildAnim(stub(kAnimSlot), (uintptr_t)stub(kAnimSlot), Code(kAnimSite) - kAnimSite,
+                      counter(kAnimSlot));
             FlushInstructionCache(GetCurrentProcess(), stub(kAnimSlot), kSlot);
             if (place(kAnimSlot, kAnimSite, kAnimLen))
                 Log("[anim] guard on: an animation channel with a NaN phase is sampled at its first "
@@ -1693,17 +1669,17 @@ static void InstallSetupBanGuard() {
     if (!SsgMxbOnly("setupguard")) return;
     if (!setupguard_on.load()) { Log("[setupguard] off by config (setupguard=0)"); return; }
     if (g_origSgValidate || g_unloading.load()) return;
-    if (!SsgCodeIs(kRvaValidator, kValidator, kValidatorLen) || !SsgCodeIs(kRvaSetupJob, kSetupJob, kSetupJobLen) ||
-        !SsgCodeIs(kRvaHostPoster, kHostPoster, kHostPosterLen)) {
+    if (!CodeMatches(kRvaValidator, kValidator, kValidatorLen) || !CodeMatches(kRvaSetupJob, kSetupJob, kSetupJobLen) ||
+        !CodeMatches(kRvaHostPoster, kHostPoster, kHostPosterLen)) {
         Log("[setupguard] not applied: the setup check is not beta21f's (another game build). Nothing patched.");
         return;
     }
-    if (!InstallHook((void*)(g_base + kRvaValidator), (void*)&hkSgValidate, (void**)&g_origSgValidate,
+    if (!InstallHook((void*)Code(kRvaValidator), (void*)&hkSgValidate, (void**)&g_origSgValidate,
                      "setupValidate(0x198a90)")) {
         g_origSgValidate = nullptr;
         return;
     }
-    if (!InstallHook((void*)(g_base + kRvaSetupJob), (void*)&hkSgSetupJob, (void**)&g_origSgSetupJob,
+    if (!InstallHook((void*)Code(kRvaSetupJob), (void*)&hkSgSetupJob, (void**)&g_origSgSetupJob,
                      "setupJob(0x1684d0)")) {
         g_origSgSetupJob = nullptr;   // the validator hook alone still applies the fix
     }
@@ -1961,19 +1937,14 @@ static void NrCheck(int32_t slot, bool before) {
     for (int i = 0; i < k && g_nrLive.load(std::memory_order_relaxed); ++i) NrRecover(found[i], before);
 }
 
-// Before the sim step hook goes in. `fn` is the sim step as found. Every RVA here is beta21e's
-// and is checked byte for byte; one mismatch and nanrecover stays off (the guards still run).
+// Before the sim step hook goes in. `fn` is the sim step as found. Every code RVA here is
+// checked byte for byte; one mismatch and nanrecover stays off (the guards still run).
 static bool NrInstall(const uint8_t* fn) {
     if (g_unloading.load()) return false;
-    if (fn != (const uint8_t*)(g_base + mxb::RVA_SIM_STEP)) {
-        Log("[nanrecover] off: the sim step moved, so this is not the build its offsets are for.");
-        return false;
-    }
-    uint8_t *begin, *end;
-    if (!GetExecRange(g_base, &begin, &end)) { Log("[nanrecover] off: no .text range."); return false; }
+    g_nrReset = (nanrecover::ResetFn)Code(nanrecover::kRvaReset);
+    if (!g_nrReset) { Log("[nanrecover] off: the place-bike reset is not in this build."); return false; }
     auto check = [&](uint32_t rva, const char* bytes, int len, const char* what) {
-        const uint8_t* p = (const uint8_t*)(g_base + rva);
-        if (p < begin || p + len > end || memcmp(p, bytes, (size_t)len) != 0) {
+        if (!CodeMatches(rva, bytes, (size_t)len)) {
             Log("[nanrecover] off: %s does not match at RVA 0x%x (game updated?). The terrain "
                 "and shock guards still run.", what, rva);
             return false;
@@ -1997,7 +1968,6 @@ static bool NrInstall(const uint8_t* fn) {
         return false;
     }
     g_nrWorlds = worlds;
-    g_nrReset = (nanrecover::ResetFn)(g_base + nanrecover::kRvaReset);
     return true;
 }
 
@@ -2012,24 +1982,12 @@ static int32_t hkNanRecoverStep(int32_t slot, float dt) {
     return rc;
 }
 
-static const uint8_t* ResolveSimStepImpl(intptr_t delta, const char* tag) {
-    uint8_t *begin = nullptr, *end = nullptr;
-    if (!GetExecRange(g_base, &begin, &end)) {
-        Log("[%s] off: can't read the module's sections to place it.", tag);
+static const uint8_t* ResolveSimStepImpl(const char* tag) {
+    uint8_t* fn = reinterpret_cast<uint8_t*>(Code(mxb::RVA_SIM_STEP));
+    if (!fn || !MatchAt(fn, mxb::SIG_SIM_STEP, mxb::SIG_SIM_STEP_MASK)) {
+        Log("[%s] off: the sim step's bytes are not in this build's .text (game "
+            "updated?). Re-derive RVA_SIM_STEP before turning it on again.", tag);
         return nullptr;
-    }
-    uint8_t* fn = reinterpret_cast<uint8_t*>(g_base + mxb::RVA_SIM_STEP + delta);
-    if (fn < begin || fn >= end || !MatchAt(fn, mxb::SIG_SIM_STEP, mxb::SIG_SIM_STEP_MASK)) {
-        uint8_t* found = PatternScan(begin, end, mxb::SIG_SIM_STEP, mxb::SIG_SIM_STEP_MASK);
-        if (!found) {
-            Log("[%s] off: the sim step's bytes are not in this build's .text (game "
-                "updated?). Re-derive RVA_SIM_STEP before turning it on again.", tag);
-            return nullptr;
-        }
-        Log("[%s] sim step RELOCATED: found at RVA 0x%zx (offsets.h says 0x%zx).",
-            tag, static_cast<size_t>(reinterpret_cast<uintptr_t>(found) - g_base),
-            static_cast<size_t>(mxb::RVA_SIM_STEP));
-        fn = found;
     }
     if (mxb::LooksDetoured(fn)) {
         Log("[%s] off: the sim step is already hooked (%02X %02X %02X %02X %02X).",
@@ -2040,42 +1998,21 @@ static const uint8_t* ResolveSimStepImpl(intptr_t delta, const char* tag) {
 }
 
 // Verify, decode, hook. MX Bikes only: both the RVA and the signature are mxbikes.exe's.
-static void InstallGhsGuard(intptr_t delta) {
+static void InstallGhsGuardImpl() {
     if (!g_game->offsets_complete) {
         Log("[ghs] guard off for %s - the close function is MX Bikes' and has no twin here.",
             g_game->display);
         return;
     }
-    uint8_t *begin, *end;
-    if (!GetExecRange(g_base, &begin, &end)) {
-        Log("[ghs] guard off: can't read the module's sections to place it.");
+    uint8_t* fn = (uint8_t*)Code(mxb::RVA_GHS_CLOSE);
+    if (!fn || !MatchAt(fn, mxb::SIG_GHS_CLOSE, mxb::SIG_GHS_CLOSE_MASK)) {
+        Log("[ghs] guard off: the close signature is not in this build's .text. If the "
+            "game updated, re-derive RVA_GHS_CLOSE before trusting the old address.");
         return;
-    }
-    uint8_t* fn = (uint8_t*)(g_base + mxb::RVA_GHS_CLOSE + delta);
-    // Somebody hooked it before us - a second copy of FrostMod in this process, or another
-    // mod. Say so and leave it alone: the signature cannot match a patched prologue, and
-    // the scan below would then blame a game update for a detour sitting in front of us.
-    if (fn >= begin && fn < end && mxb::LooksDetoured(fn)) {
-        Log("[ghs] guard off: 0x%zx is already hooked (%02X %02X %02X %02X %02X). Another "
-            "copy of FrostMod is loaded, or another mod got there first. Leaving their hook "
-            "alone - two detours on one function is how you make this worse.",
-            (size_t)(fn - g_base), fn[0], fn[1], fn[2], fn[3], fn[4]);
-        return;
-    }
-    if (fn < begin || fn >= end || !MatchAt(fn, mxb::SIG_GHS_CLOSE, mxb::SIG_GHS_CLOSE_MASK)) {
-        uint8_t* found = PatternScan(begin, end, mxb::SIG_GHS_CLOSE, mxb::SIG_GHS_CLOSE_MASK);
-        if (!found) {
-            Log("[ghs] guard off: the close signature is not in this build's .text. If the "
-                "game updated, re-derive RVA_GHS_CLOSE before trusting the old address.");
-            return;
-        }
-        Log("[ghs] close RELOCATED: found at RVA 0x%zx (offsets.h says 0x%zx).",
-            (size_t)(found - g_base), (size_t)mxb::RVA_GHS_CLOSE);
-        fn = found;
     }
 
     // The slot table from the function's own RIP-relative lea: a .data RVA does not move
-    // by the .text delta, so decoding is the only way to still be right after an update.
+    // with the code, so decoding is the only way to still be right after an update.
     const int32_t disp = *(const int32_t*)(fn + mxb::GHS_LEA_DISP_OFF);
     uint8_t* table = fn + mxb::GHS_LEA_END_OFF + disp;
     auto* dos = (IMAGE_DOS_HEADER*)g_base;
@@ -2107,16 +2044,15 @@ static void InstallGhsGuard(intptr_t delta) {
 void Configure(const Host& host) {
     g_host = host;
     g_base = host.game_base;
-    g_sigDelta = host.sig_delta;
     g_game = host.game ? host.game : &GAME_MXB;
 }
 
 void SetUnloading(bool unloading) { g_unloading.store(unloading); }
 
-void InstallGhsGuard() { InstallGhsGuard(g_sigDelta); }
-void InstallTerrainGuard() { InstallTerrainGuard(g_sigDelta); }
-void InstallTrainerGuard() { InstallTrainerGuard(g_sigDelta); }
-void InstallTyreFallback() { InstallTyreFallback(g_sigDelta); }
+void InstallGhsGuard() { InstallGhsGuardImpl(); }
+void InstallTerrainGuard() { InstallTerrainGuardImpl(); }
+void InstallTrainerGuard() { InstallTrainerGuardImpl(); }
+void InstallTyreFallback() { InstallTyreFallbackImpl(); }
 void InstallMapGuard() { InstallMapGuardImpl(); }
 void InstallShockGuard() { InstallShockGuardImpl(); }
 void InstallSessionGuards() { InstallSessionGuardsImpl(); }
@@ -2128,19 +2064,19 @@ void Tick() {
 }
 
 bool NanRecoverInstall(const uint8_t* sim_step) { return NrInstall(sim_step); }
-const uint8_t* ResolveSimStep(intptr_t delta, const char* log_tag) {
-    return ResolveSimStepImpl(delta, log_tag ? log_tag : "nanrecover");
+const uint8_t* ResolveSimStep(const char* log_tag) {
+    return ResolveSimStepImpl(log_tag ? log_tag : "nanrecover");
 }
 bool InstallSimStepHook(const uint8_t* sim_step, void* detour, void** original) {
     return sim_step && InstallHook(const_cast<uint8_t*>(sim_step), detour, original,
                                    "simStep(0x1be3a0)");
 }
-bool InstallNanRecoverHook(intptr_t delta) {
+bool InstallNanRecoverHook() {
     if (!nanrecover_on.load()) {
         Log("[nanrecover] off by config (nanrecover=0)");
         return false;
     }
-    const uint8_t* fn = ResolveSimStepImpl(delta, "nanrecover");
+    const uint8_t* fn = ResolveSimStepImpl("nanrecover");
     if (!fn || !NrInstall(fn) ||
         !InstallSimStepHook(fn, reinterpret_cast<void*>(&hkNanRecoverStep),
                             reinterpret_cast<void**>(&g_origNanRecoverStep))) return false;

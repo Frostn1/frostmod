@@ -400,7 +400,7 @@ struct Face {
     int    w = 0, h = 0, levels = 1, channel = 0;
     laptimer::Orient o = laptimer::TOP_FIRST;
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
-    uint64_t nextAt = 0;          // an animated screen: next frame due (ms), 30 a second at most
+    uint64_t nextAt = 0;          // next update due (ms): screens 30 a second, paints ~80
     bool glow = false, glowSeen = false;
     int paint = -1, frame = -1;   // an animated paint: its g_paints index and the frame shown
     bool cpu = false;             // the GPU can't draw into it: whole frames are uploaded instead
@@ -495,6 +495,9 @@ void Upload(const Face& f, const Image& canvas) {
 // fraction between them, then its mips made: smooth at any frame rate. The CPU path (Upload) cost
 // ~10 ms a frame for a 1024 paint with mips (LtBlit in frostmod measured the same). False = the
 // face can't be drawn into (a compressed format): the caller uploads whole frames instead.
+static int g_paintUpdates = 0, g_paintGpuN = 0;
+static double g_paintMs = 0, g_paintGpuMs = 0;   // CPU time in Frame, GPU time from a timer query
+
 bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
     static struct {
         void(APIENTRY* genFb)(GLsizei, GLuint*);
@@ -505,7 +508,13 @@ bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
         void(APIENTRY* useProgram)(GLuint);
         void(APIENTRY* activeTexture)(GLenum);
         void(APIENTRY* bindSampler)(GLuint, GLuint);   // GL 3.3: may be missing
-        GLuint fb;
+        void(APIENTRY* genQueries)(GLsizei, GLuint*);
+        void(APIENTRY* beginQuery)(GLenum, GLuint);
+        void(APIENTRY* endQuery)(GLenum);
+        void(APIENTRY* queryiv)(GLuint, GLenum, GLint*);
+        void(APIENTRY* query64)(GLuint, GLenum, unsigned long long*);
+        GLuint fb, q;
+        bool pending;
     } gl = [] {
         auto get = [](const char* n) { void* p = (void*)wglGetProcAddress(n); return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p; };
         decltype(gl) g{};
@@ -517,10 +526,25 @@ bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
         g.useProgram = (decltype(g.useProgram))get("glUseProgram");
         g.activeTexture = (decltype(g.activeTexture))get("glActiveTexture");
         g.bindSampler = (decltype(g.bindSampler))get("glBindSampler");
+        g.genQueries = (decltype(g.genQueries))get("glGenQueries");
+        g.beginQuery = (decltype(g.beginQuery))get("glBeginQuery");
+        g.endQuery = (decltype(g.endQuery))get("glEndQuery");
+        g.queryiv = (decltype(g.queryiv))get("glGetQueryObjectiv");
+        g.query64 = (decltype(g.query64))get("glGetQueryObjectui64v");
+        if (g.genQueries && g.beginQuery && g.endQuery && g.queryiv && g.query64) g.genQueries(1, &g.q);
         if (g.genFb && g.bindFb && g.fbTex && g.status && g.genMip && g.useProgram && g.activeTexture) g.genFb(1, &g.fb);
         return g;
     }();
     if (!gl.fb) return false;
+    if (gl.pending) {   // last update's GPU time, read only once ready: never a stall
+        GLint ready = 0;
+        gl.queryiv(gl.q, 0x8867 /*QUERY_RESULT_AVAILABLE*/, &ready);
+        if (ready) {
+            unsigned long long ns = 0;
+            gl.query64(gl.q, 0x8866 /*QUERY_RESULT*/, &ns);
+            g_paintGpuMs += ns / 1e6, ++g_paintGpuN, gl.pending = false;
+        }
+    }
     const int n = int(a.frames.size());
     if (a.tex.empty()) {
         a.tex.resize(n);
@@ -569,12 +593,15 @@ bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
             glTexCoord2f(0, 1), glVertex2f(-1, s);
             glEnd();
         };
+        const bool timed = gl.q && !gl.pending;
+        if (timed) gl.beginQuery(0x88BF /*TIME_ELAPSED*/, gl.q);
         quad(a.tex[i], 1);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         quad(a.tex[(i + 1) % n], float(frac));
         glBindTexture(GL_TEXTURE_2D, f.id);
         gl.genMip(GL_TEXTURE_2D);
+        if (timed) gl.endQuery(0x88BF), gl.pending = true;
         if (gl.bindSampler) gl.bindSampler(0, sampler);
         for (GLenum m : {GLenum(GL_TEXTURE), GLenum(GL_MODELVIEW), GLenum(GL_PROJECTION)}) glMatrixMode(m), glPopMatrix();
         glPopAttrib();
@@ -809,9 +836,6 @@ const uint8_t* Block(uint64_t now) {
     return nullptr;
 }
 
-static int g_paintUpdates = 0;
-static double g_paintMs = 0;
-
 void Frame() {
     g_halos = 0;
     static int frames = 0;
@@ -819,8 +843,9 @@ void Frame() {
     ++frames;
     if (GetTickCount64() - rateFrom >= 10000) {
         const double s = (GetTickCount64() - rateFrom) / 1000.0;
-        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms each", frames / s, g_paintUpdates / s, g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0);
-        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0;
+        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms CPU + %.3f ms GPU each", frames / s, g_paintUpdates / s,
+            g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0, g_paintGpuN ? g_paintGpuMs / g_paintGpuN : 0.0);
+        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0, g_paintGpuN = 0, g_paintGpuMs = 0;
     }
     if (g_faces.empty()) return;
     static bool drawsHooked = false;
@@ -955,6 +980,10 @@ void Frame() {
             PaintAnim& a = g_paints[f.paint];
             const int n = int(a.frames.size()), i = int(a.phase) % n;
             if (f.cpu && i == f.frame) continue;
+            // every frame up to ~80 fps, every 2nd or 3rd above: smooth, and a 180 fps game doesn't pay three times
+            const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
+            if (!f.cpu && ms < f.nextAt) continue;
+            f.nextAt = ms + 12;
             if (!begin()) return;
             LARGE_INTEGER t0, t1;
             QueryPerformanceCounter(&t0);

@@ -429,12 +429,15 @@ bool GlowInit() {
         "    gl_Position.z -= halo.z * 0.01 * gl_Position.w;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
-    const char* fs =   // squared: the screen's dark background adds next to nothing
+    // squared and times the saturation: the dark background and grey or white paint stay unlit,
+    // only the coloured light glows
+    const char* fs =
         "uniform sampler2D tex;\n"
         "uniform float gain, lod;\n"
         "void main() {\n"
         "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
-        "    gl_FragColor = vec4(c * c * gain, 1.0);\n"
+        "    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n"
+        "    gl_FragColor = vec4(c * c * s * gain, 1.0);\n"
         "}\n";
     const GLuint v = createShader(0x8B31 /*GL_VERTEX_SHADER*/), f = createShader(0x8B30 /*GL_FRAGMENT_SHADER*/);
     source(v, 1, &vs, nullptr), compile(v);
@@ -506,17 +509,18 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     g_glow.uniform3f(g_glow.halo, 0, 0, 0);
     // Graphics Overhaul draws the scene into its own HDR target and blooms what is over 1.0 there:
     // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
-    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.0f : 1.2f);
+    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : 1.5f);
     g_glow.uniform1f(g_glow.lod, 0);
     draw();
     // Beyond 25 m a part is a few pixels across and its halo less than one: the light alone.
     const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 25.0f * 25.0f;
-    const float radius[] = {0.01f, 0.025f}, gain[] = {0.35f, 0.18f}, lod[] = {1.0f, 2.0f};
+    // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
+    const float radius[] = {0.008f, 0.018f}, gain[] = {0.5f, 0.3f}, lod[] = {3.0f, 4.0f};
     for (int r = 0; r < 2 && nearby && !g_overhaul; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
-        for (int k = 0; k < 6; ++k) {
-            const float a = k * 1.047198f + r * 0.5236f;
+        for (int k = 0; k < 8; ++k) {
+            const float a = k * 0.785398f + r * 0.392699f;
             g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), radius[r]);
             draw();
         }

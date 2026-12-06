@@ -17,6 +17,14 @@ int main() {
     CHECK(kSetupJob[0x24] == 0x8D && kSetupJob[0x26] == 0x10 && kSetupJob[0x27] == 0x02, "def at bike+0x210");
     int32_t rel; std::memcpy(&rel, kSetupJob + 0x31, 4);
     CHECK(kRvaSetupJob + 0x35 + rel == kRvaValidator, "setup job calls the validator we hook");
+    std::memcpy(&rel, kSetupJob21f + 0x31, 4);
+    CHECK(kRvaSetupJob + 0x35 + rel == kRvaValidator21f, "beta21f setup job calls its own validator");
+    int32_t find21g, find21f;
+    std::memcpy(&find21g, kSetupJob + 0x0A, 4); std::memcpy(&find21f, kSetupJob21f + 0x0A, 4);
+    CHECK(find21g - find21f == 0x40, "beta21f's bike lookup is the same function, 0x40 lower");
+    for (size_t i = 0; i < kSetupJobLen; ++i)
+        if (i < 0x0A || (i > 0x0D && i < 0x31) || i > 0x34)
+            CHECK(kSetupJob[i] == kSetupJob21f[i], "the two builds differ only in call displacements");
     CHECK(kValidator[0x14] == 0x84 && kValidator[0x15] == 0x00, "first field is def+0x84");
     CHECK(kFieldCount == 37, "36 setup fields plus the per-gear walk");
 

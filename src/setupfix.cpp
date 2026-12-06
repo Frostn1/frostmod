@@ -150,32 +150,45 @@ int GuardSetupJob(int world, const uint8_t* setup) {
     return rc;
 }
 
-bool SetupMatches(uintptr_t base) {
+struct SetupSites {
+    const char* build;
+    uintptr_t validator;
+    const uint8_t* job;
+};
+constexpr SetupSites kSetupSites[] = {
+    {"beta21g", setupguard::kRvaValidator, setupguard::kSetupJob},
+    {"beta21f", setupguard::kRvaValidator21f, setupguard::kSetupJob21f},
+};
+
+const SetupSites* FindSetup(uintptr_t base) {
     using namespace setupguard;
-    return CodeIs(base, kRvaValidator, kValidator, kValidatorLen) &&
-           CodeIs(base, kRvaSetupJob, kSetupJob, kSetupJobLen);
+    for (const auto& s : kSetupSites)
+        if (CodeIs(base, s.validator, kValidator, kValidatorLen) && CodeIs(base, kRvaSetupJob, s.job, kSetupJobLen))
+            return &s;
+    return nullptr;
 }
 
 void InstallSetupGuard(uintptr_t base) {
     using namespace setupguard;
-    if (!SetupMatches(base)) {
-        Log("[setup] not applied: this mxbikes.exe is not beta21g (or the setup check moved). Nothing patched.");
+    const SetupSites* s = FindSetup(base);
+    if (!s) {
+        Log("[setup] not applied: the setup check is neither beta21g's nor beta21f's. Nothing patched.");
         return;
     }
-    void* v = reinterpret_cast<void*>(base + kRvaValidator);
+    void* v = reinterpret_cast<void*>(base + s->validator);
     void* j = reinterpret_cast<void*>(base + kRvaSetupJob);
     if (MH_CreateHook(v, reinterpret_cast<void*>(&GuardValidate), reinterpret_cast<void**>(&g_validateOrig)) != MH_OK ||
         MH_CreateHook(j, reinterpret_cast<void*>(&GuardSetupJob), reinterpret_cast<void**>(&g_setupJobOrig)) != MH_OK ||
         MH_EnableHook(v) != MH_OK || MH_EnableHook(j) != MH_OK) {
         MH_DisableHook(v);
         MH_DisableHook(j);
-        Log("[setup] not applied: could not hook +0x%llX / +0x%llX", (unsigned long long)kRvaValidator,
+        Log("[setup] not applied: could not hook +0x%llX / +0x%llX", (unsigned long long)s->validator,
             (unsigned long long)kRvaSetupJob);
         return;
     }
-    Log("[setup] on: a setup the game rejects is re-checked field by field; only a tyre size checked "
+    Log("[setup] on (%s): a setup the game rejects is re-checked field by field; only a tyre size checked "
         "against an empty size list on this server is let through (hooks at +0x%llX, +0x%llX)",
-        (unsigned long long)kRvaValidator, (unsigned long long)kRvaSetupJob);
+        s->build, (unsigned long long)s->validator, (unsigned long long)kRvaSetupJob);
 }
 
 bool Hook(uintptr_t at, void* detour, void** orig) {
@@ -363,7 +376,7 @@ DWORD WINAPI InstallThread(void*) {
     // 60 s); each fix then checks its own bytes and stays out on a build it does not know.
     bool ready = false;
     for (int i = 0; i < 600 && !ready; ++i) {
-        ready = SetupMatches(base) || FindRejoin(base) || FindRiderInfo(base) || FairSendAt(base, 0) ||
+        ready = FindSetup(base) || FindRejoin(base) || FindRiderInfo(base) || FairSendAt(base, 0) ||
                 FairSendAt(base, fairsend::kBeta21fShift);
         if (!ready) Sleep(100);
     }

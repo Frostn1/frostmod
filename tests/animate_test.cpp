@@ -114,17 +114,24 @@ int main() {
                 for (int x = cell * cw; x < (cell + 1) * cw; ++x) lit += !Is(low, x, y, s.bg);
             CHECK(lit > cw * low.h / 20, "the number on plate %d: %d px", cell, lit);
         }
-        const Rgba empty{56, 56, 56, 255};
+        const Rgba empty{102, 102, 102, 255};   // the bg lifted 40% toward the text: readable at idle
         CHECK(Count(low, empty, 0, low.h / 2) > 200 && Count(high, empty, 0, low.h / 2) == 0,
               "low revs leave the top of the digits empty, the redline fills them: %d vs %d",
               Count(low, empty, 0, low.h / 2), Count(high, empty, 0, low.h / 2));
         const Rgba white{255, 255, 255, 255};
         CHECK(Count(high, white) == 0, "no flash without a gear change");
+        int vivid = 0;   // low-key: no channel spread of a full neon (pure accent2 is 255 vs 0)
+        for (size_t i = 0; i < high.px.size(); i += 4) {
+            const int hi = std::max({high.px[i], high.px[i + 1], high.px[i + 2]}), lo = std::min({high.px[i], high.px[i + 1], high.px[i + 2]});
+            vivid += hi - lo > 120;
+        }
+        CHECK(vivid == 0, "the plate's colours are muted: %d vivid px", vivid);
+        long before = 0, after = 0;
+        for (uint8_t c : high.px) before += c;
         v.shiftAt = 4.98;
         Draw(high, s, v);
-        int bright = 0;
-        for (size_t i = 0; i < high.px.size(); i += 4) bright += high.px[i] > 200 && high.px[i + 1] > 200 && high.px[i + 2] > 200;
-        CHECK(bright > 1000, "a gear change flashes the digits white: %d px", bright);
+        for (uint8_t c : high.px) after += c;
+        CHECK(after > before * 21 / 20, "a gear change lifts the digits toward white: %ld vs %ld", after, before);
     }
 
     // Tenths are cut, like the game's HUD: 68.49 is 1:08.4, never 1:08.5.

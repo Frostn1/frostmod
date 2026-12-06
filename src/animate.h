@@ -330,14 +330,20 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
 }
 
 /// The rider's number on each plate: three cells side by side, front plate, left, right. The digits
-/// fill with the rpm like a tank, a wave on the surface, accent1 turning accent2 at the redline; a
-/// neon outline breathes round them, and a gear change flashes them white.
+/// fill with the rpm like a tank, a slow wave on the surface, accent1 turning accent2 at the redline; a
+/// soft outline breathes round them, and a gear change lifts them toward white. Low-key on purpose:
+/// the accents are muted and dimmed, the motion slow.
 inline void Number(Image& im, const Spec& s, const Values& v) {
     const int W = im.w, H = im.h, cw = W / 3;
     const double kPi = 3.14159265358979, kStroke = 0.12;
     const double rev = Clamp01(v.redline > 0 ? double(v.rpm) / v.redline : 0), level = 0.12 + 0.88 * rev;
-    const double flash = std::exp(-(v.t - v.shiftAt) * 5.0) * (v.t >= v.shiftAt), breathe = 0.7 + 0.3 * std::sin(2 * kPi * 0.9 * v.t);
-    const Rgba liquid = Mix(s.accent1, s.accent2, rev * rev), empty = Mix(s.bg, s.text, 0.22);
+    const double flash = 0.5 * std::exp(-(v.t - v.shiftAt) * 2.5) * (v.t >= v.shiftAt), breathe = 0.85 + 0.15 * std::sin(2 * kPi * 0.3 * v.t);
+    auto calm = [](Rgba c) {   // half way to its own grey, then 80% as bright
+        const int g = (c.r * 30 + c.g * 59 + c.b * 11) / 100;
+        return Mix(Rgba{0, 0, 0, 255}, Mix(Rgba{uint8_t(g), uint8_t(g), uint8_t(g), 255}, c, 0.5), 0.8);
+    };
+    const Rgba liquid = calm(Mix(s.accent1, s.accent2, rev * rev)), edge = calm(s.accent1);
+    const Rgba empty = Mix(s.bg, s.text, 0.4);   // the digits above the surface stay readable at idle (the lobby)
     const std::vector<float>& f = DigitField(v.number, cw, H, 0.62);
     for (int cell = 0; cell < 3; ++cell)
         for (int y = 0; y < H; ++y) {
@@ -346,13 +352,13 @@ inline void Number(Image& im, const Spec& s, const Values& v) {
                 const double d = f[size_t(y) * cw + x];
                 if (d > kStroke + 0.25) continue;
                 // the digits span 0.19..0.81 of the height: the surface rises through them with the rpm
-                const double surface = 0.81 - 0.62 * level + 0.02 * std::sin(2 * kPi * (x * 1.6 / cw - 1.2 * v.t));
+                const double surface = 0.81 - 0.62 * level + 0.015 * std::sin(2 * kPi * (x * 1.6 / cw - 0.4 * v.t));
                 const double in = Clamp01((kStroke - d) * 60.0);   // ~1 px soft edge
                 const double depth = (y + 0.5) / H - surface;
                 Rgba body = depth < 0 ? empty : depth < 0.015 ? Mix(liquid, s.text, 0.5) : liquid;   // a lit meniscus
                 body = Mix(body, Rgba{255, 255, 255, 255}, flash);
                 const double glow = (d > kStroke ? std::exp(-(d - kStroke) / 0.05) : 1) * breathe;
-                const Rgba gc = Mix(s.bg, s.accent1, Clamp01(glow + flash * glow));
+                const Rgba gc = Mix(s.bg, edge, Clamp01(0.6 * glow + flash * glow));
                 const Rgba o = Mix(gc, body, in);
                 p[0] = o.r, p[1] = o.g, p[2] = o.b, p[3] = 255;
             }

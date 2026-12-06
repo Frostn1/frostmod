@@ -26,6 +26,7 @@
 #include "MinHook.h"
 #include "displayfeed.h"
 #include "animate.h"
+#include "animate_lottie.h"
 #include "pluginsdk.h"
 
 namespace {
@@ -300,6 +301,11 @@ struct PaintAnim {
     double fps = 12, phase = 0;
     int drive = 0;   // 0 time, 1 rpm, 2 speed: the faster, the faster it plays
     std::vector<GLuint> tex;   // the frames on the GPU, made at first sight of the paint
+    lottie::PlayerPtr lottie{nullptr, nullptr};   // effect=lottie (MXBANIM2): frames[0] is the still
+    const uint8_t* fresh = nullptr;   // this game frame's new Lottie frame, for every texture showing the paint
+    double lottieDt = 0;              // game time since the Lottie last advanced
+    uint64_t lottieAt = 0;            // next Lottie update due (ms): ~80 a second, as the frame paints
+    int freshAt = 0, texAt = 0;       // Lottie frames taken / the one in tex[0]
 };
 std::vector<PaintAnim> g_paints;   // read at Startup; the render thread's after that
 
@@ -309,7 +315,7 @@ bool ReadPaintAnim(const std::string& path, PaintAnim& a) {
     char foot[12] = {};
     uint32_t len = 0;
     std::string t;
-    if (!_fseeki64(f, -12, SEEK_END) && std::fread(foot, 1, 12, f) == 12 && !std::memcmp(foot + 4, "MXBANIM1", 8)) {
+    if (!_fseeki64(f, -12, SEEK_END) && std::fread(foot, 1, 12, f) == 12 && (!std::memcmp(foot + 4, "MXBANIM1", 8) || !std::memcmp(foot + 4, "MXBANIM2", 8))) {
         std::memcpy(&len, foot, 4);
         if (len >= 16 && !_fseeki64(f, -int64_t(len), SEEK_END)) {
             t.resize(len);
@@ -335,6 +341,8 @@ bool ReadPaintAnim(const std::string& path, PaintAnim& a) {
         at += nl + 8;
         blobs.push_back(b);
     }
+    std::string lottieName, maskName, json;
+    Image mask;
     for (const Blob& b : blobs) {
         if (at + size_t(b.off) + b.len > t.size() - 12) return false;
         const std::string data = t.substr(at + b.off, b.len);
@@ -342,11 +350,22 @@ bool ReadPaintAnim(const std::string& path, PaintAnim& a) {
             const std::string fps = IniValue(data, "fps"), drive = IniValue(data, "drive");
             if (!fps.empty()) a.fps = std::atof(fps.c_str());
             a.drive = drive == "rpm" ? 1 : drive == "speed" ? 2 : 0;
+            if (IniValue(data, "effect") == "lottie") lottieName = IniValue(data, "lottie"), maskName = IniValue(data, "mask");
+            continue;
+        }
+        if (!lottieName.empty() && b.name == lottieName) { json = data; continue; }
+        if (!maskName.empty() && b.name == maskName) {
+            if (!DecodePng(data, mask)) return false;
             continue;
         }
         Image im;
         if (!DecodePng(data, im) || (!a.frames.empty() && (im.w != a.frames[0].w || im.h != a.frames[0].h))) return false;
         a.frames.push_back(std::move(im));
+    }
+    if (!lottieName.empty()) {
+        if (a.frames.empty() || mask.w != a.frames[0].w || mask.h != a.frames[0].h) return false;
+        a.lottie = lottie::Make(json, a.frames[0].px.data(), mask.px.data(), mask.w, mask.h);
+        return a.lottie != nullptr;
     }
     return !a.frames.empty() && a.fps > 0;
 }
@@ -366,7 +385,8 @@ void LoadPaints() {
             PaintAnim a;
             a.file = std::string(b.cFileName) + "\\" + p.cFileName;
             if (!ReadPaintAnim(dir + p.cFileName, a)) continue;
-            Log("animated paint %s: %zu frames %dx%d, %g a second", a.file.c_str(), a.frames.size(), a.frames[0].w, a.frames[0].h, a.fps);
+            if (a.lottie) Log("animated paint %s: Lottie %dx%d", a.file.c_str(), a.frames[0].w, a.frames[0].h);
+            else Log("animated paint %s: %zu frames %dx%d, %g a second", a.file.c_str(), a.frames.size(), a.frames[0].w, a.frames[0].h, a.fps);
             g_paints.push_back(std::move(a));
         } while (FindNextFileA(hp, &p));
         FindClose(hp);
@@ -495,7 +515,7 @@ void Upload(const Face& f, const Image& canvas) {
 // fraction between them, then its mips made: smooth at any frame rate. The CPU path (Upload) cost
 // ~10 ms a frame for a 1024 paint with mips (LtBlit in frostmod measured the same). False = the
 // face can't be drawn into (a compressed format): the caller uploads whole frames instead.
-static int g_paintUpdates = 0, g_paintGpuN = 0;
+static int g_paintUpdates = 0, g_paintGpuN = 0, g_screenUploads = 0;
 static double g_paintMs = 0, g_paintGpuMs = 0;   // CPU time in Frame, GPU time from a timer query
 
 bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
@@ -836,6 +856,8 @@ const uint8_t* Block(uint64_t now) {
     return nullptr;
 }
 
+static double g_topKmh = 0;
+
 void Frame() {
     g_halos = 0;
     static int frames = 0;
@@ -843,9 +865,13 @@ void Frame() {
     ++frames;
     if (GetTickCount64() - rateFrom >= 10000) {
         const double s = (GetTickCount64() - rateFrom) / 1000.0;
-        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms CPU + %.3f ms GPU each", frames / s, g_paintUpdates / s,
-            g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0, g_paintGpuN ? g_paintGpuMs / g_paintGpuN : 0.0);
-        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0, g_paintGpuN = 0, g_paintGpuMs = 0;
+        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms CPU + %.3f ms GPU each, screens %.0f uploads a second, top speed %.0f km/h", frames / s, g_paintUpdates / s,
+            g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0, g_paintGpuN ? g_paintGpuMs / g_paintGpuN : 0.0, g_screenUploads / s, g_topKmh);
+        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0, g_paintGpuN = 0, g_paintGpuMs = 0, g_screenUploads = 0, g_topKmh = 0;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mu);   // before the early return: the stock-paint run logs its speed too
+        g_topKmh = (std::max)(g_topKmh, double(g_tele.speed) * 3.6);
     }
     if (g_faces.empty()) return;
     static bool drawsHooked = false;
@@ -861,11 +887,15 @@ void Frame() {
     if (const uint8_t* block = Block(now))
         for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
     // Off an event (the menus, the bike preview) the game names no bike: the profile's bike stands in,
-    // so its screens and glow play there too, on idle values.
+    // so its screens and glow play there too, on idle values. The stand shows the bike [bike] names for
+    // the profile's class; bikeid can lag it (naming a 250 while the class's 450 stands there).
     static uint64_t nextBike = 0;
     if (!g_inEvent && now >= nextBike) {
         nextBike = now + 2000;
-        const std::string b = IniValue(ProfileIni(), "bikeid");
+        const std::string profile = ProfileIni();
+        const size_t at = profile.find("[bike]");
+        std::string b = at == std::string::npos ? "" : IniValue(profile.substr(at, profile.find("\n[", at) - at), IniValue(profile, "class").c_str());
+        if (b.empty()) b = IniValue(profile, "bikeid");
         bool other;
         {
             std::lock_guard<std::mutex> lk(g_mu);
@@ -952,6 +982,16 @@ void Frame() {
     const double dt = double(qpc.QuadPart - last) / double(qfq.QuadPart);
     last = qpc.QuadPart;
     for (PaintAnim& a : g_paints) {
+        if (a.lottie) {
+            a.fresh = nullptr, a.lottieDt += dt;
+            const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
+            if (ms < a.lottieAt) continue;
+            a.lottieAt = ms + 12;
+            lottie::Advance(*a.lottie, a.lottieDt, (std::max)(0.0, double(v.speed)) * 3.6, v.redline > 0 ? double(v.rpm) / v.redline : 0.0);
+            a.lottieDt = 0;
+            if ((a.fresh = lottie::Take(*a.lottie))) ++a.freshAt;
+            continue;
+        }
         const double k = a.drive == 1 ? 1 + 1.5 * v.rpm / (std::max)(1.0, double(v.redline)) : a.drive == 2 ? 1 + v.speed / 15.0 : 1.0;
         a.phase = std::fmod(a.phase + dt * a.fps * k, double(a.frames.size()));
     }
@@ -978,6 +1018,30 @@ void Frame() {
         f.glow = false;
         if (f.paint >= 0) {
             PaintAnim& a = g_paints[f.paint];
+            if (a.lottie) {
+                const uint8_t* px = a.fresh;
+                if (!px || !begin()) continue;
+                LARGE_INTEGER t0, t1;
+                QueryPerformanceCounter(&t0);
+                // Into the paint's own texture once (same layout as the still), then drawn into each face
+                // with its mips on the GPU; the CPU path re-orients and uploads 4 MB a face.
+                if (!f.cpu && !a.tex.empty() && a.texAt != a.freshAt) {
+                    glBindTexture(GL_TEXTURE_2D, a.tex[0]);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, a.frames[0].w, a.frames[0].h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    a.texAt = a.freshAt;
+                }
+                if (!f.cpu && !Crossfade(f, a, 0, 0.0)) f.cpu = true, Log("texture %u: no GPU draw into it, whole frames uploaded", f.id);
+                if (f.cpu) {
+                    static Image frame;
+                    frame.w = a.frames[0].w, frame.h = a.frames[0].h;
+                    frame.px.assign(px, px + size_t(frame.w) * frame.h * 4);
+                    Upload(f, frame);
+                }
+                QueryPerformanceCounter(&t1);
+                g_paintMs += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(qfq.QuadPart);
+                ++g_paintUpdates;
+                continue;
+            }
             const int n = int(a.frames.size()), i = int(a.phase) % n;
             if (f.cpu && i == f.frame) continue;
             // every frame up to ~80 fps, every 2nd or 3rd above: smooth, and a 180 fps game doesn't pay three times
@@ -1009,13 +1073,14 @@ void Frame() {
         f.glow = spec.glow;
         if (spec.animated()) {
             if (now < f.nextAt) continue;
-            f.nextAt = now + 33;
+            f.nextAt = (std::max)(f.nextAt + 33, now);   // due times step from the last one: frame lateness doesn't add up below 30 a second
         }
         if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
         else animate::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
         if (!begin()) return;
         Upload(f, canvas);
+        ++g_screenUploads;
         f.shown = canvas.px;
     }
     if (bound) {

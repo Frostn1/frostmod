@@ -6840,6 +6840,76 @@ static void LtUpload(const LtFace& f, laptimer::Image& im) {
     }
 }
 
+// A channel frame (at most 512x256) onto a custom face on the GPU: the frame goes into a small
+// texture of the channel's own and glBlitFramebuffer stretches it onto the face, then the GPU
+// makes the mips. Stretching on the CPU and uploading the face at full size stalled the render
+// thread 4-12 ms per new frame on 1024+ faces (4 channels at 60 Hz: +23-30% frame time on the rig,
+// +1% this way). `fb` holds the game's read/draw framebuffers (-1 until asked; the caller puts
+// them back). False when the driver has no framebuffer objects or the face can't be drawn into:
+// the caller does it on the CPU instead.
+static bool LtBlit(const LtFace& f, int ch, uint32_t seq, std::vector<uint8_t>& px, int w, int h, GLint fb[2]) {
+    using GenFb_t = void(APIENTRY*)(GLsizei, GLuint*);
+    using BindFb_t = void(APIENTRY*)(GLenum, GLuint);
+    using FbTex_t = void(APIENTRY*)(GLenum, GLenum, GLenum, GLuint, GLint);
+    using Blit_t = void(APIENTRY*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+    using Status_t = GLenum(APIENTRY*)(GLenum);
+    using GenMip_t = void(APIENTRY*)(GLenum);
+    auto proc = [](const char* n) { void* p = (void*)wglGetProcAddress(n); return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p; };
+    static auto genFb = (GenFb_t)proc("glGenFramebuffers");
+    static auto bindFb = (BindFb_t)proc("glBindFramebuffer");
+    static auto fbTex = (FbTex_t)proc("glFramebufferTexture2D");
+    static auto blit = (Blit_t)proc("glBlitFramebuffer");
+    static auto status = (Status_t)proc("glCheckFramebufferStatus");
+    static auto genMip = (GenMip_t)proc("glGenerateMipmap");
+    if (!genFb || !bindFb || !fbTex || !blit || !status || (f.levels > 1 && !genMip)) return false;
+    static std::set<GLuint> unusable;   // faces the driver won't draw into
+    if (unusable.count(f.id)) return false;
+    static GLuint fbos[2] = {0, 0};
+    static GLuint stage[displayfeed::kChannels + 1] = {};
+    static int stageW[displayfeed::kChannels + 1] = {}, stageH[displayfeed::kChannels + 1] = {};
+    static uint32_t stageSeq[displayfeed::kChannels + 1] = {};   // a channel on several faces is staged once
+    if (!fbos[0]) genFb(2, fbos);
+    if (fb[0] < 0) {
+        glGetIntegerv(0x8CAA /*GL_READ_FRAMEBUFFER_BINDING*/, &fb[0]);
+        glGetIntegerv(0x8CA6 /*GL_DRAW_FRAMEBUFFER_BINDING*/, &fb[1]);
+    }
+    if (!stage[ch]) glGenTextures(1, &stage[ch]);
+    glBindTexture(GL_TEXTURE_2D, stage[ch]);
+    const bool fresh = stageSeq[ch] != seq;
+    if (fresh) {
+        for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;   // a display is opaque, whatever the canvas had behind it
+        stageSeq[ch] = seq;
+    }
+    if (stageW[ch] != w || stageH[ch] != h) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        g_mdoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        stageW[ch] = w, stageH[ch] = h;
+    } else if (fresh) {
+        g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    }
+    bindFb(0x8CA8 /*GL_READ_FRAMEBUFFER*/, fbos[0]);
+    fbTex(0x8CA8, 0x8CE0 /*GL_COLOR_ATTACHMENT0*/, GL_TEXTURE_2D, stage[ch], 0);
+    bindFb(0x8CA9 /*GL_DRAW_FRAMEBUFFER*/, fbos[1]);
+    fbTex(0x8CA9, 0x8CE0, GL_TEXTURE_2D, f.id, 0);
+    if (status(0x8CA9) != 0x8CD5 /*GL_FRAMEBUFFER_COMPLETE*/ || status(0x8CA8) != 0x8CD5) {
+        unusable.insert(f.id);
+        Log("[laptimer] face texture %u can't be drawn into on the GPU - stretched on the CPU instead", f.id);
+        return false;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(0x8DB9 /*GL_FRAMEBUFFER_SRGB*/);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    // The channel's rows are top first; a face stored bottom first gets them upside down.
+    const bool flip = f.o == laptimer::BOTTOM_FIRST;
+    blit(0, 0, w, h, 0, flip ? f.h : 0, f.w, flip ? 0 : f.h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    if (f.levels > 1) {
+        glBindTexture(GL_TEXTURE_2D, f.id);
+        genMip(GL_TEXTURE_2D);
+    }
+    return true;
+}
+
 // Tick(), render thread, context current: draw the faces and upload them. A built-in face is
 // redrawn when its text changes; a custom face when its channel has a new frame (or once, idle,
 // while nothing has drawn on it).
@@ -7195,7 +7265,8 @@ static void LtRenderTickBody() {
     }
     if (pbo != 0) return;   // the game has an unpack buffer bound: try again later
     lastKey = key; lastChanges = ch;
-    glPushAttrib(GL_TEXTURE_BIT);
+    glPushAttrib(GL_TEXTURE_BIT | GL_ENABLE_BIT | GL_SCISSOR_BIT | GL_COLOR_BUFFER_BIT);   // LtBlit's state too
+    GLint fb[2] = {-1, -1};
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -7222,8 +7293,10 @@ static void LtRenderTickBody() {
         }
         uint32_t& shown = customSeq[f.id];
         if (fr.seq != 0 && fr.seq != shown) {
-            laptimer::Scale(fr.px.data(), fr.w, fr.h, im, f.w, f.h);
-            LtUpload(f, im);
+            if (!LtBlit(f, f.channel, fr.seq, fr.px, fr.w, fr.h, fb)) {
+                laptimer::Scale(fr.px.data(), fr.w, fr.h, im, f.w, f.h);
+                LtUpload(f, im);
+            }
             shown = fr.seq;
         } else if (shown == ~0u) {   // nothing on the channel yet: show which one feeds it
             // unless animate.dlo (docs/ANIMATE.md) is in the game: it draws the face then
@@ -7237,6 +7310,12 @@ static void LtRenderTickBody() {
             }
             shown = 0;
         }
+    }
+    if (fb[0] >= 0) {
+        using BindFb_t = void(APIENTRY*)(GLenum, GLuint);
+        static auto bindFb = (BindFb_t)wglGetProcAddress("glBindFramebuffer");
+        bindFb(0x8CA8 /*GL_READ_FRAMEBUFFER*/, (GLuint)fb[0]);
+        bindFb(0x8CA9 /*GL_DRAW_FRAMEBUFFER*/, (GLuint)fb[1]);
     }
     glPopClientAttrib();
     glPopAttrib();

@@ -83,7 +83,84 @@ PB is the rider's best valid lap ever on this track with this bike, kept in
 `plugins\animate_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
 bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
 
-## 4. Example: the watch on a bike's bar pad
+## 4. Animation packs
+
+A pack is your own screen design for a channel: pictures, a sprite sheet that moves with the
+rpm or speed, live values and bars. A pack holds no code, so riders can share packs safely.
+Several packs can target the same screen; the rider switches between them in game.
+
+Each pack is a folder in `<MX Bikes>\plugins\animate\packs\`, with a `pack.ini` and its PNGs:
+
+```
+plugins\
+  animate.dlo
+  animate\packs\
+    big-rpm\pack.ini
+    big-rpm\gauge.png
+    rev-bars\pack.ini
+```
+
+**Switching.** In game, `]` shows the next pack and `[` the previous one, on every screen that has
+more than one. The model's own screen from `animate.ini` always comes first. The rider's pick
+is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
+runs are picked up within two seconds.
+
+### pack.ini
+
+`[pack]` comes first. Then the layers, drawn in the order they're written: a later layer
+goes on top. A section's name is the layer's type, and anything after a space only tells repeats
+apart: `[text]`, `[text gear]`, `[bar rpm]`. Boxes (`x`, `y`, `w`, `h`) are percent of the
+canvas, from the top left, and default to the whole canvas.
+
+| `[pack]` key | Values | Default |
+| --- | --- | --- |
+| `name`, `author` | text, shown in the log | the folder's name |
+| `bike` | the bike's folder name, or `*` for any bike | `*` |
+| `channel` | the `frost_custom` screen(s) it is for: `6`, or `1, 6` | required |
+| `canvas`, `background`, `units` | as in `animate.ini` | |
+| `preset`, `widget`, `text`, `accent1`, `accent2` | as in `animate.ini`: used when the pack has no layers | |
+
+| Layer | Keys |
+| --- | --- |
+| `[image]` | `file`: a PNG in the pack's folder (transparency is kept). `x y w h` |
+| `[frames]` | `file`: a sprite sheet, cells left to right then down. `cols`, `rows`, `count` (default `cols` x `rows`).<br>`drive`: `rpm`, `speed`, `gear` or `time`. rpm and speed run `min` to `max` over the cells (`max` defaults to the bike's limiter for rpm, 150 for speed, in the pack's units). gear: cell 0 is neutral, cell 1 first gear. time: `fps`, looping.<br>`x y w h` |
+| `[text]` | `show`: `lap`, `last`, `pb`, `avg`, `rpm`, `speed`, `gear`, `clock`, or `label`: fixed text. `color`, `align` (`left`, `center`, `right`). `x y w h`: the text is as big as fits the box |
+| `[bar]` | `show`: `rpm` or `speed`. `color`, `back` (the empty part), `shift` (the colour at or past the bike's shift rpm), `max`. `x y w h`: a box taller than wide fills from the bottom up |
+
+A pack that can't be read (no `channel`, a PNG that won't open) is skipped and the reason
+written to `plugins\animate.log`; the other packs still load. A line the plugin doesn't understand
+is skipped and logged the same way.
+
+Two examples come with this guide in [`animate/packs/`](animate/packs/):
+
+- `big-rpm`: a round tach from a 32-cell sprite sheet (`drive = rpm`), the gear in the middle and the rpm under it.
+- `rev-bars`: no pictures: a vertical rev bar that turns red at the shift point, the gear and the speed.
+
+```ini
+[pack]
+name = Big RPM
+bike = *
+channel = 6
+canvas = 232x256
+
+[frames]
+file = gauge.png
+cols = 8
+rows = 4
+drive = rpm
+
+[text gear]
+show = gear
+x = 35
+y = 52
+w = 30
+h = 22
+color = FFFFFF
+```
+
+Video isn't played. For a moving picture, put its frames in a sprite sheet with `drive = time`.
+
+## 5. Example: the watch on a bike's bar pad
 
 The example square watch has its face on `frost_custom6` and ships as `watch_LOD0.fbx`.
 To put it on a bike's bar pad:

@@ -113,6 +113,62 @@ int main() {
         CHECK(!z.live(2, 10), "a channel never written is free");
     }
 
+    // A pack: [pack] keys, then layers in file order; channels as a list; bad lines named.
+    {
+        std::string bad;
+        const Pack p = ParsePack("[pack]\nname = Big RPM\nbike = FROST_X\nchannel = 1, 6\ncanvas = 200x100\nunits = mph\n"
+                                 "[frames]\nfile = gauge.png\ncols = 4\nrows = 2\ndrive = rpm\n"
+                                 "[text 2]\nshow = gear\nalign = right\ncolor = FF0000\n[bar]\nshow = clock\n[wobble]\nx = 5\n",
+                                 &bad);
+        CHECK(p.name == "Big RPM" && p.bike == "FROST_X" && p.channel[1] && p.channel[6] && !p.channel[2] && p.spec.mph,
+              "[pack] read");
+        CHECK(p.fits("frost_x", 6) && !p.fits("OTHER", 6) && !p.fits("FROST_X", 2), "bike and channel match");
+        CHECK(p.layers.size() == 3 && p.layers[0].kind == L_FRAMES && p.layers[0].file == "gauge.png" && p.layers[0].cols == 4 &&
+                  p.layers[0].drive == D_RPM && p.layers[1].kind == L_TEXT && p.layers[1].shows && p.layers[1].show == W_GEAR &&
+                  p.layers[1].align == 1,
+              "layers read");
+        CHECK(bad == "show = clock\n[wobble]\nx = 5\n", "a bar can't show a clock; an unknown section and its keys: %s", bad.c_str());
+        std::string none;
+        ParsePack("[pack]\nname = x\n[image]\n", &none);
+        CHECK(none.find("[pack] has no channel") != std::string::npos && none.find("has no file") != std::string::npos,
+              "a pack with nowhere to show, or an image without a file, is flagged: %s", none.c_str());
+    }
+
+    // A [frames] sheet: rpm from min to the limiter over the cells; gear as the cell; time loops.
+    {
+        Layer l;
+        l.kind = L_FRAMES, l.cols = 5, l.rows = 2, l.drive = D_RPM;
+        Values v;
+        v.redline = 10000, v.rpm = 5000;
+        CHECK(FrameIndex(l, v, false, 0) == 5, "half the limiter is cell 5 of 0..9: %d", FrameIndex(l, v, false, 0));
+        v.rpm = 20000;
+        CHECK(FrameIndex(l, v, false, 0) == 9, "past the limiter stays on the last cell");
+        l.drive = D_GEAR, v.gear = 3;
+        CHECK(FrameIndex(l, v, false, 0) == 3, "gear 3 is cell 3");
+        l.drive = D_TIME, l.fps = 10, l.count = 4;
+        CHECK(FrameIndex(l, v, false, 0.55) == 1 && FrameIndex(l, v, false, 0.45) == 0, "10 fps over count 4 cells");
+    }
+
+    // A pack's sheet cell and bar land where its boxes say; a tall bar fills bottom up.
+    {
+        Pack p;
+        p.spec.cw = 100, p.spec.ch = 100;
+        Layer f;
+        f.kind = L_FRAMES, f.cols = 2, f.rows = 1, f.drive = D_GEAR, f.w = 50;
+        f.pic.init(4, 2);
+        f.pic.fill(0, 0, 2, 2, Rgba{255, 0, 0, 255});
+        f.pic.fill(2, 0, 4, 2, Rgba{0, 0, 255, 255});
+        Layer b;
+        b.kind = L_BAR, b.show = W_RPM, b.x = 80, b.w = 10, b.max = 10000;
+        p.layers = {f, b};
+        Values v;
+        v.gear = 1, v.rpm = 2500;
+        Image im;
+        DrawPack(im, p, v, 0);
+        CHECK(Is(im, 10, 50, Rgba{0, 0, 255, 255}) && Is(im, 60, 50, p.spec.bg), "gear 1 shows the right cell, in the left half");
+        CHECK(Is(im, 85, 90, b.color) && Is(im, 85, 70, b.back), "a quarter of a tall bar lit from the bottom");
+    }
+
     if (g_failures) std::printf("%d failure(s)\n", g_failures);
     else std::printf("animate: all passed\n");
     return g_failures ? 1 : 0;

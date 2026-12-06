@@ -183,7 +183,7 @@ add_library(animate SHARED src/animate.cpp
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${ANIMATE_DLL_RC})
 set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-target_link_libraries(animate PRIVATE opengl32)
+target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid)
 target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 

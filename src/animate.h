@@ -1,6 +1,6 @@
-// displaylite.h - the pure part of display_lite.dlo (src/displaylite.cpp): the creator's config
-// file, the values a screen shows, and the screens themselves. docs/DISPLAY_LITE.md is the
-// creator's side. Pure C++, runs anywhere; tests/displaylite_test.cpp.
+// animate.h - the pure part of animate.dlo (src/animate.cpp): the creator's config
+// file, the values a screen shows, and the screens themselves. docs/ANIMATE.md is the
+// creator's side. Pure C++, runs anywhere; tests/animate_test.cpp.
 //
 // A frost_custom<n> face (src/laptimer.h finds it among the game's texture uploads) is drawn on a
 // canvas the screen's own shape (`canvas = 232x256`), then stretched over the whole texture, so a
@@ -16,7 +16,7 @@
 
 #include "laptimer.h"
 
-namespace displaylite {
+namespace animate {
 
 using laptimer::Image;
 using laptimer::Rgba;
@@ -264,4 +264,4 @@ private:
     Slot slot_[laptimer::kChannels + 1];
 };
 
-}  // namespace displaylite
+}  // namespace animate

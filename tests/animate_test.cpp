@@ -1,6 +1,6 @@
-// display_lite.dlo's pure part (src/displaylite.h): the creator's ini, the times, the screens.
+// animate.dlo's pure part (src/animate.h): the creator's ini, the times, the screens.
 
-#include "../src/displaylite.h"
+#include "../src/animate.h"
 
 #include <cstdio>
 
@@ -16,7 +16,7 @@ static int g_failures = 0;
         }                                                                       \
     } while (0)
 
-using namespace displaylite;
+using namespace animate;
 
 static bool Is(const Image& im, int x, int y, Rgba c) {
     const uint8_t* p = &im.px[(size_t(y) * im.w + x) * 4];
@@ -114,6 +114,6 @@ int main() {
     }
 
     if (g_failures) std::printf("%d failure(s)\n", g_failures);
-    else std::printf("displaylite: all passed\n");
+    else std::printf("animate: all passed\n");
     return g_failures ? 1 : 0;
 }

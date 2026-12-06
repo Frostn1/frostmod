@@ -1,10 +1,10 @@
-# display-lite: live screens on your model
+# Animate: live screens on your model
 
-`display_lite.dlo` is one small plugin you ship with your model. It draws live data on the model's
+`animate.dlo` is one small plugin you ship with your model. It draws live data on the model's
 screen parts (a watch, a dash, a tach) straight from the game: lap time, personal best, average
 lap, rpm, speed, gear and the clock. The rider needs nothing else: no MXB App, no game integration.
 
-The rider puts `display_lite.dlo` into `<MX Bikes>\plugins\` and picks your bike. That's all.
+The rider puts `animate.dlo` into `<MX Bikes>\plugins\` and picks your bike. That's all.
 
 ## 1. Make the screen part in Blender
 
@@ -42,9 +42,9 @@ to DDS.
 
 ## 3. The config file
 
-`display_lite.ini` says which channel shows which layout. Put it next to the bike's files
-(`mods\bikes\<your bike>\display_lite.ini`). For a bike shipped as a `.pkz`, or for gear, put it next
-to the plugin (`plugins\display_lite.ini`). A channel with no section shows the watch layout.
+`animate.ini` says which channel shows which layout. Put it next to the bike's files
+(`mods\bikes\<your bike>\animate.ini`). For a bike shipped as a `.pkz`, or for gear, put it next
+to the plugin (`plugins\animate.ini`). A channel with no section shows the watch layout.
 
 ```ini
 ; the watch on the bar pad
@@ -76,11 +76,11 @@ text = FF3030
 | `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
 
 The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
-written to `plugins\display_lite.log`.
+written to `plugins\animate.log`.
 
 **The values.** The running lap counts from the line (from going on track until the first crossing).
 PB is the rider's best valid lap ever on this track with this bike, kept in
-`plugins\display_lite_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
+`plugins\animate_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
 bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
 
 ## 4. Example: the watch on a bike's bar pad
@@ -101,16 +101,16 @@ To put it on a bike's bar pad:
    vertical needs the root turned the other way before export.
 5. **Point the bike at it.** `steer.hrc` names the steer object (`name = wsteer`, or `steera`,
    `steerb`, `steerc` for LODs). Keep the name the converted part has.
-6. **Add `display_lite.ini`** next to the bike with `[channel6]` and `preset = watch`.
-7. **Ship** the bike folder with `display_lite.dlo` beside it, and tell riders to copy the `.dlo`
+6. **Add `animate.ini`** next to the bike with `[channel6]` and `preset = watch`.
+7. **Ship** the bike folder with `animate.dlo` beside it, and tell riders to copy the `.dlo`
    into `<MX Bikes>\plugins\`.
 
 In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
-amber. `plugins\display_lite.log` says `texture ... is a frost_custom6 screen` when it finds it.
+amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
 
 ## With the game integration or MXB App installed
 
-display-lite keeps drawing its screens when the rider also has the game integration and MXB App.
+Animate keeps drawing its screens when the rider also has the game integration and MXB App.
 A screen MXB App is drawing on (the same `frost_custom` number) is left to the app while it draws,
-so the two never fight over one screen. When the app stops, display-lite takes it back within
-two seconds. Every other screen on the model stays display-lite's.
+so the two never fight over one screen. When the app stops, Animate takes it back within
+two seconds. Every other screen on the model stays Animate's.

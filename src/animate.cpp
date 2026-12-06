@@ -1,10 +1,10 @@
-// display_lite.dlo - live screens on models (a watch, a dash) from the game's own telemetry, with
+// animate.dlo - live screens on models (a watch, a dash) from the game's own telemetry, with
 // no MXB App and no FrostMod. A creator ships it with a model whose screen part is textured with a
-// frost_custom<n> template (docs/DISPLAY_LITE.md); the rider drops it into <MX Bikes>\plugins.
+// frost_custom<n> template (docs/ANIMATE.md); the rider drops it into <MX Bikes>\plugins.
 //
 // It is FrostMod's LAPTIMER path (src/frostmod.cpp) cut down: hooks on glTexImage2D and
 // glDeleteTextures find the template among the game's uploads, and each frame, from the
-// wglSwapBuffers hook, the screens in display_lite.ini are drawn and glTexSubImage2D'd into the
+// wglSwapBuffers hook, the screens in animate.ini are drawn and glTexSubImage2D'd into the
 // texture. With FrostMod in the game too, a channel MXB App is drawing through FrostMod is left to
 // it (two writers on one texture flicker); every other channel stays this plugin's.
 #include <windows.h>
@@ -20,7 +20,7 @@
 
 #include "MinHook.h"
 #include "displayfeed.h"
-#include "displaylite.h"
+#include "animate.h"
 #include "pluginsdk.h"
 
 namespace {
@@ -58,15 +58,15 @@ std::string ReadFile(const std::string& path) {
 // ---- what the game tells the plugin, under g_mu ----
 std::mutex          g_mu;
 laptimer::Laps      g_laps;
-displaylite::Average g_avg;
-displaylite::Values g_tele;           // rpm, gear, speed, redline, shift
-displaylite::Config g_cfg;
+animate::Average g_avg;
+animate::Values g_tele;           // rpm, gear, speed, redline, shift
+animate::Config g_cfg;
 std::string         g_pbKey;          // track|bike, once EventInit has named them
 LARGE_INTEGER       g_sampleAt = {};  // QPC of the last telemetry sample
 std::atomic<bool>   g_running{false};
 
-// The personal best per track and bike, display_lite_pb.ini beside the plugin: "track|bike=ms".
-std::string PbPath() { return g_dir + "display_lite_pb.ini"; }
+// The personal best per track and bike, animate_pb.ini beside the plugin: "track|bike=ms".
+std::string PbPath() { return g_dir + "animate_pb.ini"; }
 int PbRead(const std::string& key) {
     const std::string all = ReadFile(PbPath()), want = key + "=";
     for (size_t at = 0; at < all.size();) {
@@ -92,18 +92,18 @@ void PbSave(const std::string& key, double s) {
     if (fopen_s(&f, PbPath().c_str(), "wb") || !f) return;
     std::fwrite(out.data(), 1, out.size(), f);
     std::fclose(f);
-    Log("new personal best %s on %s", displaylite::Tenths(s).c_str(), key.c_str());
+    Log("new personal best %s on %s", animate::Tenths(s).c_str(), key.c_str());
 }
 
-// The screens: display_lite.ini beside the bike (mods\bikes\<bike>\, for a bike in a folder), else
+// The screens: animate.ini beside the bike (mods\bikes\<bike>\, for a bike in a folder), else
 // beside this plugin (a bike in a .pkz, or gear).
 void LoadConfig(const std::string& bike) {
-    std::string path = g_save + "mods\\bikes\\" + bike + "\\display_lite.ini";
+    std::string path = g_save + "mods\\bikes\\" + bike + "\\animate.ini";
     std::string text = ReadFile(path);
-    if (text.empty()) text = ReadFile(path = g_dir + "display_lite.ini");
+    if (text.empty()) text = ReadFile(path = g_dir + "animate.ini");
     std::string bad;
-    const displaylite::Config c = displaylite::Parse(text, &bad);
-    Log(text.empty() ? "no display_lite.ini beside the bike or the plugin: every screen is the watch"
+    const animate::Config c = animate::Parse(text, &bad);
+    Log(text.empty() ? "no animate.ini beside the bike or the plugin: every screen is the watch"
                      : "screens from %s", path.c_str());
     if (!bad.empty()) Log("lines not understood (skipped):\n%s", bad.c_str());
     std::lock_guard<std::mutex> lk(g_mu);
@@ -211,7 +211,7 @@ bool FrostModHere() {
 // With FrostMod in the game, the channels MXB App is drawing right now: FrostMod shows those, so
 // this plugin leaves them alone until the app stops. Without FrostMod nobody shows the app's
 // frames, so every channel stays ours. The block is only read, never made or written.
-displaylite::Writers g_writers;
+animate::Writers g_writers;
 const uint8_t* Block(uint64_t now) {
     static bool frostmod = false;
     static const uint8_t* view = nullptr;
@@ -236,8 +236,8 @@ void Frame() {
     const uint64_t now = GetTickCount64();
     if (const uint8_t* block = Block(now))
         for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
-    displaylite::Config cfg;
-    displaylite::Values v;
+    animate::Config cfg;
+    animate::Values v;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         double ahead = 0;   // the real time since the last sample: the lap runs smoothly between samples
@@ -261,11 +261,11 @@ void Frame() {
     bool bound = false;
     for (Face& f : g_faces) {
         if (g_writers.live(f.channel, now)) {
-            if (!f.shown.empty()) Log("frost_custom%d: MXB App draws it now, display-lite steps aside", f.channel);
+            if (!f.shown.empty()) Log("frost_custom%d: MXB App draws it now, Animate steps aside", f.channel);
             f.shown.clear();   // drawn again as soon as the app stops
             continue;
         }
-        displaylite::Draw(canvas, cfg.spec[f.channel], v);
+        animate::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
         if (!bound) {
             GLint pbo = 0;   // the game has an unpack buffer bound: try next frame
@@ -329,10 +329,10 @@ __declspec(dllexport) int Startup(char* savePath) {
     g_dir.resize(g_dir.find_last_of('\\') + 1);
     g_save = savePath ? savePath : "";
     if (!g_save.empty() && g_save.back() != '\\') g_save += '\\';
-    g_log = _fsopen((g_dir + "display_lite.log").c_str(), "w", _SH_DENYWR);   // readable while the game runs
+    g_log = _fsopen((g_dir + "animate.log").c_str(), "w", _SH_DENYWR);   // readable while the game runs
     // Held for the life of the game: FrostMod sees it and keeps its idle picture off our faces.
     char name[64];
-    sprintf_s(name, "Local\\FrostModDisplayLite-%lu", GetCurrentProcessId());
+    sprintf_s(name, "Local\\FrostModAnimate-%lu", GetCurrentProcessId());
     CreateMutexA(nullptr, FALSE, name);
     Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
                : "off: the GL hooks did not go in");
@@ -386,8 +386,8 @@ __declspec(dllexport) void RunLap(void* data, int size) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (lap[1] == 0 && lap[2] > 0) g_avg.add(lap[2] / 1000.0);
-        Log("lap %s%s, average %s", displaylite::Tenths(lap[2] / 1000.0).c_str(), lap[1] ? " (invalid)" : "",
-            displaylite::Tenths(g_avg.value()).c_str());
+        Log("lap %s%s, average %s", animate::Tenths(lap[2] / 1000.0).c_str(), lap[1] ? " (invalid)" : "",
+            animate::Tenths(g_avg.value()).c_str());
         if (!g_laps.on_lap(data, size)) return;
         key = g_pbKey, pb = g_laps.pb();
     }

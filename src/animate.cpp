@@ -268,12 +268,28 @@ void HookKeys() {
     Log(hooked ? "] and [ switch the screens' packs" : "keyboard not found: the packs can't be switched in game");
 }
 
+// The rider's number: race_number in the profile the game last opened (global.ini, lastprofile).
+std::string IniValue(const std::string& text, const char* key) {
+    const std::string want = std::string("\n") + key + "=";
+    const size_t at = ("\n" + text).find(want);
+    if (at == std::string::npos) return "";
+    const size_t from = at + want.size() - 1, nl = text.find_first_of("\r\n", from);
+    return text.substr(from, nl == std::string::npos ? std::string::npos : nl - from);
+}
+std::string RaceNumber() {
+    const std::string profile = IniValue(ReadFile(g_save + "global.ini"), "lastprofile");
+    const std::string n = IniValue(ReadFile(g_save + "profiles\\" + profile + "\\profile.ini"), "race_number");
+    Log("race number %s (profile %s)", n.empty() ? "not found" : n.c_str(), profile.c_str());
+    return n;
+}
+
 // ---- the faces: render thread only ----
 struct Face {
     GLuint id = 0;
     int    w = 0, h = 0, levels = 1, channel = 0;
     laptimer::Orient o = laptimer::TOP_FIRST;
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
+    uint64_t nextAt = 0;          // an animated screen: next frame due (ms), 30 a second at most
 };
 std::vector<Face> g_faces;
 
@@ -416,6 +432,11 @@ void Frame() {
     SYSTEMTIME t;
     GetLocalTime(&t);
     v.hour = t.wHour, v.minute = t.wMinute;
+    v.t = double(now % 86400000ull) / 1000.0;
+    static int lastGear = 0;
+    static double shiftAt = -1e9;
+    if (v.gear != lastGear) lastGear = v.gear, shiftAt = v.t;
+    v.shiftAt = shiftAt;
 
     // The packs, read again whenever a file under packs\ changes; each screen's pick per bike.
     static Packs packs = std::make_shared<std::vector<animate::Pack>>();
@@ -464,6 +485,10 @@ void Frame() {
         const animate::Pack* chosen = nullptr;
         for (const animate::Pack* p : choices(f.channel))
             if (p && p->folder == pick[f.channel]) chosen = p;
+        if ((chosen ? chosen->spec : cfg.spec[f.channel]).animated()) {
+            if (now < f.nextAt) continue;
+            f.nextAt = now + 33;
+        }
         if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
         else animate::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
@@ -550,6 +575,7 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     const auto* e = (const sdk_mxb::SPluginsBikeEvent_t*)data;
     const std::string bike(e->m_szBikeID, strnlen(e->m_szBikeID, 100)), track(e->m_szTrackID, strnlen(e->m_szTrackID, 100));
     LoadConfig(bike);
+    const std::string number = RaceNumber();
     const int pb = PbRead(track + "|" + bike);
     std::lock_guard<std::mutex> lk(g_mu);
     g_laps.reset();
@@ -559,6 +585,7 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     g_laps.set_pb(pb > 0 ? pb / 1000.0 : -1);
     g_tele.redline = e->m_iLimiter > 0 ? e->m_iLimiter : e->m_iMaxRPM;
     g_tele.shift = e->m_iShiftRPM;
+    g_tele.number = number;
 }
 
 __declspec(dllexport) void RunInit(void*, int) {

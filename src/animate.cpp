@@ -420,13 +420,12 @@ bool GlowInit() {
     if (!createShader || !source || !compile || !createProgram || !attach || !link || !programiv || !uniform ||
         !g_glow.use || !g_glow.activeTexture || !g_glow.uniform1f || !g_glow.uniform3f)
         return false;
-    // halo = (direction, radius in m): ftransform() keeps the unshifted draw on the game's own depth
+    // halo = (direction, radius in m). The shifted copies keep the part's own depth, so whatever is in front of it covers them
     const char* vs =
         "uniform vec3 halo;\n"
         "void main() {\n"
         "    gl_Position = ftransform();\n"
         "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
-        "    gl_Position.z -= halo.z * 0.01 * gl_Position.w;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
     // squared and times the saturation: the dark background and grey or white paint stay unlit,
@@ -459,6 +458,7 @@ bool GlowInit() {
 std::vector<GLsizei> g_glowCounts;
 bool g_glowSurvey = true;
 bool g_overhaul = false;   // Graphics Overhaul's plugin is in the game
+int g_halos = 0;           // parts given a halo this frame
 
 Face* GlowBound(GLsizei count) {
     if (!g_glow.prog || g_glowOff) return nullptr;
@@ -512,10 +512,12 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : 1.5f);
     g_glow.uniform1f(g_glow.lod, 0);
     draw();
-    // Beyond 25 m a part is a few pixels across and its halo less than one: the light alone.
-    const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 25.0f * 25.0f;
+    // A halo costs 16 draws: only parts within 8 m get one, and only the first 8 of a frame
+    // (about two bikes), which keeps a full gate of glowing bikes under 0.5 ms
+    const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 8.0f * 8.0f && g_halos < 8;
+    g_halos += nearby;
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
-    const float radius[] = {0.008f, 0.018f}, gain[] = {0.5f, 0.3f}, lod[] = {3.0f, 4.0f};
+    const float radius[] = {0.008f, 0.018f}, gain[] = {0.45f, 0.25f}, lod[] = {2.0f, 3.0f};
     for (int r = 0; r < 2 && nearby && !g_overhaul; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
@@ -600,6 +602,7 @@ const uint8_t* Block(uint64_t now) {
 }
 
 void Frame() {
+    g_halos = 0;
     if (g_faces.empty()) return;
     static bool drawsHooked = false;
     if (!drawsHooked) drawsHooked = true, HookDraws();

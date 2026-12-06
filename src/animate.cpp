@@ -888,7 +888,7 @@ void Frame() {
         for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
     // Off an event (the menus, the bike preview) the game names no bike: the profile's bike stands in,
     // so its screens and glow play there too, on idle values. The stand shows the bike [bike] names for
-    // the profile's class; bikeid can lag it (Sean's named a 250 while his MX1 OEM 450 stood there).
+    // the profile's class; bikeid can lag it (naming a 250 while the class's 450 stands there).
     static uint64_t nextBike = 0;
     if (!g_inEvent && now >= nextBike) {
         nextBike = now + 2000;

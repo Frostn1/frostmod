@@ -331,8 +331,8 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
 
 /// The rider's number on each plate: three cells side by side, front plate, left, right. The digits
 /// fill with the rpm like a tank, a slow wave on the surface, accent1 turning accent2 at the redline; a
-/// soft outline breathes round them, and a gear change lifts them toward white. Low-key on purpose
-/// (Sean: calmer, less vibrant): the accents are muted and dimmed, the motion a third of its first speed.
+/// soft outline breathes round them, and a gear change lifts them toward white. Low-key on purpose:
+/// the accents are muted and dimmed, the motion slow.
 inline void Number(Image& im, const Spec& s, const Values& v) {
     const int W = im.w, H = im.h, cw = W / 3;
     const double kPi = 3.14159265358979, kStroke = 0.12;

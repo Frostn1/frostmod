@@ -181,7 +181,7 @@ inline void Fit(Image& im, const std::string& s, int x, int y, int w, int h, Rgb
 
 /// A value row: an optional coloured tag top-left, the value as large as fits under it.
 inline void Row(Image& im, int top, int h, const std::string& s, Rgba c, const char* tag, Rgba bg) {
-    const int pad = im.w / 48 + 1;
+    const int pad = im.w / 12;   // watch screens have rounded corners: keep the digits off them
     if (tag) {
         const int k = h / 28 + 1, th = 9 * k;
         im.fill(pad, top + k, pad + (laptimer::TextCols(tag) + 2) * k, top + k + th, c);
@@ -234,9 +234,9 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
     const int pad = W / 32 + 1;
     switch (s.preset) {
         case P_WATCH:   // the bar watch: running lap, PB (accent1 tag), average lap (accent2 tag)
-            Row(im, 0, H * 36 / 100, Tenths(v.live), s.text, nullptr, s.bg);
-            Row(im, H * 36 / 100, H * 32 / 100, Tenths(v.pb), s.accent1, "PB", s.bg);
-            Row(im, H * 68 / 100, H - H * 68 / 100, Tenths(v.avg), s.accent2, "AVG", s.bg);
+            Row(im, H * 4 / 100, H * 32 / 100, Tenths(v.live), s.text, nullptr, s.bg);
+            Row(im, H * 36 / 100, H * 30 / 100, Tenths(v.pb), s.accent1, "PB", s.bg);
+            Row(im, H * 66 / 100, H * 30 / 100, Tenths(v.avg), s.accent2, "AVG", s.bg);
             break;
         case P_DASH: {  // rev bar and rpm; gear big on the left; speed and the running lap beside it
             const int r1 = H * 28 / 100, r2 = H * 72 / 100, bw = W * 64 / 100;

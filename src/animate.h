@@ -37,7 +37,8 @@ struct Spec {
 };
 
 struct Config {
-    Spec spec[laptimer::kChannels + 1];   // index = channel; a channel without a section gets the watch
+    Spec spec[laptimer::kChannels + 1];   // index = channel
+    bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
 };
 
 inline bool ParseColour(const std::string& v, Rgba* out) {
@@ -125,6 +126,7 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
           [&](const std::string& s) {
               int n = 0;
               chn = std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
+              if (chn > 0) c.on[chn] = true;
               return chn > 0;
           },
           [&](const std::string& k, const std::string& v, const std::string&) { return chn > 0 && SpecKey(c.spec[chn], k, v); });
@@ -184,7 +186,7 @@ inline void Row(Image& im, int top, int h, const std::string& s, Rgba c, const c
         const int k = h / 28 + 1, th = 9 * k;
         im.fill(pad, top + k, pad + (laptimer::TextCols(tag) + 2) * k, top + k + th, c);
         laptimer::Text(im, tag, pad + k, top + 2 * k, k, bg);
-        top += th + 2 * k, h -= th + 2 * k;
+        top += th + 4 * k, h -= th + 4 * k;   // a clear gap: touching the digits, the tag reads as one of them
     }
     Fit(im, s, pad, top, im.w - 2 * pad, h, c);
 }

@@ -44,7 +44,8 @@ to DDS.
 
 `animate.ini` says which channel shows which layout. Put it next to the bike's files
 (`mods\bikes\<your bike>\animate.ini`). For a bike shipped as a `.pkz`, or for gear, put it next
-to the plugin (`plugins\animate.ini`). A channel with no section shows the watch layout.
+to the plugin (`plugins\animate.ini`). Animate draws only the channels named here (and those a pack
+is made for): a screen on another model, such as a helmet or a tablet, is left alone.
 
 ```ini
 ; the watch on the bar pad

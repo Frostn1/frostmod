@@ -43,6 +43,7 @@ int main() {
         CHECK(c.spec[5].preset == P_SINGLE && c.spec[5].widget == W_GEAR, "channel 5 read");
         CHECK(c.spec[6].preset == P_WATCH && c.spec[6].width() == 232 && c.spec[6].height() == 256,
               "a channel with no section is the watch");
+        CHECK(c.on[3] && c.on[5] && !c.on[6], "only channels with a section are drawn: another model's screens stay its own");
         CHECK(bad.empty(), "nothing flagged: %s", bad.c_str());
     }
     {

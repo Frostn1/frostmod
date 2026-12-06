@@ -109,7 +109,7 @@ void LoadConfig(const std::string& bike) {
     if (text.empty()) text = ReadFile(path = g_dir + "animate.ini");
     std::string bad;
     const animate::Config c = animate::Parse(text, &bad);
-    Log(text.empty() ? "no animate.ini beside the bike or the plugin: every screen is the watch"
+    Log(text.empty() ? "no animate.ini beside the bike or the plugin: only packs made for this bike show"
                      : "screens from %s", path.c_str());
     if (!bad.empty()) Log("lines not understood (skipped):\n%s", bad.c_str());
     std::lock_guard<std::mutex> lk(g_mu);
@@ -430,8 +430,11 @@ void Frame() {
         pickBike = bike;
         for (int ch = 1; ch <= laptimer::kChannels; ++ch) pick[ch] = ChoiceRead(bike + "|" + std::to_string(ch));
     }
-    auto choices = [&](int ch) {   // the model's own screen first (nullptr), then the packs for it
-        std::vector<const animate::Pack*> c{nullptr};
+    // The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
+    // it. A screen with neither is another model's (a helmet, gear): it is left alone.
+    auto choices = [&](int ch) {
+        std::vector<const animate::Pack*> c;
+        if (cfg.on[ch]) c.push_back(nullptr);
         for (const animate::Pack& p : *packs)
             if (p.fits(bike, ch)) c.push_back(&p);
         return c;
@@ -444,8 +447,8 @@ void Frame() {
             const auto c = choices(f.channel);
             if (c.size() < 2) continue;
             int i = 0;
-            for (size_t k = 1; k < c.size(); ++k)
-                if (c[k]->folder == pick[f.channel]) i = int(k);
+            for (size_t k = 0; k < c.size(); ++k)
+                if (c[k] && c[k]->folder == pick[f.channel]) i = int(k);
             i = ((i + step) % int(c.size()) + int(c.size())) % int(c.size());
             pick[f.channel] = c[i] ? c[i]->folder : "";
             ChoiceSave(bike + "|" + std::to_string(f.channel), pick[f.channel]);
@@ -461,8 +464,10 @@ void Frame() {
             f.shown.clear();   // drawn again as soon as the app stops
             continue;
         }
-        const animate::Pack* chosen = nullptr;
-        for (const animate::Pack* p : choices(f.channel))
+        const auto c = choices(f.channel);
+        if (c.empty()) continue;
+        const animate::Pack* chosen = c[0];
+        for (const animate::Pack* p : c)
             if (p && p->folder == pick[f.channel]) chosen = p;
         if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
         else animate::Draw(canvas, cfg.spec[f.channel], v);

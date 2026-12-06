@@ -40,7 +40,8 @@ struct Spec {
 };
 
 struct Config {
-    Spec spec[laptimer::kChannels + 1];   // index = channel; a channel without a section gets the watch
+    Spec spec[laptimer::kChannels + 1];   // index = channel
+    bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
 };
 
 inline bool ParseColour(const std::string& v, Rgba* out) {
@@ -134,6 +135,7 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
           [&](const std::string& s) {
               int n = 0;
               chn = std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
+              if (chn > 0) c.on[chn] = true;
               return chn > 0;
           },
           [&](const std::string& k, const std::string& v, const std::string&) { return chn > 0 && SpecKey(c.spec[chn], k, v); });
@@ -191,12 +193,12 @@ inline void Fit(Image& im, const std::string& s, int x, int y, int w, int h, Rgb
 
 /// A value row: an optional coloured tag top-left, the value as large as fits under it.
 inline void Row(Image& im, int top, int h, const std::string& s, Rgba c, const char* tag, Rgba bg) {
-    const int pad = im.w / 48 + 1;
+    const int pad = im.w / 12;   // watch screens have rounded corners: keep the digits off them
     if (tag) {
         const int k = h / 28 + 1, th = 9 * k;
         im.fill(pad, top + k, pad + (laptimer::TextCols(tag) + 2) * k, top + k + th, c);
         laptimer::Text(im, tag, pad + k, top + 2 * k, k, bg);
-        top += th + 2 * k, h -= th + 2 * k;
+        top += th + 4 * k, h -= th + 4 * k;   // a clear gap: touching the digits, the tag reads as one of them
     }
     Fit(im, s, pad, top, im.w - 2 * pad, h, c);
 }
@@ -362,9 +364,9 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
     const int pad = W / 32 + 1;
     switch (s.preset) {
         case P_WATCH:   // the bar watch: running lap, PB (accent1 tag), average lap (accent2 tag)
-            Row(im, 0, H * 36 / 100, Tenths(v.live), s.text, nullptr, s.bg);
-            Row(im, H * 36 / 100, H * 32 / 100, Tenths(v.pb), s.accent1, "PB", s.bg);
-            Row(im, H * 68 / 100, H - H * 68 / 100, Tenths(v.avg), s.accent2, "AVG", s.bg);
+            Row(im, H * 4 / 100, H * 32 / 100, Tenths(v.live), s.text, nullptr, s.bg);
+            Row(im, H * 36 / 100, H * 30 / 100, Tenths(v.pb), s.accent1, "PB", s.bg);
+            Row(im, H * 66 / 100, H * 30 / 100, Tenths(v.avg), s.accent2, "AVG", s.bg);
             break;
         case P_DASH: {  // rev bar and rpm; gear big on the left; speed and the running lap beside it
             const int r1 = H * 28 / 100, r2 = H * 72 / 100, bw = W * 64 / 100;

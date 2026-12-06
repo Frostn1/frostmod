@@ -49,6 +49,16 @@ int main() {
     CHECK(DecideChangeFree(ChangeSnapshot{}, 7, true, 0, 16, kMax) == ChangeFree::Drop, "no snapshot");
     CHECK(DecideChangeFree(ChangeSnapshot{60, 17}, 7, true, 17, 16, kMax) == ChangeFree::Drop, "bad snapshot");
 
+    // Armed by any accepted CHANGEANSWER, from the own vehicle at that moment; never by a refusal.
+    {
+        const ChangeSnapshot a = frostmod::SnapshotOnAnswer(0, 3, 17, kMax);
+        CHECK(a.index == 3 && a.key == 17, "an accept snapshots the own vehicle");
+        CHECK(frostmod::SnapshotOnAnswer(2, 3, 17, kMax).index == -1, "a refusal arms nothing");
+        CHECK(frostmod::SnapshotOnAnswer(0, -1, 0, kMax).index == -1, "no own vehicle arms nothing");
+        CHECK(frostmod::SnapshotOnAnswer(0, kMax, 17, kMax).index == -1, "out of range arms nothing");
+        CHECK(DecideChangeFree(a, 7, true, 17, 16, kMax) == ChangeFree::Free, "and the move then frees it");
+    }
+
     // Riding by the page stack, as read live on a server.
     {
         const char* riding[] = {"mtrackm"};

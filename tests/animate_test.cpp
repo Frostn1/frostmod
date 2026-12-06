@@ -171,12 +171,12 @@ int main() {
         tw.pattern = L_TWINKLE;
         v.t = 3;
         Draw(im, tw, v);
-        int lit = 0;
+        int out = 0;
         for (int g = 0; g < 45; ++g) {
             const uint8_t* p = &im.px[(size_t(16 + g / 32 * 16 + 8) * 512 + g % 32 * 16 + 8) * 4];
-            lit += std::max({p[0], p[1], p[2]}) > 230;
+            out += std::max({p[0], p[1], p[2]}) < 153;
         }
-        CHECK(lit > 30 && lit < 45, "twinkle: most bulbs lit, a few dipping out (%d of 45)", lit);
+        CHECK(out >= 6 && out <= 18, "twinkle: about a quarter of the bulbs out at once (%d of 45)", out);
 
         Spec rpm = s;
         v.chase = 0, v.redline = 10000, v.rpm = 0;

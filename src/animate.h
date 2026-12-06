@@ -398,7 +398,7 @@ constexpr int kCell = 16, kCols = 32, kRows = 14, kTop = 16;
 
 /// Red, green, blue, amber along each string, as on a C9 string: full channels, the brightest the
 /// lit texture can show.
-constexpr Rgba kBulb[4] = {{255, 20, 10, 255}, {30, 255, 20, 255}, {30, 60, 255, 255}, {255, 160, 0, 255}};
+constexpr Rgba kBulb[4] = {{255, 20, 10, 255}, {30, 255, 20, 255}, {30, 60, 255, 255}, {255, 110, 0, 255}};
 /// An unlit bulb still shows its coloured glass.
 constexpr float kUnlit = 0.2f;
 
@@ -412,11 +412,11 @@ inline float Bulb(const Spec& s, const Values& v, int k, int g, Rgba* c) {
     *c = kBulb[k % 4];
     switch (s.pattern) {
         case L_CHASE: return (k - long(v.t * 8)) % 3 == 0 ? 1.0f : kUnlit;   // every third bulb, 8 steps a second
-        case L_TWINKLE: {  // lit, each bulb dipping out briefly in its own slow rhythm
+        case L_TWINKLE: {  // lit, each bulb going out for about a quarter of its own slow rhythm
             const uint32_t h = Hash(uint32_t(g) + 1);
             const double period = 1.2 + (h >> 8) % 200 / 100.0, phase = (h >> 16) % 1000 / 1000.0;
             const double dip = std::sin(6.283185307 * (v.t / period + phase));
-            return 1.0f - (1.0f - kUnlit) * float(std::pow(dip > 0 ? dip : 0, 8));
+            return 1.0f - (1.0f - kUnlit) * float(std::pow(dip > 0 ? dip : 0, 2));
         }
         case L_CYCLE: {  // the whole bike one colour, 2 s each, cross-fading in the last 0.4 s
             const long n = long(v.t / 2);

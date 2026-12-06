@@ -1683,8 +1683,15 @@ static int hkSgValidate(const uint8_t* def, const uint8_t* setup) {
 static int hkSgSetupJob(int world, const uint8_t* setup) {
     t_sgValidatorRan = false;
     const int rc = g_origSgSetupJob(world, setup);
-    if (rc != 0 && !t_sgValidatorRan)
-        Log("[setupguard] no bike found for world %d; the game bans this rider for Bike Setup", world);
+    // No vehicle for this rider yet: the handle the server passes is 0 until the rider's state and
+    // bike are in (re-set every tick), and then the game bans without looking at the setup. On the
+    // host's own check that is never a cheat, so it is let through; a setup it does check keeps the
+    // rules above.
+    if (rc != 0 && !t_sgValidatorRan && setupguard::IsHostSetup((uintptr_t)setup - g_base)) {
+        Log("[setupguard] no bike loaded yet for world %d: the game would ban this rider for Bike Setup "
+            "without looking at the setup; let through", world);
+        return 0;
+    }
     return rc;
 }
 

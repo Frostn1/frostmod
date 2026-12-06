@@ -776,7 +776,7 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     g_glow.uniform1f(g_glow.shell, 0);
     // Graphics Overhaul draws the scene into its own HDR target and blooms what is over 1.0 there:
     // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
-    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : f.bulbs ? 1.6f : 1.5f);   // a bulb burns bright at its core, its colour still showing
+    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : f.bulbs ? 2.4f : 1.5f);   // a bulb burns bright at its core, its colour still showing
     g_glow.uniform1f(g_glow.lod, 0);
     draw();
     // A halo costs 16 draws: only parts within 8 m get one, and only the first 8 of a frame
@@ -785,10 +785,12 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     g_halos += nearby;
     // A bulb is ~2 cm across: shifted copies of it read as stamps, shells round it as a soft glow,
     // kept tight so the glass's shape and colour still show through.
+    // Past 2.5 m the shells grow with distance, so from the chase cam a bulb still reads as a light.
     const float shell[] = {0.003f, 0.008f, 0.014f}, shellGain[] = {0.7f, 0.4f, 0.2f};
+    const float away = (std::max)(1.0f, std::sqrt(mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14]) / 2.5f);
     for (int r = 0; r < 3 && nearby && !g_overhaul && f.bulbs; ++r) {
         g_glow.uniform1f(g_glow.gain, shellGain[r]);
-        g_glow.uniform1f(g_glow.shell, shell[r]);
+        g_glow.uniform1f(g_glow.shell, shell[r] * away);
         draw();
     }
     g_glow.uniform1f(g_glow.shell, 0);
@@ -1101,7 +1103,7 @@ void Frame() {
         f.glow = spec.glow, f.bulbs = spec.preset == animate::P_LIGHTS;
         if (spec.animated()) {
             if (now < f.nextAt) continue;
-            f.nextAt = (std::max)(f.nextAt + 33, now);   // due times step from the last one: frame lateness doesn't add up below 30 a second
+            f.nextAt = (std::max)(f.nextAt + (f.bulbs ? 16 : 33), now);   // due times step from the last one: lateness doesn't add up; bulbs step at 60 a second, clear of 30
         }
         if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
         else animate::Draw(canvas, cfg.spec[f.channel], v);

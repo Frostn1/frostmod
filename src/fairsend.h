@@ -54,6 +54,31 @@ constexpr uintptr_t kRvaServerTick = 0x9E3AC0;  // the current network tick
 constexpr size_t    kRecStride     = 0x20;      // 32 bytes per candidate
 constexpr size_t    kMaxRecords    = 50;        // and 50 rider slots, so at most 50 of them
 
+// The hook site: writer_init, and the builder's own call to it (see frostserver.cpp). A
+// dedicated server runs whatever build is installed, so the dinput8 shim checks these bytes
+// before it hooks; beta21f has the same code 0x40 lower and the same candidate array.
+constexpr uintptr_t kRvaWriterInit        = 0x2837F0;   // writer_init(w, buf, cap)
+constexpr uintptr_t kRvaBuilderCallRet    = 0x29D710;   // the instruction after the builder's call
+constexpr uintptr_t kRvaCandidatesLea     = 0x29CA7D;   // the builder's `lea rcx, [candidates]`
+constexpr uintptr_t kBeta21fShift         = 0x40;       // all three sit this much lower in beta21f
+constexpr size_t  kWriterInitLen = 16;
+constexpr uint8_t kWriterInit[kWriterInitLen] = {
+    0x33, 0xc0, 0x48, 0x89, 0x11, 0x44, 0x89, 0x41, 0x08, 0x89, 0x41, 0x0c, 0x89, 0x41, 0x10, 0xc3,
+};
+// The 13 bytes before kRvaBuilderCallRet: `mov r8d, 0x578; call writer_init`. The call is
+// relative and both ends moved together, so beta21f's bytes are the same.
+constexpr size_t  kCallSiteLen = 13;
+constexpr uint8_t kCallSite[kCallSiteLen] = {
+    0x24, 0x40, 0x41, 0xb8, 0x78, 0x05, 0x00, 0x00, 0xe8, 0xe0, 0x60, 0xfe, 0xff,
+};
+
+/// Where the builder's 7-byte `lea r, [rip+disp]` at `rva` points.
+inline uintptr_t LeaTarget(const uint8_t* lea, uintptr_t rva) {
+    int32_t d = 0;
+    for (int i = 0; i < 4; ++i) d |= (int32_t)((uint32_t)lea[3 + i] << (8 * i));
+    return (uintptr_t)((int64_t)(rva + 7) + d);
+}
+
 /// One candidate, exactly as the game lays it out. Only the three fields we read are named;
 /// the rest is the game's and is carried through a move untouched, which is why a promotion
 /// moves whole records rather than rewriting fields.

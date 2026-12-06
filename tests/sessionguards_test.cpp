@@ -359,6 +359,12 @@ static void TestRiderInfo() {
     CHECK(kFn[kTailJmpAt] == 0xe9 && RipTarget(kFn + kTailJmpAt, kRvaFn + kTailJmpAt, 1, 5) == kRvaFill,
           "0x1B44C0 tail-jumps to 0x19A7A0");
     CHECK(kCase[14] == 0xe8 && RipTarget(kCase + 14, kRvaCase + 14, 1, 5) == kRvaFn, "the case calls 0x1B44C0");
+    CHECK(RipTarget(kFn21f + kTailJmpAt, kRvaFn21f + kTailJmpAt, 1, 5) == kRvaFill21f, "beta21f: tail-jumps to its fill");
+    CHECK(RipTarget(kCase21f + 14, kRvaCase + 14, 1, 5) == kRvaFn21f, "beta21f: the case calls its function");
+    CHECK(RipTarget(kFn21f + 11, kRvaFn21f + 11, 3, 7) == RipTarget(kFn + 11, kRvaFn + 11, 3, 7),
+          "beta21f reads the same rider list (.data did not move)");
+    CHECK(RipTarget(kFn21f + 18, kRvaFn21f + 18, 1, 5) == RipTarget(kFn + 18, kRvaFn + 18, 1, 5),
+          "beta21f calls the same find (it sits below the code that moved)");
     // The miss path: test rax,rax; jne over `mov eax, 1; ...; ret`, with nothing stored.
     CHECK(kFn[0x1A] == 0x75 && kFn[0x1C] == 0xb8 && kFn[0x1D] == kMiss && kFn[0x26] == 0xc3, "miss returns 1");
     // The caller: a dispatcher call whose result is dropped, then list 1's count from the struct.

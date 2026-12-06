@@ -6,7 +6,8 @@
 // `Local\FrostModDisplayInput`. Whichever side opens it first creates it; the game is the only
 // writer. Event n goes in slot n % kSlots under its own seqlock (odd while written, then
 // 2 * (n + 1)), and the header's count goes to n + 1 after that, so a reader that fell more than
-// kSlots behind skips ahead and never reads a half-written slot.
+// kSlots behind skips ahead and never reads a half-written slot. Typed keys and text are wiped
+// from the block a moment after they are written (Wipe): nothing typed stays in it.
 //
 // KeyGate is the other way: what the game's own keyboard still reads while the screen is used.
 //
@@ -51,8 +52,8 @@ static_assert(sizeof(Event) == 64 && offsetof(Event, u) == 8 && offsetof(Event, 
 constexpr size_t kBytes = sizeof(Header) + kSlots * sizeof(Event);
 
 /// The writer's side: event `e` (its seq ignored) as the next one. Fills in the header of a
-/// block nobody has written to yet.
-inline void Push(uint8_t* base, const Event& e) {
+/// block nobody has written to yet. Returns the event's number.
+inline uint32_t Push(uint8_t* base, const Event& e) {
     auto* cnt = reinterpret_cast<std::atomic<uint32_t>*>(base + offsetof(Header, count));
     if (std::memcmp(base, &kMagic, 4) != 0) {
         const uint32_t hd[2] = {kMagic, kVersion};
@@ -67,6 +68,19 @@ inline void Push(uint8_t* base, const Event& e) {
     std::memcpy(slot + 4, reinterpret_cast<const uint8_t*>(&e) + 4, sizeof(Event) - 4);
     seq->store(2 * (n + 1), std::memory_order_release);
     cnt->store(n + 1, std::memory_order_release);
+    return n;
+}
+
+/// Takes event `n` back out (a typed key or text, once the reader has had time to read it),
+/// unless a later event already has its slot. Its seq goes to 0 first, so a reader copying the
+/// slot right now drops it.
+inline void Wipe(uint8_t* base, uint32_t n) {
+    uint8_t* slot = base + sizeof(Header) + size_t(n % kSlots) * sizeof(Event);
+    auto* seq = reinterpret_cast<std::atomic<uint32_t>*>(slot);
+    if (seq->load(std::memory_order_relaxed) != 2 * (n + 1)) return;
+    seq->store(0, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    std::memset(slot + 4, 0, sizeof(Event) - 4);
 }
 
 /// The game's own DirectInput keyboard while the screen is used (\): the game reads no key but

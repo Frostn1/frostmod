@@ -2,6 +2,7 @@
 
 #include "../src/animate.h"
 
+#include <algorithm>
 #include <cstdio>
 
 static int g_failures = 0;
@@ -132,6 +133,58 @@ int main() {
         Draw(high, s, v);
         for (uint8_t c : high.px) after += c;
         CHECK(after > before * 21 / 20, "a gear change lifts the digits toward white: %ld vs %ld", after, before);
+    }
+
+    // Lights: the ini, then 16 x 16 cells under the 16-pixel band, one string straight after another.
+    {
+        std::string bad;
+        const Config c = Parse("[channel7]\npreset=lights\npattern=rpm\nstrings=40, 5\nglow=on\ncanvas=256x128\n", &bad);
+        const Spec& s = c.spec[7];
+        CHECK(bad.empty() && s.preset == P_LIGHTS && s.pattern == L_RPM && s.strings.size() == 2 && s.strings[1] == 5 && s.glow &&
+                  s.animated(),
+              "lights ini: %s", bad.c_str());
+        CHECK(Parse("[channel7]\nstrings=4,x\n", &bad).spec[7].strings.empty() && !bad.empty(), "a bad string count is refused");
+
+        Spec all = s;
+        all.pattern = L_ALLON;
+        Image im;
+        Values v;
+        Draw(im, all, v);
+        CHECK(im.w == 512 && im.h == 256, "lights draw on the template's own pixels, whatever the canvas");
+        CHECK(Is(im, 8, 16 + 8, kBulb[0]) && Is(im, 16 + 8, 16 + 8, kBulb[1]), "bulbs 0 and 1 in their cells");
+        CHECK(Is(im, 16 + 8, 16 + 16 + 8, kBulb[33 % 4]), "the 34th bulb wraps to the second row");
+        CHECK(Is(im, 8 * 16 + 8, 16 + 16 + 8, kBulb[0]), "string 2's first bulb straight after string 1's last");
+        CHECK(Is(im, 8, 8, Rgba{0, 0, 0, 255}) && Is(im, 13 * 16 + 8, 16 + 16 + 8, Rgba{0, 0, 0, 255}),
+              "the band and the cells past the last string stay dark");
+
+        Spec chase = s;
+        chase.pattern = L_CHASE;
+        v.t = 0;
+        Draw(im, chase, v);
+        CHECK(Is(im, 8, 24, kBulb[0]) && !Is(im, 24, 24, kBulb[1]) && Is(im, 3 * 16 + 8, 24, kBulb[3]), "chase: every third bulb");
+        v.t = 1.0 / 8;
+        Draw(im, chase, v);
+        CHECK(!Is(im, 8, 24, kBulb[0]) && Is(im, 24, 24, kBulb[1]), "chase: one step on after an eighth of a second");
+        CHECK(im.px[(size_t(24) * 512 + 8) * 4] == uint8_t(255 * kUnlit), "chase: an unlit bulb keeps a glow of its colour");
+
+        Spec tw = s;
+        tw.pattern = L_TWINKLE;
+        v.t = 3;
+        Draw(im, tw, v);
+        int lit = 0;
+        for (int g = 0; g < 45; ++g) {
+            const uint8_t* p = &im.px[(size_t(16 + g / 32 * 16 + 8) * 512 + g % 32 * 16 + 8) * 4];
+            lit += std::max({p[0], p[1], p[2]}) > 230;
+        }
+        CHECK(lit > 30 && lit < 45, "twinkle: most bulbs lit, a few dipping out (%d of 45)", lit);
+
+        Spec rpm = s;
+        v.chase = 0, v.redline = 10000, v.rpm = 0;
+        Draw(im, rpm, v);
+        const uint8_t idle = im.px[(size_t(24) * 512 + 8) * 4];
+        v.rpm = 10000;
+        Draw(im, rpm, v);
+        CHECK(idle < 120 && Is(im, 8, 24, kBulb[0]), "rpm: dim at idle, full at the redline");
     }
 
     // Tenths are cut, like the game's HUD: 68.49 is 1:08.4, never 1:08.5.

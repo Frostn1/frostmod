@@ -23,7 +23,8 @@ namespace animate {
 using laptimer::Image;
 using laptimer::Rgba;
 
-enum Preset { P_WATCH, P_DASH, P_SINGLE, P_RIMS, P_NUMBER };
+enum Preset { P_WATCH, P_DASH, P_SINGLE, P_RIMS, P_NUMBER, P_LIGHTS };
+enum Pattern { L_CHASE, L_TWINKLE, L_CYCLE, L_ALLON, L_RPM };
 enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK };
 
 /// One channel's screen, from its [channel<n>] section.
@@ -34,9 +35,12 @@ struct Spec {
     bool   mph = false;
     bool   glow = false;         // lit by itself, with a halo round it, in the game's light or not
     Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
-    bool animated() const { return preset == P_RIMS || preset == P_NUMBER; }
-    int width() const { return cw > 0 ? cw : preset == P_WATCH ? 232 : preset == P_NUMBER ? 512 : 256; }
-    int height() const { return ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : 128; }
+    Pattern pattern = L_CHASE;   // preset = lights only
+    std::vector<int> strings;    // bulbs per string, in chase order; empty = one string of every cell
+    bool animated() const { return preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS; }
+    // lights: the template's own 512 x 256 pixels, so each bulb's cell lands where its UVs are
+    int width() const { return preset == P_LIGHTS ? 512 : cw > 0 ? cw : preset == P_WATCH ? 232 : preset == P_NUMBER ? 512 : 256; }
+    int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : 128; }
 };
 
 struct Config {
@@ -79,8 +83,29 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
         else if (v == "single") s.preset = P_SINGLE;
         else if (v == "rims") s.preset = P_RIMS;
         else if (v == "number") s.preset = P_NUMBER;
+        else if (v == "lights") s.preset = P_LIGHTS;
         else return false;
         return true;
+    }
+    if (k == "pattern") {
+        static const char* names[] = {"chase", "twinkle", "cycle", "allon", "rpm"};
+        for (int i = 0; i < 5; ++i)
+            if (v == names[i]) return s.pattern = Pattern(i), true;
+        return false;
+    }
+    if (k == "strings") {
+        bool ok = true;
+        s.strings.clear();
+        for (size_t a = 0; ok && a < v.size();) {
+            char* end = nullptr;
+            const long n = std::strtol(v.c_str() + a, &end, 10);
+            ok = end != v.c_str() + a && n > 0;
+            if (ok) s.strings.push_back(int(n));
+            a = size_t(end - v.c_str());
+            while (a < v.size() && (v[a] == ',' || v[a] == ' ')) ++a;
+        }
+        if (!ok) s.strings.clear();
+        return ok;
     }
     if (k == "widget") return ParseWidget(v, &s.widget);
     if (k == "canvas") {
@@ -149,6 +174,7 @@ struct Values {
     float  speed = -1;                                // m/s
     double t = 0;                                     // seconds, drives the livery animations
     double shiftAt = -1e9;                            // t of the last gear change
+    double chase = 0;                                 // lights, rpm pattern: how far the chase has run, in bulbs (faster with revs)
     std::string number;                               // the rider's race number, from the profile
     int    hour = -1, minute = -1;
 };
@@ -365,6 +391,63 @@ inline void Number(Image& im, const Spec& s, const Values& v) {
         }
 }
 
+// ---- lights: bulb strings UV'd one bulb per cell of the frost_custom template ----
+// The cells are 16 x 16 template pixels, 32 across and 14 down between the template's 16-pixel
+// bands. The bulbs take cells left to right, row after row, one string straight after another.
+constexpr int kCell = 16, kCols = 32, kRows = 14, kTop = 16;
+
+/// Red, green, blue, amber along each string, as on a C9 string: full channels, the brightest the
+/// lit texture can show.
+constexpr Rgba kBulb[4] = {{255, 20, 10, 255}, {30, 255, 20, 255}, {30, 60, 255, 255}, {255, 160, 0, 255}};
+/// An unlit bulb still shows its coloured glass.
+constexpr float kUnlit = 0.2f;
+
+inline uint32_t Hash(uint32_t x) {
+    x ^= x >> 16, x *= 0x7feb352dU, x ^= x >> 15, x *= 0x846ca68bU, x ^= x >> 16;
+    return x;
+}
+
+/// Bulb `k` of its string (`g` counts every bulb): its colour and how lit it is, 0..1.
+inline float Bulb(const Spec& s, const Values& v, int k, int g, Rgba* c) {
+    *c = kBulb[k % 4];
+    switch (s.pattern) {
+        case L_CHASE: return (k - long(v.t * 8)) % 3 == 0 ? 1.0f : kUnlit;   // every third bulb, 8 steps a second
+        case L_TWINKLE: {  // lit, each bulb dipping out briefly in its own slow rhythm
+            const uint32_t h = Hash(uint32_t(g) + 1);
+            const double period = 1.2 + (h >> 8) % 200 / 100.0, phase = (h >> 16) % 1000 / 1000.0;
+            const double dip = std::sin(6.283185307 * (v.t / period + phase));
+            return 1.0f - (1.0f - kUnlit) * float(std::pow(dip > 0 ? dip : 0, 8));
+        }
+        case L_CYCLE: {  // the whole bike one colour, 2 s each, cross-fading in the last 0.4 s
+            const long n = long(v.t / 2);
+            const double f = v.t / 2 - n, m = f < 0.8 ? 0 : (f - 0.8) / 0.2;
+            const Rgba a = kBulb[n % 4], b = kBulb[(n + 1) % 4];
+            *c = Rgba{uint8_t(a.r + (b.r - a.r) * m), uint8_t(a.g + (b.g - a.g) * m), uint8_t(a.b + (b.b - a.b) * m), 255};
+            return 1.0f;
+        }
+        case L_RPM: {  // the chase, its speed set by the caller from the revs, brighter with them
+            const float f = v.redline > 0 ? float(v.rpm) / float(v.redline) : 0;
+            const float lit = 0.35f + 0.65f * (f < 0 ? 0 : f > 1 ? 1 : f);
+            return (k - long(v.chase)) % 3 == 0 ? lit : kUnlit * lit;
+        }
+        default: return 1.0f;   // all on
+    }
+}
+
+inline void Lights(Image& im, const Spec& s, const Values& v) {
+    Spec one = s;
+    if (one.strings.empty()) one.strings.push_back(kCols * kRows);
+    int g = 0;
+    for (size_t str = 0; str < one.strings.size(); ++str)
+        for (int k = 0; k < one.strings[str]; ++k, ++g) {
+            if (g >= kCols * kRows) return;
+            Rgba c;
+            const float l = Bulb(one, v, k, g, &c);
+            const int x = g % kCols * kCell, y = kTop + g / kCols * kCell;
+            im.fill(x + 1, y + 1, x + kCell - 1, y + kCell - 1, Rgba{uint8_t(c.r * l), uint8_t(c.g * l), uint8_t(c.b * l), 255});
+        }
+}
+
 /// The screen, row 0 = image top, at the spec's canvas size.
 inline void Draw(Image& im, const Spec& s, const Values& v) {
     const int W = s.width(), H = s.height();
@@ -390,6 +473,7 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
         }
         case P_RIMS: Rims(im, s, v); break;
         case P_NUMBER: Number(im, s, v); break;
+        case P_LIGHTS: Lights(im, s, v); break;
         case P_SINGLE: {  // one widget filling the screen, its name under it
             const int bigH = H * 64 / 100;
             if (s.widget == W_RPM) {

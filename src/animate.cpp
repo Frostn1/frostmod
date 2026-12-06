@@ -935,6 +935,13 @@ void Frame() {
     static double shiftAt = -1e9;
     if (v.gear != lastGear) lastGear = v.gear, shiftAt = v.t;
     v.shiftAt = shiftAt;
+    {   // the rpm lights' chase runs on at 3 to 30 bulbs a second with the revs
+        static uint64_t last = now;
+        static double chase = 0;
+        const double f = v.redline > 0 ? std::fmin(std::fmax(double(v.rpm) / v.redline, 0), 1) : 0;
+        chase += (now - last) / 1000.0 * (3 + 27 * f), last = now;
+        v.chase = chase;
+    }
 
     // The packs, read again whenever a file under packs\ changes; each screen's pick per bike.
     static Packs packs = std::make_shared<std::vector<animate::Pack>>();

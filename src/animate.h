@@ -282,10 +282,10 @@ inline void Rims(Image& im, const Spec& s, const Values& v) {
 inline const float* DigitStrokes(char d) {
     static const float k[10][16] = {
         {0, 0, .6f, 0, .6f, 1, 0, 1, 0, 0, -1},
-        {.12f, .18f, .38f, 0, .38f, 1, -1},
-        {0, 0, .6f, 0, .6f, .42f, 0, 1, .6f, 1, -1},
+        {.24f, 0, .42f, 0, .42f, 1, -1},
+        {0, 0, .6f, 0, .6f, .5f, 0, .5f, 0, 1, .6f, 1, -1},
         {0, 0, .6f, 0, .6f, .5f, .12f, .5f, .6f, .5f, .6f, 1, 0, 1, -1},
-        {.45f, 1, .45f, 0, 0, .66f, .6f, .66f, -1},
+        {0, 0, 0, .62f, .6f, .62f, .45f, .62f, .45f, 0, .45f, 1, -1},
         {.6f, 0, 0, 0, 0, .45f, .6f, .45f, .6f, 1, 0, 1, -1},
         {.6f, 0, 0, 0, 0, 1, .6f, 1, .6f, .5f, 0, .5f, -1},
         {0, 0, .6f, 0, .18f, 1, -1},
@@ -304,12 +304,12 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
     key = want;
     struct Seg { double x0, y0, x1, y1; };
     std::vector<Seg> segs;
-    const double gap = 0.28, adv = 0.6 + gap, total = num.size() * adv - gap;
+    const double sx = 1.2, gap = 0.32, adv = 0.6 * sx + gap, total = num.size() * adv - gap;   // wide, tightly set digits
     const double dh = std::fmin(h * size, w * 0.9 / (total + 0.15)), x0 = (w - total * dh) / 2, y0 = (h - dh) / 2;
     for (size_t i = 0; i < num.size(); ++i) {
         const float* p = DigitStrokes(num[i]);
         for (int j = 0; p && p[j + 2] >= 0; j += 2) {
-            segs.push_back({x0 + (i * adv + p[j]) * dh, y0 + p[j + 1] * dh, x0 + (i * adv + p[j + 2]) * dh, y0 + p[j + 3] * dh});
+            segs.push_back({x0 + (i * adv + p[j] * sx) * dh, y0 + p[j + 1] * dh, x0 + (i * adv + p[j + 2] * sx) * dh, y0 + p[j + 3] * dh});
         }
     }
     f.assign(size_t(w) * h, 1e9f);
@@ -317,11 +317,14 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
         for (int x = 0; x < w; ++x) {
             double best = 1e18;
             for (const Seg& s : segs) {
-                const double dx = s.x1 - s.x0, dy = s.y1 - s.y0, px = x + 0.5 - s.x0, py = y + 0.5 - s.y0;
-                const double t = Clamp01((px * dx + py * dy) / (dx * dx + dy * dy)), ex = px - t * dx, ey = py - t * dy;
-                best = std::fmin(best, ex * ex + ey * ey);
+                // In the segment's own frame, with an L4 norm: square caps and corners, slightly rounded,
+                // the blocky style of the game's own plate numbers
+                const double dx = s.x1 - s.x0, dy = s.y1 - s.y0, len = std::sqrt(dx * dx + dy * dy);
+                const double px = x + 0.5 - s.x0, py = y + 0.5 - s.y0, u = (px * dx + py * dy) / len, v = (px * dy - py * dx) / len;
+                const double au = std::fmax(0.0, std::fmax(-u, u - len)), av = std::fabs(v);
+                best = std::fmin(best, au * au * au * au + av * av * av * av);
             }
-            f[size_t(y) * w + x] = float(std::sqrt(best) / dh);
+            f[size_t(y) * w + x] = float(std::sqrt(std::sqrt(best)) / dh);
         }
     return f;
 }
@@ -331,7 +334,7 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
 /// neon outline breathes round them, and a gear change flashes them white.
 inline void Number(Image& im, const Spec& s, const Values& v) {
     const int W = im.w, H = im.h, cw = W / 3;
-    const double kPi = 3.14159265358979, kStroke = 0.09;
+    const double kPi = 3.14159265358979, kStroke = 0.12;
     const double rev = Clamp01(v.redline > 0 ? double(v.rpm) / v.redline : 0), level = 0.12 + 0.88 * rev;
     const double flash = std::exp(-(v.t - v.shiftAt) * 5.0) * (v.t >= v.shiftAt), breathe = 0.7 + 0.3 * std::sin(2 * kPi * 0.9 * v.t);
     const Rgba liquid = Mix(s.accent1, s.accent2, rev * rev), empty = Mix(s.bg, s.text, 0.22);

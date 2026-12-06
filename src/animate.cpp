@@ -70,6 +70,7 @@ std::string         g_bike;           // the bike's folder name, from EventInit
 std::string         g_pbKey;         // track|bike, once EventInit has named them
 LARGE_INTEGER       g_sampleAt = {};  // QPC of the last telemetry sample
 std::atomic<bool>   g_running{false};
+std::atomic<bool>   g_inEvent{false};    // between EventInit and EventDeinit
 
 // The personal best per track and bike, animate_pb.ini beside the plugin: "track|bike=ms".
 std::string PbPath() { return g_dir + "animate_pb.ini"; }
@@ -119,17 +120,19 @@ void LoadConfig(const std::string& bike) {
 // ---- animation packs: plugins\animate\packs\<folder>\pack.ini and its pngs ----
 std::string PacksDir() { return g_dir + "animate\\packs\\"; }
 
-bool LoadPng(const std::string& path, Image& out) {
+bool DecodePng(const std::string& bytes, Image& out) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);   // already set up on this thread either way is fine
-    wchar_t w[MAX_PATH];
-    if (!MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, w, MAX_PATH)) return false;
     IWICImagingFactory* f = nullptr;
+    IWICStream* st = nullptr;
     IWICBitmapDecoder* d = nullptr;
     IWICBitmapFrameDecode* fr = nullptr;
     IWICFormatConverter* cv = nullptr;
     UINT W = 0, H = 0;
-    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
-              SUCCEEDED(f->CreateDecoderFromFilename(w, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d)) &&
+    bool ok = !bytes.empty() &&
+              SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
+              SUCCEEDED(f->CreateStream(&st)) &&
+              SUCCEEDED(st->InitializeFromMemory((BYTE*)bytes.data(), DWORD(bytes.size()))) &&
+              SUCCEEDED(f->CreateDecoderFromStream(st, nullptr, WICDecodeMetadataCacheOnDemand, &d)) &&
               SUCCEEDED(d->GetFrame(0, &fr)) && SUCCEEDED(f->CreateFormatConverter(&cv)) &&
               SUCCEEDED(cv->Initialize(fr, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
               SUCCEEDED(cv->GetSize(&W, &H)) && W > 0 && H > 0 && W <= 4096 && H <= 4096;
@@ -140,6 +143,7 @@ bool LoadPng(const std::string& path, Image& out) {
     if (cv) cv->Release();
     if (fr) fr->Release();
     if (d) d->Release();
+    if (st) st->Release();
     if (f) f->Release();
     return ok;
 }
@@ -182,7 +186,7 @@ Packs ScanPacks() {
         bool ok = bad.find("[pack] has no channel") == std::string::npos && bad.find("has no file") == std::string::npos;
         for (animate::Layer& l : p.layers) {
             if (!ok || l.file.empty()) continue;
-            if (!LoadPng(dir + l.file, l.pic)) { bad += l.file + ": not a png that could be read\n"; ok = false; }
+            if (!DecodePng(ReadFile(dir + l.file), l.pic)) { bad += l.file + ": not a png that could be read\n"; ok = false; }
             else if (l.kind == animate::L_FRAMES && (l.pic.w < l.cols || l.pic.h < l.rows)) { bad += l.file + ": smaller than its cols x rows\n"; ok = false; }
         }
         if (!ok) { Log("pack %s skipped:\n%s", fd.cFileName, bad.c_str()); continue; }
@@ -279,11 +283,115 @@ std::string IniValue(const std::string& text, const char* key) {
     const size_t from = at + want.size() - 1, nl = text.find_first_of("\r\n", from);
     return text.substr(from, nl == std::string::npos ? std::string::npos : nl - from);
 }
+std::string ProfileIni() {
+    return ReadFile(g_save + "profiles\\" + IniValue(ReadFile(g_save + "global.ini"), "lastprofile") + "\\profile.ini");
+}
 std::string RaceNumber() {
-    const std::string profile = IniValue(ReadFile(g_save + "global.ini"), "lastprofile");
-    const std::string n = IniValue(ReadFile(g_save + "profiles\\" + profile + "\\profile.ini"), "race_number");
-    Log("race number %s (profile %s)", n.empty() ? "not found" : n.c_str(), profile.c_str());
+    const std::string n = IniValue(ProfileIni(), "race_number");
+    Log("race number %s", n.empty() ? "not found" : n.c_str());
     return n;
+}
+
+// ---- animated paints: a .pnt whose tail carries Animate's frames (layout in tools\animpnt.py) ----
+// The game reads only the paint's textures and shows the first frame as an ordinary paint.
+struct PaintAnim {
+    std::string file;
+    std::vector<Image> frames;
+    double fps = 12, phase = 0;
+    int drive = 0;   // 0 time, 1 rpm, 2 speed: the faster, the faster it plays
+    std::vector<GLuint> tex;   // the frames on the GPU, made at first sight of the paint
+};
+std::vector<PaintAnim> g_paints;   // read at Startup; the render thread's after that
+
+bool ReadPaintAnim(const std::string& path, PaintAnim& a) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return false;
+    char foot[12] = {};
+    uint32_t len = 0;
+    std::string t;
+    if (!_fseeki64(f, -12, SEEK_END) && std::fread(foot, 1, 12, f) == 12 && !std::memcmp(foot + 4, "MXBANIM1", 8)) {
+        std::memcpy(&len, foot, 4);
+        if (len >= 16 && !_fseeki64(f, -int64_t(len), SEEK_END)) {
+            t.resize(len);
+            if (std::fread(&t[0], 1, len, f) != len) t.clear();
+        }
+    }
+    std::fclose(f);
+    if (t.empty()) return false;
+    uint32_t n = 0;
+    std::memcpy(&n, t.data(), 4);
+    struct Blob { std::string name; uint32_t off = 0, len = 0; };
+    std::vector<Blob> blobs;
+    size_t at = 4;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint16_t nl = 0;
+        if (at + 2 > t.size()) return false;
+        std::memcpy(&nl, &t[at], 2);
+        if ((at += 2) + nl + 8 > t.size()) return false;
+        Blob b;
+        b.name = t.substr(at, nl);
+        std::memcpy(&b.off, &t[at + nl], 4);
+        std::memcpy(&b.len, &t[at + nl + 4], 4);
+        at += nl + 8;
+        blobs.push_back(b);
+    }
+    for (const Blob& b : blobs) {
+        if (at + size_t(b.off) + b.len > t.size() - 12) return false;
+        const std::string data = t.substr(at + b.off, b.len);
+        if (b.name == "paint.ini") {
+            const std::string fps = IniValue(data, "fps"), drive = IniValue(data, "drive");
+            if (!fps.empty()) a.fps = std::atof(fps.c_str());
+            a.drive = drive == "rpm" ? 1 : drive == "speed" ? 2 : 0;
+            continue;
+        }
+        Image im;
+        if (!DecodePng(data, im) || (!a.frames.empty() && (im.w != a.frames[0].w || im.h != a.frames[0].h))) return false;
+        a.frames.push_back(std::move(im));
+    }
+    return !a.frames.empty() && a.fps > 0;
+}
+
+// Every bike's paints: the paint a rider picks can change without the plugin hearing of it.
+void LoadPaints() {
+    const std::string bikes = g_save + "mods\\bikes\\";
+    WIN32_FIND_DATAA b, p;
+    HANDLE hb = FindFirstFileA((bikes + "*").c_str(), &b);
+    if (hb == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(b.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || b.cFileName[0] == '.') continue;
+        const std::string dir = bikes + b.cFileName + "\\paints\\";
+        HANDLE hp = FindFirstFileA((dir + "*.pnt").c_str(), &p);
+        if (hp == INVALID_HANDLE_VALUE) continue;
+        do {
+            PaintAnim a;
+            a.file = std::string(b.cFileName) + "\\" + p.cFileName;
+            if (!ReadPaintAnim(dir + p.cFileName, a)) continue;
+            Log("animated paint %s: %zu frames %dx%d, %g a second", a.file.c_str(), a.frames.size(), a.frames[0].w, a.frames[0].h, a.fps);
+            g_paints.push_back(std::move(a));
+        } while (FindNextFileA(hp, &p));
+        FindClose(hp);
+    } while (FindNextFileA(hb, &b));
+    FindClose(hb);
+}
+
+// An upload that is an animated paint's first frame, maybe loaded smaller, in either row order.
+laptimer::Orient MatchPaint(const uint8_t* px, int w, int h, int bpp, size_t stride, bool bgr, int* which) {
+    for (size_t i = 0; i < g_paints.size(); ++i) {
+        const Image& f0 = g_paints[i].frames[0];
+        if (int64_t(f0.w) * h != int64_t(f0.h) * w) continue;
+        for (const laptimer::Orient o : {laptimer::TOP_FIRST, laptimer::BOTTOM_FIRST}) {
+            int diff = 0;
+            for (int k = 0; k < 64; ++k) {
+                const int x = (k * 37 % 64) * w / 64 + w / 128, y = k * h / 64 + h / 128;
+                const int fy = (o == laptimer::TOP_FIRST ? y : h - 1 - y) * f0.h / h;
+                const uint8_t* a = px + y * stride + size_t(x) * bpp;
+                const uint8_t* b = &f0.px[(size_t(fy) * f0.w + size_t(x) * f0.w / w) * 4];
+                for (int c = 0; c < 3; ++c) diff += std::abs(a[bgr ? 2 - c : c] - b[c]);
+            }
+            if (diff < 64 * 3 * 16) { *which = int(i); return o; }
+        }
+    }
+    return laptimer::NOT_A_TIMER;
 }
 
 // ---- the faces: render thread only ----
@@ -294,6 +402,8 @@ struct Face {
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
     uint64_t nextAt = 0;          // an animated screen: next frame due (ms), 30 a second at most
     bool glow = false, glowSeen = false;
+    int paint = -1, frame = -1;   // an animated paint: its g_paints index and the frame shown
+    bool cpu = false;             // the GPU can't draw into it: whole frames are uploaded instead
 };
 std::vector<Face> g_faces;
 
@@ -332,11 +442,15 @@ void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, G
     laptimer::Kind kind = laptimer::K_LAP;
     int channel = 0;
     const laptimer::Orient o = laptimer::Detect((const uint8_t*)px, w, h, bpp, stride, &kind, &channel);
-    if (o == laptimer::NOT_A_TIMER || kind != laptimer::K_CUSTOM) return;
     Face f;
     f.id = (GLuint)bound, f.w = w, f.h = h, f.o = o, f.channel = channel;
+    if (o != laptimer::NOT_A_TIMER && kind == laptimer::K_CUSTOM)
+        Log("texture %u (%dx%d) is a frost_custom%d screen", f.id, w, h, channel);
+    else if ((f.o = MatchPaint((const uint8_t*)px, w, h, bpp, stride, format == 0x80E1 || format == 0x80E0, &f.paint)) != laptimer::NOT_A_TIMER)
+        f.channel = 0, Log("texture %u (%dx%d) is the animated paint %s", f.id, w, h, g_paints[f.paint].file.c_str());
+    else
+        return;
     g_faces.push_back(f);
-    Log("texture %u (%dx%d) is a frost_custom%d screen", f.id, w, h, channel);
 }
 
 void APIENTRY hkTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border,
@@ -375,6 +489,100 @@ void Upload(const Face& f, const Image& canvas) {
         glTexSubImage2D(GL_TEXTURE_2D, lvl, 0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
         a.swap(b), w = ow, h = oh;
     }
+}
+
+// The paint's frames i and i + 1 drawn into the face on the GPU, the second over the first by the
+// fraction between them, then its mips made: smooth at any frame rate. The CPU path (Upload) cost
+// ~10 ms a frame for a 1024 paint with mips (LtBlit in frostmod measured the same). False = the
+// face can't be drawn into (a compressed format): the caller uploads whole frames instead.
+bool Crossfade(const Face& f, PaintAnim& a, int i, double frac) {
+    static struct {
+        void(APIENTRY* genFb)(GLsizei, GLuint*);
+        void(APIENTRY* bindFb)(GLenum, GLuint);
+        void(APIENTRY* fbTex)(GLenum, GLenum, GLenum, GLuint, GLint);
+        GLenum(APIENTRY* status)(GLenum);
+        void(APIENTRY* genMip)(GLenum);
+        void(APIENTRY* useProgram)(GLuint);
+        void(APIENTRY* activeTexture)(GLenum);
+        void(APIENTRY* bindSampler)(GLuint, GLuint);   // GL 3.3: may be missing
+        GLuint fb;
+    } gl = [] {
+        auto get = [](const char* n) { void* p = (void*)wglGetProcAddress(n); return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p; };
+        decltype(gl) g{};
+        g.genFb = (decltype(g.genFb))get("glGenFramebuffers");
+        g.bindFb = (decltype(g.bindFb))get("glBindFramebuffer");
+        g.fbTex = (decltype(g.fbTex))get("glFramebufferTexture2D");
+        g.status = (decltype(g.status))get("glCheckFramebufferStatus");
+        g.genMip = (decltype(g.genMip))get("glGenerateMipmap");
+        g.useProgram = (decltype(g.useProgram))get("glUseProgram");
+        g.activeTexture = (decltype(g.activeTexture))get("glActiveTexture");
+        g.bindSampler = (decltype(g.bindSampler))get("glBindSampler");
+        if (g.genFb && g.bindFb && g.fbTex && g.status && g.genMip && g.useProgram && g.activeTexture) g.genFb(1, &g.fb);
+        return g;
+    }();
+    if (!gl.fb) return false;
+    const int n = int(a.frames.size());
+    if (a.tex.empty()) {
+        a.tex.resize(n);
+        glGenTextures(n, a.tex.data());
+        for (int k = 0; k < n; ++k) {
+            glBindTexture(GL_TEXTURE_2D, a.tex[k]);
+            // the original: the hooked one would take frame 0 for the paint itself
+            g_oTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, a.frames[k].w, a.frames[k].h, 0, GL_RGBA, GL_UNSIGNED_BYTE, a.frames[k].px.data());
+            gl.genMip(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /*CLAMP_TO_EDGE*/);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+        }
+    }
+    GLint fbo[2] = {}, prog = 0, sampler = 0;
+    glGetIntegerv(0x8CA6 /*DRAW_FRAMEBUFFER_BINDING*/, &fbo[0]);
+    glGetIntegerv(0x8CAA /*READ_FRAMEBUFFER_BINDING*/, &fbo[1]);
+    glGetIntegerv(0x8B8D /*CURRENT_PROGRAM*/, &prog);
+    gl.bindFb(0x8D40 /*FRAMEBUFFER*/, gl.fb);
+    gl.fbTex(0x8D40, 0x8CE0 /*COLOR_ATTACHMENT0*/, GL_TEXTURE_2D, f.id, 0);
+    const bool ok = gl.status(0x8D40) == 0x8CD5 /*COMPLETE*/;
+    if (ok) {
+        glPushAttrib(GL_ENABLE_BIT | GL_VIEWPORT_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_POLYGON_BIT | GL_SCISSOR_BIT | GL_TRANSFORM_BIT);
+        for (GLenum m : {GLenum(GL_PROJECTION), GLenum(GL_MODELVIEW), GLenum(GL_TEXTURE)}) glMatrixMode(m), glPushMatrix(), glLoadIdentity();
+        gl.useProgram(0);
+        for (GLenum u = 1; u < 4; ++u) gl.activeTexture(0x84C0 /*TEXTURE0*/ + u), glDisable(GL_TEXTURE_2D);
+        gl.activeTexture(0x84C0);
+        if (gl.bindSampler) glGetIntegerv(0x8919 /*SAMPLER_BINDING*/, &sampler), gl.bindSampler(0, 0);
+        for (GLenum c : {GLenum(GL_DEPTH_TEST), GLenum(GL_CULL_FACE), GLenum(GL_BLEND), GLenum(GL_ALPHA_TEST), GLenum(GL_SCISSOR_TEST), GLenum(GL_STENCIL_TEST), GLenum(GL_LIGHTING), GLenum(GL_FOG), GLenum(0x8DB9) /*FRAMEBUFFER_SRGB*/})
+            glDisable(c);
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glViewport(0, 0, f.w, f.h);
+        // texture row 0 is the image's top; the face's row 0 is the top too unless it is BOTTOM_FIRST
+        const float s = f.o == laptimer::BOTTOM_FIRST ? -1.f : 1.f;
+        auto quad = [&](GLuint t, float alpha) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glColor4f(1, 1, 1, alpha);
+            glBegin(GL_QUADS);
+            glTexCoord2f(0, 0), glVertex2f(-1, -s);
+            glTexCoord2f(1, 0), glVertex2f(1, -s);
+            glTexCoord2f(1, 1), glVertex2f(1, s);
+            glTexCoord2f(0, 1), glVertex2f(-1, s);
+            glEnd();
+        };
+        quad(a.tex[i], 1);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        quad(a.tex[(i + 1) % n], float(frac));
+        glBindTexture(GL_TEXTURE_2D, f.id);
+        gl.genMip(GL_TEXTURE_2D);
+        if (gl.bindSampler) gl.bindSampler(0, sampler);
+        for (GLenum m : {GLenum(GL_TEXTURE), GLenum(GL_MODELVIEW), GLenum(GL_PROJECTION)}) glMatrixMode(m), glPopMatrix();
+        glPopAttrib();
+        gl.useProgram(prog);
+    }
+    gl.bindFb(0x8CA9 /*DRAW_FRAMEBUFFER*/, fbo[0]);
+    gl.bindFb(0x8CA8 /*READ_FRAMEBUFFER*/, fbo[1]);
+    return ok;
 }
 
 // ---- glow: a face with glow = on is drawn twice more after the game draws it ----
@@ -517,7 +725,7 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 8.0f * 8.0f && g_halos < 8;
     g_halos += nearby;
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
-    const float radius[] = {0.008f, 0.018f}, gain[] = {0.45f, 0.25f}, lod[] = {2.0f, 3.0f};
+    const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f}, lod[] = {2.0f, 4.0f};
     for (int r = 0; r < 2 && nearby && !g_overhaul; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
@@ -601,8 +809,19 @@ const uint8_t* Block(uint64_t now) {
     return nullptr;
 }
 
+static int g_paintUpdates = 0;
+static double g_paintMs = 0;
+
 void Frame() {
     g_halos = 0;
+    static int frames = 0;
+    static uint64_t rateFrom = GetTickCount64();
+    ++frames;
+    if (GetTickCount64() - rateFrom >= 10000) {
+        const double s = (GetTickCount64() - rateFrom) / 1000.0;
+        Log("game %.0f fps, animated paint %.0f updates a second, %.3f ms each", frames / s, g_paintUpdates / s, g_paintUpdates ? g_paintMs / g_paintUpdates : 0.0);
+        rateFrom = GetTickCount64(), frames = 0, g_paintUpdates = 0, g_paintMs = 0;
+    }
     if (g_faces.empty()) return;
     static bool drawsHooked = false;
     if (!drawsHooked) drawsHooked = true, HookDraws();
@@ -616,6 +835,24 @@ void Frame() {
     const uint64_t now = GetTickCount64();
     if (const uint8_t* block = Block(now))
         for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
+    // Off an event (the menus, the bike preview) the game names no bike: the profile's bike stands in,
+    // so its screens and glow play there too, on idle values.
+    static uint64_t nextBike = 0;
+    if (!g_inEvent && now >= nextBike) {
+        nextBike = now + 2000;
+        const std::string b = IniValue(ProfileIni(), "bikeid");
+        bool other;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            other = !b.empty() && b != g_bike;
+        }
+        if (other) {
+            LoadConfig(b);
+            const std::string number = RaceNumber();
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_bike = b, g_tele.number = number;
+        }
+    }
     animate::Config cfg;
     animate::Values v;
     std::string bike;
@@ -683,10 +920,52 @@ void Frame() {
         }
     }
 
+    LARGE_INTEGER qpc, qfq;
+    QueryPerformanceCounter(&qpc);
+    QueryPerformanceFrequency(&qfq);
+    static LONGLONG last = qpc.QuadPart;
+    const double dt = double(qpc.QuadPart - last) / double(qfq.QuadPart);
+    last = qpc.QuadPart;
+    for (PaintAnim& a : g_paints) {
+        const double k = a.drive == 1 ? 1 + 1.5 * v.rpm / (std::max)(1.0, double(v.redline)) : a.drive == 2 ? 1 + v.speed / 15.0 : 1.0;
+        a.phase = std::fmod(a.phase + dt * a.fps * k, double(a.frames.size()));
+    }
+
     static Image canvas;
     bool bound = false;
+    auto begin = [&] {
+        if (bound) return true;
+        GLint pbo = 0;   // the game has an unpack buffer bound: try next frame
+        glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+        if (pbo) return false;
+        bound = true;
+        glPushAttrib(GL_TEXTURE_BIT);
+        glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
+        glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
+        return true;
+    };
     for (Face& f : g_faces) {
         f.glow = false;
+        if (f.paint >= 0) {
+            PaintAnim& a = g_paints[f.paint];
+            const int n = int(a.frames.size()), i = int(a.phase) % n;
+            if (f.cpu && i == f.frame) continue;
+            if (!begin()) return;
+            LARGE_INTEGER t0, t1;
+            QueryPerformanceCounter(&t0);
+            if (!f.cpu && !Crossfade(f, a, i, a.phase - std::floor(a.phase)))
+                f.cpu = true, Log("texture %u: no GPU draw into it, whole frames uploaded", f.id);
+            if (f.cpu) Upload(f, a.frames[i]), f.frame = i;
+            QueryPerformanceCounter(&t1);
+            g_paintMs += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(qfq.QuadPart);
+            ++g_paintUpdates;
+            continue;
+        }
         if (g_writers.live(f.channel, now)) {
             if (!f.shown.empty()) Log("frost_custom%d: MXB App draws it now, Animate steps aside", f.channel);
             f.shown.clear();   // drawn again as soon as the app stops
@@ -706,20 +985,7 @@ void Frame() {
         if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
         else animate::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
-        if (!bound) {
-            GLint pbo = 0;   // the game has an unpack buffer bound: try next frame
-            glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
-            if (pbo) return;
-            bound = true;
-            glPushAttrib(GL_TEXTURE_BIT);
-            glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
-            glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
-        }
+        if (!begin()) return;
         Upload(f, canvas);
         f.shown = canvas.px;
     }
@@ -774,6 +1040,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     char name[64];
     sprintf_s(name, "Local\\FrostModAnimate-%lu", GetCurrentProcessId());
     CreateMutexA(nullptr, FALSE, name);
+    LoadPaints();
     Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
                : "off: the GL hooks did not go in");
     return 1;   // telemetry at 50 Hz: the rpm moves smoothly
@@ -788,6 +1055,7 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     if (!data || size < (int)sizeof(sdk_mxb::SPluginsBikeEvent_t)) return;
     const auto* e = (const sdk_mxb::SPluginsBikeEvent_t*)data;
     const std::string bike(e->m_szBikeID, strnlen(e->m_szBikeID, 100)), track(e->m_szTrackID, strnlen(e->m_szTrackID, 100));
+    g_inEvent = true;
     LoadConfig(bike);
     const std::string number = RaceNumber();
     const int pb = PbRead(track + "|" + bike);
@@ -801,6 +1069,8 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     g_tele.shift = e->m_iShiftRPM;
     g_tele.number = number;
 }
+
+__declspec(dllexport) void EventDeinit() { g_inEvent = false; }
 
 __declspec(dllexport) void RunInit(void*, int) {
     std::lock_guard<std::mutex> lk(g_mu);

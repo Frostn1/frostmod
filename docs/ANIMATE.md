@@ -66,9 +66,9 @@ text = FF3030
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen | `watch` |
+| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright | `watch` |
 | `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
-| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, others `256x128` |
+| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, number `512x256`, others `256x128` |
 | `units` | `kmh`, `mph` | `kmh` |
 | `background` | hex colour | `000000` |
 | `text` | hex colour: the main value | `FFFFFF` |

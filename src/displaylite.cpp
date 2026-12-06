@@ -115,6 +115,7 @@ struct Face {
     int    w = 0, h = 0, levels = 1, channel = 0;
     laptimer::Orient o = laptimer::TOP_FIRST;
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
+    long   tick = -1;             // lights: the 30 Hz step last drawn; they never draw faster
 };
 std::vector<Face> g_faces;
 bool g_yield = false;   // FrostMod is in the game: it draws the faces
@@ -239,10 +240,26 @@ void Frame() {
     SYSTEMTIME t;
     GetLocalTime(&t);
     v.hour = t.wHour, v.minute = t.wMinute;
+    {   // the lights' clock, and the rpm chase run on at 3 to 30 bulbs a second with the revs
+        static LARGE_INTEGER start{}, fq{};
+        static double last = 0, chase = 0;
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        if (!start.QuadPart) start = now, QueryPerformanceFrequency(&fq);
+        v.t = double(now.QuadPart - start.QuadPart) / double(fq.QuadPart);
+        const double f = v.redline > 0 ? std::fmin(std::fmax(double(v.rpm) / v.redline, 0), 1) : 0;
+        chase += (v.t - last) * (3 + 27 * f), last = v.t;
+        v.chase = chase;
+    }
 
     static Image canvas;
     bool bound = false;
     for (Face& f : g_faces) {
+        if (cfg.spec[f.channel].preset == displaylite::P_LIGHTS) {
+            const long tick = long(v.t * 30);
+            if (tick == f.tick) continue;
+            f.tick = tick;
+        }
         displaylite::Draw(canvas, cfg.spec[f.channel], v);
         if (canvas.px == f.shown) continue;
         if (!bound) {

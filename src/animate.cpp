@@ -294,6 +294,7 @@ struct Face {
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
     uint64_t nextAt = 0;          // an animated screen: next frame due (ms), 30 a second at most
     bool glow = false, glowSeen = false;
+    bool bulbs = false;           // preset = lights: small parts, haloed by shells round each bulb
 };
 std::vector<Face> g_faces;
 
@@ -390,7 +391,7 @@ DrawRangeBV_t  g_oDrawRangeBV = nullptr;
 
 struct GlowGl {
     GLuint prog = 0;
-    GLint halo = -1, gain = -1, lod = -1;
+    GLint halo = -1, gain = -1, lod = -1, shell = -1;
     void(APIENTRY* use)(GLuint) = nullptr;
     void(APIENTRY* activeTexture)(GLenum) = nullptr;
     void(APIENTRY* uniform1f)(GLint, GLfloat) = nullptr;
@@ -420,21 +421,30 @@ bool GlowInit() {
     if (!createShader || !source || !compile || !createProgram || !attach || !link || !programiv || !uniform ||
         !g_glow.use || !g_glow.activeTexture || !g_glow.uniform1f || !g_glow.uniform3f)
         return false;
-    // halo = (direction, radius in m): ftransform() keeps the unshifted draw on the game's own depth
+    // halo = (direction, radius in m): ftransform() keeps the unshifted draw on the game's own depth.
+    // shell (m) instead swells the part along its normals and pulls it towards the eye by twice that,
+    // so a bulb's light spills over the plastic it lies on; rim fades the shell out at its edges.
     const char* vs =
         "uniform vec3 halo;\n"
+        "uniform float shell;\n"
+        "varying float rim;\n"
         "void main() {\n"
-        "    gl_Position = ftransform();\n"
+        "    vec4 eye = gl_ModelViewMatrix * gl_Vertex;\n"
+        "    vec3 n = normalize(gl_NormalMatrix * gl_Normal);\n"
+        "    eye.xyz += n * shell - normalize(eye.xyz) * shell * 2.0;\n"
+        "    gl_Position = shell > 0.0 ? gl_ProjectionMatrix * eye : ftransform();\n"
         "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
         "    gl_Position.z -= halo.z * 0.01 * gl_Position.w;\n"
+        "    rim = shell > 0.0 ? abs(dot(n, normalize(eye.xyz))) : 1.0;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
     const char* fs =   // squared: the screen's dark background adds next to nothing
         "uniform sampler2D tex;\n"
         "uniform float gain, lod;\n"
+        "varying float rim;\n"
         "void main() {\n"
         "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
-        "    gl_FragColor = vec4(c * c * gain, 1.0);\n"
+        "    gl_FragColor = vec4(c * c * gain * rim, 1.0);\n"
         "}\n";
     const GLuint v = createShader(0x8B31 /*GL_VERTEX_SHADER*/), f = createShader(0x8B30 /*GL_FRAGMENT_SHADER*/);
     source(v, 1, &vs, nullptr), compile(v);
@@ -445,6 +455,7 @@ bool GlowInit() {
     programiv(prog, 0x8B82 /*GL_LINK_STATUS*/, &ok);
     if (!ok) return false;
     g_glow.halo = uniform(prog, "halo"), g_glow.gain = uniform(prog, "gain"), g_glow.lod = uniform(prog, "lod");
+    g_glow.shell = uniform(prog, "shell");
     g_glow.prog = prog;
     return true;
 }
@@ -504,15 +515,25 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     glDisable(GL_ALPHA_TEST);
     g_glow.use(g_glow.prog);
     g_glow.uniform3f(g_glow.halo, 0, 0, 0);
+    g_glow.uniform1f(g_glow.shell, 0);
     // Graphics Overhaul draws the scene into its own HDR target and blooms what is over 1.0 there:
     // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
-    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.0f : 1.2f);
+    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.0f : f.bulbs ? 1.6f : 1.2f);   // a bulb burns bright at its core, its colour still showing
     g_glow.uniform1f(g_glow.lod, 0);
     draw();
     // Beyond 25 m a part is a few pixels across and its halo less than one: the light alone.
     const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 25.0f * 25.0f;
     const float radius[] = {0.01f, 0.025f}, gain[] = {0.35f, 0.18f}, lod[] = {1.0f, 2.0f};
-    for (int r = 0; r < 2 && nearby && !g_overhaul; ++r) {
+    // A bulb is ~2 cm across: shifted copies of it read as stamps, shells round it as a soft glow,
+    // kept tight so the glass's shape and colour still show through.
+    const float shell[] = {0.003f, 0.008f, 0.014f}, shellGain[] = {0.7f, 0.4f, 0.2f};
+    for (int r = 0; r < 3 && nearby && !g_overhaul && f.bulbs; ++r) {
+        g_glow.uniform1f(g_glow.gain, shellGain[r]);
+        g_glow.uniform1f(g_glow.shell, shell[r]);
+        draw();
+    }
+    g_glow.uniform1f(g_glow.shell, 0);
+    for (int r = 0; r < 2 && nearby && !g_overhaul && !f.bulbs; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
         for (int k = 0; k < 6; ++k) {
@@ -693,7 +714,7 @@ void Frame() {
         for (const animate::Pack* p : choices(f.channel))
             if (p && p->folder == pick[f.channel]) chosen = p;
         const animate::Spec& spec = chosen ? chosen->spec : cfg.spec[f.channel];
-        f.glow = spec.glow;
+        f.glow = spec.glow, f.bulbs = spec.preset == animate::P_LIGHTS;
         if (spec.animated()) {
             if (now < f.nextAt) continue;
             f.nextAt = now + 33;

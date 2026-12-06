@@ -2,6 +2,7 @@
 
 #include "../src/displaylite.h"
 
+#include <algorithm>
 #include <cstdio>
 
 static int g_failures = 0;
@@ -113,7 +114,7 @@ int main() {
         Draw(im, all, v);
         CHECK(im.w == 512 && im.h == 256, "lights draw on the template's own pixels");
         CHECK(Is(im, 8, 16 + 8, kBulb[0]) && Is(im, 16 + 8, 16 + 8, kBulb[1]), "bulbs 0 and 1 in their cells");
-        CHECK(Is(im, 16 + 8, 16 + 16 + 8, kBulb[33 % 5]), "the 34th bulb wraps to the second row");
+        CHECK(Is(im, 16 + 8, 16 + 16 + 8, kBulb[33 % 4]), "the 34th bulb wraps to the second row");
         CHECK(Is(im, 8 * 16 + 8, 16 + 16 + 8, kBulb[0]), "string 2's first bulb straight after string 1's last");
         CHECK(Is(im, 8, 8, Rgba{0, 0, 0, 255}) && Is(im, 13 * 16 + 8, 16 + 16 + 8, Rgba{0, 0, 0, 255}),
               "the band and the cells past the last string stay dark");
@@ -126,6 +127,18 @@ int main() {
         v.t = 1.0 / 8;
         Draw(im, chase, v);
         CHECK(!Is(im, 8, 24, kBulb[0]) && Is(im, 24, 24, kBulb[1]), "chase: one step on after an eighth of a second");
+        CHECK(im.px[(size_t(24) * 512 + 8) * 4] == uint8_t(255 * kUnlit), "chase: an unlit bulb keeps a glow of its colour");
+
+        Spec tw = s;
+        tw.pattern = L_TWINKLE;
+        v.t = 3;
+        Draw(im, tw, v);
+        int lit = 0;
+        for (int g = 0; g < 45; ++g) {
+            const uint8_t* p = &im.px[(size_t(16 + g / 32 * 16 + 8) * 512 + g % 32 * 16 + 8) * 4];
+            lit += std::max({p[0], p[1], p[2]}) > 230;
+        }
+        CHECK(lit > 30 && lit < 45, "twinkle: most bulbs lit, a few dipping out (%d of 45)", lit);
 
         Spec rpm = s;
         v.chase = 0, v.redline = 10000, v.rpm = 0;

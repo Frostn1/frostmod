@@ -95,8 +95,10 @@ pattern = chase           ; chase, twinkle, cycle, allon, rpm
 strings = 20, 5, 5, 26    ; bulbs per string; leave out for one string of all 448 cells
 ```
 
-`chase` lights every third bulb and steps 8 times a second. `twinkle` flashes each bulb in its own
-colour and rhythm. `cycle` turns every bulb warm white, red, green, blue, then gold, 2 seconds each.
+The bulbs go red, green, blue, amber along each string, and an unlit bulb keeps a dim glow of its
+colour. `chase` lights every third bulb and steps 8 times a second. `twinkle` keeps the bulbs lit,
+each one dipping out briefly in its own rhythm. `cycle` turns every bulb red, green, blue, then amber,
+2 seconds each.
 `allon` keeps every bulb lit. `rpm` is the chase, running faster and brighter as the revs rise. The
 bulbs redraw at most 30 times a second.
 

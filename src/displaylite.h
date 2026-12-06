@@ -234,8 +234,11 @@ inline std::string Value(Widget w, const Values& v, bool mph) {
 // bands. The bulbs take cells left to right, row after row, one string straight after another.
 constexpr int kCell = 16, kCols = 32, kRows = 14, kTop = 16;
 
-/// Warm white, red, green, blue, gold: full channels, the brightest the lit texture can show.
-constexpr Rgba kBulb[5] = {{255, 214, 150, 255}, {255, 24, 16, 255}, {24, 255, 40, 255}, {40, 80, 255, 255}, {255, 170, 0, 255}};
+/// Red, green, blue, amber along each string, as on a C9 string: full channels, the brightest the
+/// lit texture can show.
+constexpr Rgba kBulb[4] = {{255, 20, 10, 255}, {30, 255, 20, 255}, {30, 60, 255, 255}, {255, 160, 0, 255}};
+/// An unlit bulb still shows its coloured glass.
+constexpr float kUnlit = 0.2f;
 
 inline uint32_t Hash(uint32_t x) {
     x ^= x >> 16, x *= 0x7feb352dU, x ^= x >> 15, x *= 0x846ca68bU, x ^= x >> 16;
@@ -244,27 +247,26 @@ inline uint32_t Hash(uint32_t x) {
 
 /// Bulb `k` of its string (`g` counts every bulb): its colour and how lit it is, 0..1.
 inline float Bulb(const Spec& s, const Values& v, int k, int g, Rgba* c) {
-    *c = kBulb[k % 5];
+    *c = kBulb[k % 4];
     switch (s.pattern) {
-        case L_CHASE: return (k - long(v.t * 8)) % 3 == 0 ? 1.0f : 0.06f;   // every third bulb, 8 steps a second
-        case L_TWINKLE: {  // each bulb its own colour and slow rhythm, flashing up briefly
+        case L_CHASE: return (k - long(v.t * 8)) % 3 == 0 ? 1.0f : kUnlit;   // every third bulb, 8 steps a second
+        case L_TWINKLE: {  // lit, each bulb dipping out briefly in its own slow rhythm
             const uint32_t h = Hash(uint32_t(g) + 1);
-            *c = kBulb[h % 5];
-            const double period = 0.9 + (h >> 8) % 160 / 100.0, phase = (h >> 16) % 1000 / 1000.0;
-            const double up = std::sin(6.283185307 * (v.t / period + phase));
-            return 0.08f + 0.92f * float(std::pow(up > 0 ? up : 0, 6));
+            const double period = 1.2 + (h >> 8) % 200 / 100.0, phase = (h >> 16) % 1000 / 1000.0;
+            const double dip = std::sin(6.283185307 * (v.t / period + phase));
+            return 1.0f - (1.0f - kUnlit) * float(std::pow(dip > 0 ? dip : 0, 8));
         }
         case L_CYCLE: {  // the whole bike one colour, 2 s each, cross-fading in the last 0.4 s
             const long n = long(v.t / 2);
             const double f = v.t / 2 - n, m = f < 0.8 ? 0 : (f - 0.8) / 0.2;
-            const Rgba a = kBulb[n % 5], b = kBulb[(n + 1) % 5];
+            const Rgba a = kBulb[n % 4], b = kBulb[(n + 1) % 4];
             *c = Rgba{uint8_t(a.r + (b.r - a.r) * m), uint8_t(a.g + (b.g - a.g) * m), uint8_t(a.b + (b.b - a.b) * m), 255};
             return 1.0f;
         }
         case L_RPM: {  // the chase, its speed set by the caller from the revs, brighter with them
             const float f = v.redline > 0 ? float(v.rpm) / float(v.redline) : 0;
             const float lit = 0.35f + 0.65f * (f < 0 ? 0 : f > 1 ? 1 : f);
-            return (k - long(v.chase)) % 3 == 0 ? lit : 0.04f;
+            return (k - long(v.chase)) % 3 == 0 ? lit : kUnlit * lit;
         }
         default: return 1.0f;   // all on
     }

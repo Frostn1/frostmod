@@ -385,6 +385,8 @@ using DrawElements_t = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*);
 using DrawRange_t    = void(APIENTRY*)(GLenum, GLuint, GLuint, GLsizei, GLenum, const void*);
 DrawElements_t g_oDrawElements = nullptr;
 DrawRange_t    g_oDrawRange = nullptr;
+using DrawRangeBV_t = void(APIENTRY*)(GLenum, GLuint, GLuint, GLsizei, GLenum, const void*, GLint);
+DrawRangeBV_t  g_oDrawRangeBV = nullptr;
 
 struct GlowGl {
     GLuint prog = 0;
@@ -448,8 +450,16 @@ bool GlowInit() {
 }
 
 // The glowing face on texture unit 0 (where the game binds a part's colour), if one is.
-Face* GlowBound() {
+// A scene is ~2000 draws and asking GL for the bound texture costs on each. So one frame in 2 s
+// asks on every draw and keeps the index counts the glowing parts drew with; the frames between
+// ask only on draws of those counts. A bike that comes on track starts glowing within 2 s.
+std::vector<GLsizei> g_glowCounts;
+bool g_glowSurvey = true;
+bool g_overhaul = false;   // Graphics Overhaul's plugin is in the game
+
+Face* GlowBound(GLsizei count) {
     if (!g_glow.prog || g_glowOff) return nullptr;
+    if (!g_glowSurvey && std::find(g_glowCounts.begin(), g_glowCounts.end(), count) == g_glowCounts.end()) return nullptr;
     bool any = false;
     for (const Face& f : g_faces) any |= f.glow;
     if (!any) return nullptr;
@@ -459,7 +469,11 @@ Face* GlowBound() {
     glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &tex);
     if (unit != 0x84C0) g_glow.activeTexture(unit);
     for (Face& f : g_faces)
-        if (f.glow && f.id == (GLuint)tex) return &f;
+        if (f.glow && f.id == (GLuint)tex) {
+            if (g_glowSurvey && std::find(g_glowCounts.begin(), g_glowCounts.end(), count) == g_glowCounts.end())
+                g_glowCounts.push_back(count);
+            return &f;
+        }
     return nullptr;
 }
 
@@ -471,9 +485,18 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         glGetIntegerv(0x8CA6 /*GL_DRAW_FRAMEBUFFER_BINDING*/, &fbo);
         Log("frost_custom%d glows: drawn by program %d into framebuffer %d", f.channel, prog, fbo);
     }
-    GLint prog = 0;
+    // The few states changed, put back by hand: glPushAttrib costs more than all of them.
+    GLint prog = 0, src = 0, dst = 0, depthFunc = 0;
+    GLboolean blend = 0, alphaTest = 0, depthMask = 0;
+    float mv[16];
     glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prog);
-    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT);
+    glGetIntegerv(GL_BLEND_SRC, &src);
+    glGetIntegerv(GL_BLEND_DST, &dst);
+    glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    glGetBooleanv(GL_BLEND, &blend);
+    glGetBooleanv(GL_ALPHA_TEST, &alphaTest);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     glDepthMask(GL_FALSE);
@@ -483,45 +506,61 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     g_glow.uniform3f(g_glow.halo, 0, 0, 0);
     // Graphics Overhaul draws the scene into its own HDR target and blooms what is over 1.0 there:
     // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
-    const bool overhaul = GetModuleHandleA("overhaul64.dlo") != nullptr;
-    g_glow.uniform1f(g_glow.gain, overhaul ? 3.0f : 1.0f);
+    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.0f : 1.2f);
     g_glow.uniform1f(g_glow.lod, 0);
     draw();
-    const float radius[] = {0.006f, 0.013f, 0.022f}, gain[] = {0.16f, 0.09f, 0.05f}, lod[] = {1.5f, 2.5f, 3.5f};
-    for (int r = 0; r < 3 && !overhaul; ++r) {
+    // Beyond 25 m a part is a few pixels across and its halo less than one: the light alone.
+    const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 25.0f * 25.0f;
+    const float radius[] = {0.01f, 0.025f}, gain[] = {0.35f, 0.18f}, lod[] = {1.0f, 2.0f};
+    for (int r = 0; r < 2 && nearby && !g_overhaul; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
-        for (int k = 0; k < 8; ++k) {
-            const float a = k * 0.785398f + r * 0.39f;
+        for (int k = 0; k < 6; ++k) {
+            const float a = k * 1.047198f + r * 0.5236f;
             g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), radius[r]);
             draw();
         }
     }
     g_glow.use(prog);
-    glPopAttrib();
+    if (!blend) glDisable(GL_BLEND);
+    glBlendFunc(src, dst);
+    glDepthMask(depthMask);
+    glDepthFunc(depthFunc);
+    if (alphaTest) glEnable(GL_ALPHA_TEST);
 }
 
 void APIENTRY hkDrawElements(GLenum mode, GLsizei n, GLenum type, const void* idx) {
     g_oDrawElements(mode, n, type, idx);
-    if (Face* f = GlowBound()) Glow(*f, [&] { g_oDrawElements(mode, n, type, idx); });
+    if (Face* f = GlowBound(n)) Glow(*f, [&] { g_oDrawElements(mode, n, type, idx); });
 }
 
 void APIENTRY hkDrawRange(GLenum mode, GLuint lo, GLuint hi, GLsizei n, GLenum type, const void* idx) {
     g_oDrawRange(mode, lo, hi, n, type, idx);
-    if (Face* f = GlowBound()) Glow(*f, [&] { g_oDrawRange(mode, lo, hi, n, type, idx); });
+    if (Face* f = GlowBound(n)) Glow(*f, [&] { g_oDrawRange(mode, lo, hi, n, type, idx); });
 }
 
-// glDrawRangeElements only comes from a live context: hooked at the first frame, with the glow shader.
+void APIENTRY hkDrawRangeBV(GLenum mode, GLuint lo, GLuint hi, GLsizei n, GLenum type, const void* idx, GLint base) {
+    g_oDrawRangeBV(mode, lo, hi, n, type, idx, base);
+    if (Face* f = GlowBound(n)) Glow(*f, [&] { g_oDrawRangeBV(mode, lo, hi, n, type, idx, base); });
+}
+
+// The three draw calls the game imports. The extensions only come from a live context: hooked at the
+// first frame, with the glow shader.
 void HookDraws() {
     if (!GlowInit()) { Log("glow off: no GLSL program"); return; }
-    void* range = (void*)wglGetProcAddress("glDrawRangeElements");
-    void* elems = (void*)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glDrawElements");
-    const bool ok = elems && MH_CreateHook(elems, (void*)&hkDrawElements, (void**)&g_oDrawElements) == MH_OK &&
-                    MH_EnableHook(elems) == MH_OK &&
-                    reinterpret_cast<uintptr_t>(range) > 3 &&
-                    MH_CreateHook(range, (void*)&hkDrawRange, (void**)&g_oDrawRange) == MH_OK &&
-                    MH_EnableHook(range) == MH_OK;
-    Log(ok ? "glow on: \\ turns it off and on" : "glow off: the draw calls could not be hooked");
+    struct H { const char* n; void* t; void* d; void** o; };
+    const H hs[] = {{"glDrawElements", (void*)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glDrawElements"),
+                     (void*)&hkDrawElements, (void**)&g_oDrawElements},
+                    {"glDrawRangeElementsEXT", (void*)wglGetProcAddress("glDrawRangeElementsEXT"),
+                     (void*)&hkDrawRange, (void**)&g_oDrawRange},
+                    {"glDrawRangeElementsBaseVertex", (void*)wglGetProcAddress("glDrawRangeElementsBaseVertex"),
+                     (void*)&hkDrawRangeBV, (void**)&g_oDrawRangeBV}};
+    for (const H& h : hs)
+        if (reinterpret_cast<uintptr_t>(h.t) <= 3 || MH_CreateHook(h.t, h.d, h.o) != MH_OK || MH_EnableHook(h.t) != MH_OK) {
+            Log("glow off: %s could not be hooked", h.n);
+            return;
+        }
+    Log("glow on: \\ turns it off and on");
 }
 
 // FrostMod takes this name in every game it runs in (src/frostmod.cpp, ClaimProcess).
@@ -560,6 +599,11 @@ void Frame() {
     if (g_faces.empty()) return;
     static bool drawsHooked = false;
     if (!drawsHooked) drawsHooked = true, HookDraws();
+    static uint64_t nextSurvey = 0;
+    if ((g_glowSurvey = GetTickCount64() >= nextSurvey)) {
+        nextSurvey = GetTickCount64() + 2000, g_glowCounts.clear();
+        g_overhaul = GetModuleHandleA("overhaul64.dlo") != nullptr;
+    }
     static bool glowOff = false;
     if (g_glowOff != glowOff) Log((glowOff = g_glowOff) ? "glow off" : "glow on");
     const uint64_t now = GetTickCount64();

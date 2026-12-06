@@ -74,6 +74,7 @@ text = FF3030
 | `text` | hex colour: the main value | `FFFFFF` |
 | `accent1` | hex colour: PB, the gear, labels | `00FF40` |
 | `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
+| `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it. `\` turns every glow off and on in game. With Graphics Overhaul the halo is its bloom | `off` |
 
 The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
 written to `plugins\animate.log`.
@@ -117,7 +118,7 @@ canvas, from the top left, and default to the whole canvas.
 | `name`, `author` | text, shown in the log | the folder's name |
 | `bike` | the bike's folder name, or `*` for any bike | `*` |
 | `channel` | the `frost_custom` screen(s) it is for: `6`, or `1, 6` | required |
-| `canvas`, `background`, `units` | as in `animate.ini` | |
+| `canvas`, `background`, `units`, `glow` | as in `animate.ini` | |
 | `preset`, `widget`, `text`, `accent1`, `accent2` | as in `animate.ini`: used when the pack has no layers | |
 
 | Layer | Keys |

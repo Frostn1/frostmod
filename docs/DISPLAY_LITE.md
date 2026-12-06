@@ -66,7 +66,7 @@ text = FF3030
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen | `watch` |
+| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`lights`: bulb strings (see Lights below) | `watch` |
 | `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
 | `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, others `256x128` |
 | `units` | `kmh`, `mph` | `kmh` |
@@ -82,6 +82,25 @@ written to `plugins\display_lite.log`.
 PB is the rider's best valid lap ever on this track with this bike, kept in
 `plugins\display_lite_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
 bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
+
+**Lights.** `preset = lights` drives strings of bulbs instead of a screen. Keep the template at its
+own 512 x 256 and UV each bulb to the middle of one 16 x 16 cell: 32 cells across, 14 rows between
+the template's top and bottom bands. Bulb 0 is the top-left cell under the band, then left to right,
+row after row, one string straight after another, each string in the order its bulbs should chase.
+
+```ini
+[channel7]
+preset = lights
+pattern = chase           ; chase, twinkle, cycle, allon, rpm
+strings = 20, 5, 5, 26    ; bulbs per string; leave out for one string of all 448 cells
+```
+
+The bulbs go red, green, blue, amber along each string, and an unlit bulb keeps a dim glow of its
+colour. `chase` lights every third bulb and steps 8 times a second. `twinkle` keeps the bulbs lit,
+each one dipping out briefly in its own rhythm. `cycle` turns every bulb red, green, blue, then amber,
+2 seconds each.
+`allon` keeps every bulb lit. `rpm` is the chase, running faster and brighter as the revs rise. The
+bulbs redraw at most 30 times a second.
 
 ## 4. Example: the watch on a bike's bar pad
 

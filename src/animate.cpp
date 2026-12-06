@@ -305,6 +305,7 @@ struct PaintAnim {
     const uint8_t* fresh = nullptr;   // this game frame's new Lottie frame, for every texture showing the paint
     double lottieDt = 0;              // game time since the Lottie last advanced
     uint64_t lottieAt = 0;            // next Lottie update due (ms): ~80 a second, as the frame paints
+    int freshAt = 0, texAt = 0;       // Lottie frames taken / the one in tex[0]
 };
 std::vector<PaintAnim> g_paints;   // read at Startup; the render thread's after that
 
@@ -984,7 +985,7 @@ void Frame() {
             a.lottieAt = ms + 12;
             lottie::Advance(*a.lottie, a.lottieDt, (std::max)(0.0, double(v.speed)) * 3.6, v.redline > 0 ? double(v.rpm) / v.redline : 0.0);
             a.lottieDt = 0;
-            a.fresh = lottie::Take(*a.lottie);
+            if ((a.fresh = lottie::Take(*a.lottie))) ++a.freshAt;
             continue;
         }
         const double k = a.drive == 1 ? 1 + 1.5 * v.rpm / (std::max)(1.0, double(v.redline)) : a.drive == 2 ? 1 + v.speed / 15.0 : 1.0;
@@ -1018,10 +1019,20 @@ void Frame() {
                 if (!px || !begin()) continue;
                 LARGE_INTEGER t0, t1;
                 QueryPerformanceCounter(&t0);
-                static Image frame;
-                frame.w = a.frames[0].w, frame.h = a.frames[0].h;
-                frame.px.assign(px, px + size_t(frame.w) * frame.h * 4);
-                Upload(f, frame);
+                // Into the paint's own texture once (same layout as the still), then drawn into each face
+                // with its mips on the GPU; the CPU path re-orients and uploads 4 MB a face.
+                if (!f.cpu && !a.tex.empty() && a.texAt != a.freshAt) {
+                    glBindTexture(GL_TEXTURE_2D, a.tex[0]);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, a.frames[0].w, a.frames[0].h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    a.texAt = a.freshAt;
+                }
+                if (!f.cpu && !Crossfade(f, a, 0, 0.0)) f.cpu = true, Log("texture %u: no GPU draw into it, whole frames uploaded", f.id);
+                if (f.cpu) {
+                    static Image frame;
+                    frame.w = a.frames[0].w, frame.h = a.frames[0].h;
+                    frame.px.assign(px, px + size_t(frame.w) * frame.h * 4);
+                    Upload(f, frame);
+                }
                 QueryPerformanceCounter(&t1);
                 g_paintMs += double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(qfq.QuadPart);
                 ++g_paintUpdates;

@@ -227,18 +227,21 @@ void ChoiceSave(const std::string& key, const std::string& folder) {
 }
 
 // ] next and [ previous, read from the game's own DirectInput keyboard reads (free in its default
-// controls, and the same buttons the game integration uses for its screens).
+// controls, and the same buttons the game integration uses for its screens). \ turns glow off and on.
 std::atomic<int> g_step{0};
+std::atomic<bool> g_glowOff{false};
 using DiGetState = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPVOID);
 DiGetState g_oDiStateA = nullptr, g_oDiStateW = nullptr;
 HRESULT DiState(DiGetState orig, IDirectInputDevice8A* d, DWORD cb, LPVOID data) {
     const HRESULT hr = orig(d, cb, data);
     if (SUCCEEDED(hr) && cb == 256 && data) {   // 256 bytes: a keyboard (joysticks and mice are other sizes)
-        static bool nextDown = false, prevDown = false;
+        static bool nextDown = false, prevDown = false, glowDown = false;
         const bool n = ((const uint8_t*)data)[DIK_RBRACKET] & 0x80, p = ((const uint8_t*)data)[DIK_LBRACKET] & 0x80;
+        const bool g = ((const uint8_t*)data)[DIK_BACKSLASH] & 0x80;
         if (n && !nextDown) ++g_step;
         if (p && !prevDown) --g_step;
-        nextDown = n, prevDown = p;
+        if (g && !glowDown) g_glowOff = !g_glowOff;
+        nextDown = n, prevDown = p, glowDown = g;
     }
     return hr;
 }
@@ -290,6 +293,7 @@ struct Face {
     laptimer::Orient o = laptimer::TOP_FIRST;
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
     uint64_t nextAt = 0;          // an animated screen: next frame due (ms), 30 a second at most
+    bool glow = false, glowSeen = false;
 };
 std::vector<Face> g_faces;
 
@@ -373,6 +377,153 @@ void Upload(const Face& f, const Image& canvas) {
     }
 }
 
+// ---- glow: a face with glow = on is drawn twice more after the game draws it ----
+// The game's shaders light a part from the scene only (gl_FrontMaterial.emission is never read), so
+// its own draw stays dark at night and in shade. Over it go the screen's own light, unlit and added,
+// and a halo: the part again, shifted round itself by a few cm and read from its blurrier mips.
+using DrawElements_t = void(APIENTRY*)(GLenum, GLsizei, GLenum, const void*);
+using DrawRange_t    = void(APIENTRY*)(GLenum, GLuint, GLuint, GLsizei, GLenum, const void*);
+DrawElements_t g_oDrawElements = nullptr;
+DrawRange_t    g_oDrawRange = nullptr;
+
+struct GlowGl {
+    GLuint prog = 0;
+    GLint halo = -1, gain = -1, lod = -1;
+    void(APIENTRY* use)(GLuint) = nullptr;
+    void(APIENTRY* activeTexture)(GLenum) = nullptr;
+    void(APIENTRY* uniform1f)(GLint, GLfloat) = nullptr;
+    void(APIENTRY* uniform3f)(GLint, GLfloat, GLfloat, GLfloat) = nullptr;
+} g_glow;
+
+bool GlowInit() {
+    auto get = [](const char* n) { void* p = (void*)wglGetProcAddress(n); return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p; };
+    using CreateShader_t = GLuint(APIENTRY*)(GLenum);
+    using ShaderSource_t = void(APIENTRY*)(GLuint, GLsizei, const char* const*, const GLint*);
+    using Uint_t         = void(APIENTRY*)(GLuint);
+    using Attach_t       = void(APIENTRY*)(GLuint, GLuint);
+    using GetProgramiv_t = void(APIENTRY*)(GLuint, GLenum, GLint*);
+    using Uniform_t      = GLint(APIENTRY*)(GLuint, const char*);
+    auto createShader = (CreateShader_t)get("glCreateShader");
+    auto source = (ShaderSource_t)get("glShaderSource");
+    auto compile = (Uint_t)get("glCompileShader");
+    auto createProgram = (GLuint(APIENTRY*)())get("glCreateProgram");
+    auto attach = (Attach_t)get("glAttachShader");
+    auto link = (Uint_t)get("glLinkProgram");
+    auto programiv = (GetProgramiv_t)get("glGetProgramiv");
+    auto uniform = (Uniform_t)get("glGetUniformLocation");
+    g_glow.use = (Uint_t)get("glUseProgram");
+    g_glow.activeTexture = (void(APIENTRY*)(GLenum))get("glActiveTexture");
+    g_glow.uniform1f = (void(APIENTRY*)(GLint, GLfloat))get("glUniform1f");
+    g_glow.uniform3f = (void(APIENTRY*)(GLint, GLfloat, GLfloat, GLfloat))get("glUniform3f");
+    if (!createShader || !source || !compile || !createProgram || !attach || !link || !programiv || !uniform ||
+        !g_glow.use || !g_glow.activeTexture || !g_glow.uniform1f || !g_glow.uniform3f)
+        return false;
+    // halo = (direction, radius in m): ftransform() keeps the unshifted draw on the game's own depth
+    const char* vs =
+        "uniform vec3 halo;\n"
+        "void main() {\n"
+        "    gl_Position = ftransform();\n"
+        "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
+        "    gl_Position.z -= halo.z * 0.01 * gl_Position.w;\n"
+        "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+        "}\n";
+    const char* fs =   // squared: the screen's dark background adds next to nothing
+        "uniform sampler2D tex;\n"
+        "uniform float gain, lod;\n"
+        "void main() {\n"
+        "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
+        "    gl_FragColor = vec4(c * c * gain, 1.0);\n"
+        "}\n";
+    const GLuint v = createShader(0x8B31 /*GL_VERTEX_SHADER*/), f = createShader(0x8B30 /*GL_FRAGMENT_SHADER*/);
+    source(v, 1, &vs, nullptr), compile(v);
+    source(f, 1, &fs, nullptr), compile(f);
+    const GLuint prog = createProgram();
+    attach(prog, v), attach(prog, f), link(prog);
+    GLint ok = 0;
+    programiv(prog, 0x8B82 /*GL_LINK_STATUS*/, &ok);
+    if (!ok) return false;
+    g_glow.halo = uniform(prog, "halo"), g_glow.gain = uniform(prog, "gain"), g_glow.lod = uniform(prog, "lod");
+    g_glow.prog = prog;
+    return true;
+}
+
+// The glowing face on texture unit 0 (where the game binds a part's colour), if one is.
+Face* GlowBound() {
+    if (!g_glow.prog || g_glowOff) return nullptr;
+    bool any = false;
+    for (const Face& f : g_faces) any |= f.glow;
+    if (!any) return nullptr;
+    GLint unit = 0, tex = 0;
+    glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &unit);
+    if (unit != 0x84C0) g_glow.activeTexture(0x84C0 /*GL_TEXTURE0*/);
+    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &tex);
+    if (unit != 0x84C0) g_glow.activeTexture(unit);
+    for (Face& f : g_faces)
+        if (f.glow && f.id == (GLuint)tex) return &f;
+    return nullptr;
+}
+
+template <class Draw> void Glow(Face& f, Draw draw) {
+    if (!f.glowSeen) {
+        f.glowSeen = true;
+        GLint prog = 0, fbo = 0;
+        glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prog);
+        glGetIntegerv(0x8CA6 /*GL_DRAW_FRAMEBUFFER_BINDING*/, &fbo);
+        Log("frost_custom%d glows: drawn by program %d into framebuffer %d", f.channel, prog, fbo);
+    }
+    GLint prog = 0;
+    glGetIntegerv(0x8B8D /*GL_CURRENT_PROGRAM*/, &prog);
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_ALPHA_TEST);
+    g_glow.use(g_glow.prog);
+    g_glow.uniform3f(g_glow.halo, 0, 0, 0);
+    // Graphics Overhaul draws the scene into its own HDR target and blooms what is over 1.0 there:
+    // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
+    const bool overhaul = GetModuleHandleA("overhaul64.dlo") != nullptr;
+    g_glow.uniform1f(g_glow.gain, overhaul ? 3.0f : 1.0f);
+    g_glow.uniform1f(g_glow.lod, 0);
+    draw();
+    const float radius[] = {0.006f, 0.013f, 0.022f}, gain[] = {0.16f, 0.09f, 0.05f}, lod[] = {1.5f, 2.5f, 3.5f};
+    for (int r = 0; r < 3 && !overhaul; ++r) {
+        g_glow.uniform1f(g_glow.gain, gain[r]);
+        g_glow.uniform1f(g_glow.lod, lod[r]);
+        for (int k = 0; k < 8; ++k) {
+            const float a = k * 0.785398f + r * 0.39f;
+            g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), radius[r]);
+            draw();
+        }
+    }
+    g_glow.use(prog);
+    glPopAttrib();
+}
+
+void APIENTRY hkDrawElements(GLenum mode, GLsizei n, GLenum type, const void* idx) {
+    g_oDrawElements(mode, n, type, idx);
+    if (Face* f = GlowBound()) Glow(*f, [&] { g_oDrawElements(mode, n, type, idx); });
+}
+
+void APIENTRY hkDrawRange(GLenum mode, GLuint lo, GLuint hi, GLsizei n, GLenum type, const void* idx) {
+    g_oDrawRange(mode, lo, hi, n, type, idx);
+    if (Face* f = GlowBound()) Glow(*f, [&] { g_oDrawRange(mode, lo, hi, n, type, idx); });
+}
+
+// glDrawRangeElements only comes from a live context: hooked at the first frame, with the glow shader.
+void HookDraws() {
+    if (!GlowInit()) { Log("glow off: no GLSL program"); return; }
+    void* range = (void*)wglGetProcAddress("glDrawRangeElements");
+    void* elems = (void*)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glDrawElements");
+    const bool ok = elems && MH_CreateHook(elems, (void*)&hkDrawElements, (void**)&g_oDrawElements) == MH_OK &&
+                    MH_EnableHook(elems) == MH_OK &&
+                    reinterpret_cast<uintptr_t>(range) > 3 &&
+                    MH_CreateHook(range, (void*)&hkDrawRange, (void**)&g_oDrawRange) == MH_OK &&
+                    MH_EnableHook(range) == MH_OK;
+    Log(ok ? "glow on: \\ turns it off and on" : "glow off: the draw calls could not be hooked");
+}
+
 // FrostMod takes this name in every game it runs in (src/frostmod.cpp, ClaimProcess).
 bool FrostModHere() {
     char name[64];
@@ -407,6 +558,10 @@ const uint8_t* Block(uint64_t now) {
 
 void Frame() {
     if (g_faces.empty()) return;
+    static bool drawsHooked = false;
+    if (!drawsHooked) drawsHooked = true, HookDraws();
+    static bool glowOff = false;
+    if (g_glowOff != glowOff) Log((glowOff = g_glowOff) ? "glow off" : "glow on");
     const uint64_t now = GetTickCount64();
     if (const uint8_t* block = Block(now))
         for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
@@ -477,6 +632,7 @@ void Frame() {
     static Image canvas;
     bool bound = false;
     for (Face& f : g_faces) {
+        f.glow = false;
         if (g_writers.live(f.channel, now)) {
             if (!f.shown.empty()) Log("frost_custom%d: MXB App draws it now, Animate steps aside", f.channel);
             f.shown.clear();   // drawn again as soon as the app stops
@@ -485,7 +641,9 @@ void Frame() {
         const animate::Pack* chosen = nullptr;
         for (const animate::Pack* p : choices(f.channel))
             if (p && p->folder == pick[f.channel]) chosen = p;
-        if ((chosen ? chosen->spec : cfg.spec[f.channel]).animated()) {
+        const animate::Spec& spec = chosen ? chosen->spec : cfg.spec[f.channel];
+        f.glow = spec.glow;
+        if (spec.animated()) {
             if (now < f.nextAt) continue;
             f.nextAt = now + 33;
         }

@@ -32,6 +32,7 @@ struct Spec {
     Widget widget = W_LAP;   // preset = single only
     int    cw = 0, ch = 0;   // canvas; 0 = the preset's own
     bool   mph = false;
+    bool   glow = false;         // lit by itself, with a halo round it, in the game's light or not
     Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
     bool animated() const { return preset == P_RIMS || preset == P_NUMBER; }
     int width() const { return cw > 0 ? cw : preset == P_WATCH ? 232 : preset == P_NUMBER ? 512 : 256; }
@@ -94,6 +95,10 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
     if (k == "text") return ParseColour(v, &s.text);
     if (k == "accent1") return ParseColour(v, &s.accent1);
     if (k == "accent2") return ParseColour(v, &s.accent2);
+    if (k == "glow") {
+        s.glow = v == "on";
+        return v == "on" || v == "off";
+    }
     return false;
 }
 

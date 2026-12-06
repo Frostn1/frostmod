@@ -68,8 +68,8 @@ int main() {
         CHECK(c.spec[6].preset == P_RIMS && c.spec[6].width() == 256 && c.spec[6].height() == 128, "rims read");
         CHECK(c.spec[8].preset == P_NUMBER && c.spec[8].width() == 512 && c.spec[8].height() == 256 && c.spec[8].animated(),
               "number read");
-        const Pack pk = ParsePack("[pack]\nchannel = 6\npreset = rims\naccent2 = FF2BD6\n", &bad);
-        CHECK(pk.spec.preset == P_RIMS && pk.spec.animated() && pk.layers.empty() && bad.empty(),
+        const Pack pk = ParsePack("[pack]\nchannel = 6\npreset = rims\naccent2 = FF2BD6\nglow = on\n", &bad);
+        CHECK(pk.spec.preset == P_RIMS && pk.spec.animated() && pk.spec.glow && pk.layers.empty() && bad.empty(),
               "a pack with no layers picks the rims preset: %s", bad.c_str());
         CHECK(bad.empty(), "nothing flagged: %s", bad.c_str());
     }

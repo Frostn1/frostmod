@@ -1077,9 +1077,16 @@ static int GuardValidate(const uint8_t* def, const uint8_t* setup) {
 static int GuardSetupJob(int world, const uint8_t* setup) {
     t_validatorRan = false;
     const int rc = g_setupJobOrig(world, setup);
-    if (rc != 0 && !t_validatorRan)
-        Log("[setup] no bike found for world %d, so the game bans this rider for Bike Setup without "
-            "looking at the setup", world);
+    // No vehicle for this rider yet: the handle the server passes is 0 until the rider's state and
+    // bike are in (re-set every tick), and then the game bans without looking at the setup. On the
+    // host's own check that is never a cheat, so it is let through; a setup it does check keeps the
+    // rules above.
+    if (rc != 0 && !t_validatorRan &&
+        setupguard::IsHostSetup(reinterpret_cast<uintptr_t>(setup) - reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)))) {
+        Log("[setup] no bike loaded yet for world %d: the game would ban this rider for Bike Setup "
+            "without looking at the setup; let through", world);
+        return 0;
+    }
     return rc;
 }
 

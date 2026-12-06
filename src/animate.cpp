@@ -201,7 +201,7 @@ Packs ScanPacks() {
 }
 
 // The rider's pick per bike and channel, plugins\animate\choice.ini: "bike|6=folder", "" = the
-// model's own screen from animate.ini. Also "last bike=folder", the bike the last event named.
+// model's own screen from animate.ini.
 std::string ChoicePath() { return g_dir + "animate\\choice.ini"; }
 std::string ChoiceRead(const std::string& key) {
     const std::string all = ReadFile(ChoicePath()), want = key + "=";
@@ -887,17 +887,15 @@ void Frame() {
     if (const uint8_t* block = Block(now))
         for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
     // Off an event (the menus, the bike preview) the game names no bike: the profile's bike stands in,
-    // so its screens and glow play there too, on idle values. The profile's bikeid can lag the bike on
-    // the stand (Sean's named a 250 while his 450 stood there), so a bike without an animate.ini gives
-    // way to the last bike an event named.
+    // so its screens and glow play there too, on idle values. The stand shows the bike [bike] names for
+    // the profile's class; bikeid can lag it (Sean's named a 250 while his MX1 OEM 450 stood there).
     static uint64_t nextBike = 0;
     if (!g_inEvent && now >= nextBike) {
         nextBike = now + 2000;
-        std::string b = IniValue(ProfileIni(), "bikeid");
-        if (ReadFile(g_save + "mods\\bikes\\" + b + "\\animate.ini").empty()) {
-            const std::string last = ChoiceRead("last bike");
-            if (!last.empty()) b = last;
-        }
+        const std::string profile = ProfileIni();
+        const size_t at = profile.find("[bike]");
+        std::string b = at == std::string::npos ? "" : IniValue(profile.substr(at, profile.find("\n[", at) - at), IniValue(profile, "class").c_str());
+        if (b.empty()) b = IniValue(profile, "bikeid");
         bool other;
         {
             std::lock_guard<std::mutex> lk(g_mu);
@@ -1152,7 +1150,6 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     const auto* e = (const sdk_mxb::SPluginsBikeEvent_t*)data;
     const std::string bike(e->m_szBikeID, strnlen(e->m_szBikeID, 100)), track(e->m_szTrackID, strnlen(e->m_szTrackID, 100));
     g_inEvent = true;
-    if (ChoiceRead("last bike") != bike) ChoiceSave("last bike", bike);
     LoadConfig(bike);
     const std::string number = RaceNumber();
     const int pb = PbRead(track + "|" + bike);

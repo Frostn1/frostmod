@@ -61,45 +61,66 @@ int main() {
         CHECK(bad == "preset=dash\n[channel9]\npreset=dahs\ncanvas=5x5\n", "every bad line named: %s", bad.c_str());
     }
 
-    // Liveries: glow and flames read from the ini, at the 512 x 256 display size.
+    // Liveries: rims and number read from the ini, at their template sizes.
     {
         std::string bad;
-        const Config c = Parse("[channel7]\npreset=glow\nbands=5\n[channel8]\npreset=flames\n[channel1]\nbands=0\n", &bad);
-        CHECK(c.spec[7].preset == P_GLOW && c.spec[7].bands == 5 && c.spec[7].width() == 512 && c.spec[7].height() == 256,
-              "glow read");
-        CHECK(c.spec[8].preset == P_FLAMES && c.spec[8].animated(), "flames read");
-        CHECK(bad == "bands=0\n", "bands out of range flagged: %s", bad.c_str());
+        const Config c = Parse("[channel6]\npreset=rims\n[channel8]\npreset=number\n", &bad);
+        CHECK(c.spec[6].preset == P_RIMS && c.spec[6].width() == 256 && c.spec[6].height() == 128, "rims read");
+        CHECK(c.spec[8].preset == P_NUMBER && c.spec[8].width() == 512 && c.spec[8].height() == 256 && c.spec[8].animated(),
+              "number read");
+        CHECK(bad.empty(), "nothing flagged: %s", bad.c_str());
     }
     {
         Spec s;
-        s.preset = P_FLAMES;
+        s.preset = P_RIMS;
         Values v;
-        v.redline = 12000, v.t = 3.0;
-        Image idle, high;
-        v.rpm = 1800, v.throttle = 0.1f;
-        Draw(idle, s, v);
-        v.rpm = 11500, v.throttle = 0.6f;
-        Draw(high, s, v);
-        const int lowLit = idle.w * idle.h - Count(idle, s.bg), highLit = high.w * high.h - Count(high, s.bg);
-        CHECK(highLit > lowLit * 2, "flames reach further with the rpm: %d vs %d", highLit, lowLit);
-        const Rgba boost{170, 220, 255, 255};
-        CHECK(Count(high, boost) == 0, "no blue core part throttle");
-        v.throttle = 1.0f;
-        Draw(high, s, v);
-        CHECK(Count(high, boost) > 0, "flat out the core turns blue");
+        v.t = 2.0, v.speed = 0;
+        Image still, fast;
+        Draw(still, s, v);
+        v.speed = 25;
+        Draw(fast, s, v);
+        const int row = 32;   // the front ring's centre line
+        auto litRow = [&](const Image& im) {
+            int n = 0;
+            for (int x = 0; x < im.w; ++x) n += !Is(im, x, row, s.bg);
+            return n;
+        };
+        CHECK(litRow(still) < still.w / 2, "standing still the ring is broken into arcs: %d of %d", litRow(still), still.w);
+        CHECK(litRow(fast) == fast.w, "at speed the ring closes: %d of %d", litRow(fast), fast.w);
+        const uint8_t* p = &fast.px[(size_t(row) * fast.w + 3) * 4];
+        CHECK(p[0] > p[1], "at speed the ring is accent2 (amber), not accent1 (green): %d %d", p[0], p[1]);
+        v.t = 2.3, v.speed = 0;
+        Draw(fast, s, v);
+        CHECK(fast.px != still.px, "the arcs chase round with time");
     }
     {
         Spec s;
-        s.preset = P_GLOW;
-        s.bands = 2;
+        s.preset = P_NUMBER;
         Values v;
-        Image a, b;
-        Draw(a, s, v);
-        v.t = 0.4;
-        Draw(b, s, v);
-        CHECK(a.px != b.px, "the glow moves with time");
-        CHECK(Mean(a, 0, 2) * 3 < Mean(a, 60, 68), "each band: dim at its edges, lit along the tube: %.1f vs %.1f",
-              Mean(a, 0, 2), Mean(a, 60, 68));
+        v.number = "41", v.redline = 12000, v.t = 5.0;
+        Image low, high;
+        v.rpm = 1000;
+        Draw(low, s, v);
+        v.rpm = 12000;
+        Draw(high, s, v);
+        const int cw = low.w / 3;
+        for (int cell = 0; cell < 3; ++cell) {
+            int lit = 0;
+            for (int y = 0; y < low.h; ++y)
+                for (int x = cell * cw; x < (cell + 1) * cw; ++x) lit += !Is(low, x, y, s.bg);
+            CHECK(lit > cw * low.h / 20, "the number on plate %d: %d px", cell, lit);
+        }
+        const Rgba empty{56, 56, 56, 255};
+        CHECK(Count(low, empty, 0, low.h / 2) > 200 && Count(high, empty, 0, low.h / 2) == 0,
+              "low revs leave the top of the digits empty, the redline fills them: %d vs %d",
+              Count(low, empty, 0, low.h / 2), Count(high, empty, 0, low.h / 2));
+        const Rgba white{255, 255, 255, 255};
+        CHECK(Count(high, white) == 0, "no flash without a gear change");
+        v.shiftAt = 4.98;
+        Draw(high, s, v);
+        int bright = 0;
+        for (size_t i = 0; i < high.px.size(); i += 4) bright += high.px[i] > 200 && high.px[i + 1] > 200 && high.px[i + 2] > 200;
+        CHECK(bright > 1000, "a gear change flashes the digits white: %d px", bright);
     }
 
     // Tenths are cut, like the game's HUD: 68.49 is 1:08.4, never 1:08.5.

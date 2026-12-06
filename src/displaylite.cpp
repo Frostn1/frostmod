@@ -109,6 +109,21 @@ void LoadConfig(const std::string& bike) {
     g_cfg = c;
 }
 
+// The rider's number: race_number in the profile the game last opened (global.ini, lastprofile).
+std::string IniValue(const std::string& text, const char* key) {
+    const std::string want = std::string("\n") + key + "=";
+    const size_t at = ("\n" + text).find(want);
+    if (at == std::string::npos) return "";
+    const size_t from = at + want.size() - 1, nl = text.find_first_of("\r\n", from);
+    return text.substr(from, nl == std::string::npos ? std::string::npos : nl - from);
+}
+std::string RaceNumber() {
+    const std::string profile = IniValue(ReadFile(g_save + "global.ini"), "lastprofile");
+    const std::string n = IniValue(ReadFile(g_save + "profiles\\" + profile + "\\profile.ini"), "race_number");
+    Log("race number %s (profile %s)", n.empty() ? "not found" : n.c_str(), profile.c_str());
+    return n;
+}
+
 // ---- the faces: render thread only ----
 struct Face {
     GLuint id = 0;
@@ -242,6 +257,10 @@ void Frame() {
     v.hour = t.wHour, v.minute = t.wMinute;
     const uint64_t now = GetTickCount64();
     v.t = double(now % 86400000ull) / 1000.0;
+    static int lastGear = 0;
+    static double shiftAt = -1e9;
+    if (v.gear != lastGear) lastGear = v.gear, shiftAt = v.t;
+    v.shiftAt = shiftAt;
 
     static Image canvas;
     bool bound = false;
@@ -336,6 +355,7 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     const auto* e = (const sdk_mxb::SPluginsBikeEvent_t*)data;
     const std::string bike(e->m_szBikeID, strnlen(e->m_szBikeID, 100)), track(e->m_szTrackID, strnlen(e->m_szTrackID, 100));
     LoadConfig(bike);
+    const std::string number = RaceNumber();
     const int pb = PbRead(track + "|" + bike);
     std::lock_guard<std::mutex> lk(g_mu);
     g_laps.reset();
@@ -344,6 +364,7 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     g_laps.set_pb(pb > 0 ? pb / 1000.0 : -1);
     g_tele.redline = e->m_iLimiter > 0 ? e->m_iLimiter : e->m_iMaxRPM;
     g_tele.shift = e->m_iShiftRPM;
+    g_tele.number = number;
 }
 
 __declspec(dllexport) void RunInit(void*, int) {
@@ -362,7 +383,6 @@ __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float 
     g_laps.on_sample(time, pos);
     QueryPerformanceCounter(&g_sampleAt);
     g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
-    if (size >= 148) std::memcpy(&g_tele.throttle, (const uint8_t*)data + 144, 4);   // SPluginsBikeData_t::m_fThrottle
 }
 
 __declspec(dllexport) void RunLap(void* data, int size) {

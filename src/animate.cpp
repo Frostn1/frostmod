@@ -1,0 +1,604 @@
+// animate.dlo - live screens on models (a watch, a dash) from the game's own telemetry, with
+// no MXB App and no FrostMod. A creator ships it with a model whose screen part is textured with a
+// frost_custom<n> template (docs/ANIMATE.md); the rider drops it into <MX Bikes>\plugins.
+//
+// It is FrostMod's LAPTIMER path (src/frostmod.cpp) cut down: hooks on glTexImage2D and
+// glDeleteTextures find the template among the game's uploads, and each frame, from the
+// wglSwapBuffers hook, the screens in animate.ini are drawn and glTexSubImage2D'd into the
+// texture. With FrostMod in the game too, a channel MXB App is drawing through FrostMod is left to
+// it (two writers on one texture flicker); every other channel stays this plugin's.
+#include <windows.h>
+#include <GL/gl.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
+#include <wincodec.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <memory>
+#include <mutex>
+#include <share.h>
+#include <string>
+#include <vector>
+
+#include "MinHook.h"
+#include "displayfeed.h"
+#include "animate.h"
+#include "pluginsdk.h"
+
+namespace {
+
+using laptimer::Image;
+
+std::string g_dir;    // the plugins folder, with a trailing backslash
+std::string g_save;   // the game's save folder (mods\ is under it), trailing backslash
+FILE*       g_log = nullptr;
+
+void Log(const char* fmt, ...) {
+    if (!g_log) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    std::fprintf(g_log, "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
+    va_list a;
+    va_start(a, fmt);
+    std::vfprintf(g_log, fmt, a);
+    va_end(a);
+    std::fputc('\n', g_log);
+    std::fflush(g_log);
+}
+
+std::string ReadFile(const std::string& path) {
+    std::string s;
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return s;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+    std::fclose(f);
+    return s;
+}
+
+// ---- what the game tells the plugin, under g_mu ----
+std::mutex          g_mu;
+laptimer::Laps      g_laps;
+animate::Average g_avg;
+animate::Values g_tele;           // rpm, gear, speed, redline, shift
+animate::Config g_cfg;
+std::string         g_bike;           // the bike's folder name, from EventInit
+std::string         g_pbKey;         // track|bike, once EventInit has named them
+LARGE_INTEGER       g_sampleAt = {};  // QPC of the last telemetry sample
+std::atomic<bool>   g_running{false};
+
+// The personal best per track and bike, animate_pb.ini beside the plugin: "track|bike=ms".
+std::string PbPath() { return g_dir + "animate_pb.ini"; }
+int PbRead(const std::string& key) {
+    const std::string all = ReadFile(PbPath()), want = key + "=";
+    for (size_t at = 0; at < all.size();) {
+        size_t nl = all.find('\n', at);
+        if (nl == std::string::npos) nl = all.size();
+        if (all.compare(at, want.size(), want) == 0) return std::atoi(all.c_str() + at + want.size());
+        at = nl + 1;
+    }
+    return 0;
+}
+void PbSave(const std::string& key, double s) {
+    const std::string all = ReadFile(PbPath()), want = key + "=";
+    std::string out;
+    for (size_t at = 0; at < all.size();) {
+        size_t nl = all.find('\n', at);
+        if (nl == std::string::npos) nl = all.size();
+        const std::string line = all.substr(at, nl - at);
+        if (!line.empty() && line.compare(0, want.size(), want) != 0) out += line + "\n";
+        at = nl + 1;
+    }
+    out += want + std::to_string(std::lround(s * 1000.0)) + "\n";
+    FILE* f = nullptr;
+    if (fopen_s(&f, PbPath().c_str(), "wb") || !f) return;
+    std::fwrite(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    Log("new personal best %s on %s", animate::Tenths(s).c_str(), key.c_str());
+}
+
+// The screens: animate.ini beside the bike (mods\bikes\<bike>\, for a bike in a folder), else
+// beside this plugin (a bike in a .pkz, or gear).
+void LoadConfig(const std::string& bike) {
+    std::string path = g_save + "mods\\bikes\\" + bike + "\\animate.ini";
+    std::string text = ReadFile(path);
+    if (text.empty()) text = ReadFile(path = g_dir + "animate.ini");
+    std::string bad;
+    const animate::Config c = animate::Parse(text, &bad);
+    Log(text.empty() ? "no animate.ini beside the bike or the plugin: only packs made for this bike show"
+                     : "screens from %s", path.c_str());
+    if (!bad.empty()) Log("lines not understood (skipped):\n%s", bad.c_str());
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_cfg = c;
+}
+
+// ---- animation packs: plugins\animate\packs\<folder>\pack.ini and its pngs ----
+std::string PacksDir() { return g_dir + "animate\\packs\\"; }
+
+bool LoadPng(const std::string& path, Image& out) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);   // already set up on this thread either way is fine
+    wchar_t w[MAX_PATH];
+    if (!MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, w, MAX_PATH)) return false;
+    IWICImagingFactory* f = nullptr;
+    IWICBitmapDecoder* d = nullptr;
+    IWICBitmapFrameDecode* fr = nullptr;
+    IWICFormatConverter* cv = nullptr;
+    UINT W = 0, H = 0;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
+              SUCCEEDED(f->CreateDecoderFromFilename(w, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d)) &&
+              SUCCEEDED(d->GetFrame(0, &fr)) && SUCCEEDED(f->CreateFormatConverter(&cv)) &&
+              SUCCEEDED(cv->Initialize(fr, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+              SUCCEEDED(cv->GetSize(&W, &H)) && W > 0 && H > 0 && W <= 4096 && H <= 4096;
+    if (ok) {
+        out.init(int(W), int(H));
+        ok = SUCCEEDED(cv->CopyPixels(nullptr, W * 4, UINT(out.px.size()), out.px.data()));
+    }
+    if (cv) cv->Release();
+    if (fr) fr->Release();
+    if (d) d->Release();
+    if (f) f->Release();
+    return ok;
+}
+
+// Every file's time under packs\, so an edited or added pack is picked up while the game runs.
+uint64_t PacksStamp() {
+    uint64_t sum = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((PacksDir() + "*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        WIN32_FIND_DATAA f2;
+        HANDLE h2 = FindFirstFileA((PacksDir() + fd.cFileName + "\\*").c_str(), &f2);
+        if (h2 == INVALID_HANDLE_VALUE) continue;
+        do sum = sum * 31 + f2.ftLastWriteTime.dwLowDateTime + f2.nFileSizeLow + 1;
+        while (FindNextFileA(h2, &f2));
+        FindClose(h2);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return sum;
+}
+
+using Packs = std::shared_ptr<const std::vector<animate::Pack>>;
+
+// A pack that can't be read is skipped with its reason in the log; the rest load.
+Packs ScanPacks() {
+    auto all = std::make_shared<std::vector<animate::Pack>>();
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((PacksDir() + "*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return all;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        const std::string dir = PacksDir() + fd.cFileName + "\\", text = ReadFile(dir + "pack.ini");
+        if (text.empty()) { Log("pack %s skipped: no pack.ini", fd.cFileName); continue; }
+        std::string bad;
+        animate::Pack p = animate::ParsePack(text, &bad);
+        p.folder = fd.cFileName;
+        if (p.name.empty()) p.name = p.folder;
+        bool ok = bad.find("[pack] has no channel") == std::string::npos && bad.find("has no file") == std::string::npos;
+        for (animate::Layer& l : p.layers) {
+            if (!ok || l.file.empty()) continue;
+            if (!LoadPng(dir + l.file, l.pic)) { bad += l.file + ": not a png that could be read\n"; ok = false; }
+            else if (l.kind == animate::L_FRAMES && (l.pic.w < l.cols || l.pic.h < l.rows)) { bad += l.file + ": smaller than its cols x rows\n"; ok = false; }
+        }
+        if (!ok) { Log("pack %s skipped:\n%s", fd.cFileName, bad.c_str()); continue; }
+        if (!bad.empty()) Log("pack %s: lines not understood (skipped):\n%s", fd.cFileName, bad.c_str());
+        Log("pack %s: \"%s\" by %s, %zu layers", fd.cFileName, p.name.c_str(), p.author.empty() ? "-" : p.author.c_str(), p.layers.size());
+        all->push_back(std::move(p));
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    std::sort(all->begin(), all->end(), [](const animate::Pack& a, const animate::Pack& b) { return a.folder < b.folder; });
+    return all;
+}
+
+// The rider's pick per bike and channel, plugins\animate\choice.ini: "bike|6=folder", "" = the
+// model's own screen from animate.ini.
+std::string ChoicePath() { return g_dir + "animate\\choice.ini"; }
+std::string ChoiceRead(const std::string& key) {
+    const std::string all = ReadFile(ChoicePath()), want = key + "=";
+    for (size_t at = 0; at < all.size();) {
+        size_t nl = all.find('\n', at);
+        if (nl == std::string::npos) nl = all.size();
+        if (all.compare(at, want.size(), want) == 0) return animate::Trim(all.substr(at + want.size(), nl - at - want.size()));
+        at = nl + 1;
+    }
+    return "";
+}
+void ChoiceSave(const std::string& key, const std::string& folder) {
+    const std::string all = ReadFile(ChoicePath()), want = key + "=";
+    std::string out;
+    for (size_t at = 0; at < all.size();) {
+        size_t nl = all.find('\n', at);
+        if (nl == std::string::npos) nl = all.size();
+        const std::string line = all.substr(at, nl - at);
+        if (!line.empty() && line.compare(0, want.size(), want) != 0) out += line + "\n";
+        at = nl + 1;
+    }
+    out += want + folder + "\n";
+    CreateDirectoryA((g_dir + "animate").c_str(), nullptr);
+    FILE* f = nullptr;
+    if (fopen_s(&f, ChoicePath().c_str(), "wb") || !f) return;
+    std::fwrite(out.data(), 1, out.size(), f);
+    std::fclose(f);
+}
+
+// ] next and [ previous, read from the game's own DirectInput keyboard reads (free in its default
+// controls, and the same buttons the game integration uses for its screens).
+std::atomic<int> g_step{0};
+using DiGetState = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPVOID);
+DiGetState g_oDiStateA = nullptr, g_oDiStateW = nullptr;
+HRESULT DiState(DiGetState orig, IDirectInputDevice8A* d, DWORD cb, LPVOID data) {
+    const HRESULT hr = orig(d, cb, data);
+    if (SUCCEEDED(hr) && cb == 256 && data) {   // 256 bytes: a keyboard (joysticks and mice are other sizes)
+        static bool nextDown = false, prevDown = false;
+        const bool n = ((const uint8_t*)data)[DIK_RBRACKET] & 0x80, p = ((const uint8_t*)data)[DIK_LBRACKET] & 0x80;
+        if (n && !nextDown) ++g_step;
+        if (p && !prevDown) --g_step;
+        nextDown = n, prevDown = p;
+    }
+    return hr;
+}
+HRESULT STDMETHODCALLTYPE hkDiStateA(IDirectInputDevice8A* d, DWORD cb, LPVOID p) { return DiState(g_oDiStateA, d, cb, p); }
+HRESULT STDMETHODCALLTYPE hkDiStateW(IDirectInputDevice8A* d, DWORD cb, LPVOID p) { return DiState(g_oDiStateW, d, cb, p); }
+
+// GetDeviceState is one function for every keyboard device; a device of our own finds it.
+void HookKeys() {
+    HMODULE dll = LoadLibraryA("dinput8.dll");
+    using Create = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
+    auto create = dll ? (Create)GetProcAddress(dll, "DirectInput8Create") : nullptr;
+    void* hooked = nullptr;
+    for (int wide = 0; create && wide < 2; ++wide) {
+        IUnknown* di = nullptr;
+        if (FAILED(create(GetModuleHandleA(nullptr), DIRECTINPUT_VERSION, wide ? IID_IDirectInput8W : IID_IDirectInput8A, (void**)&di, nullptr)))
+            continue;
+        IDirectInputDevice8A* dev = nullptr;
+        if (SUCCEEDED(((IDirectInput8A*)di)->CreateDevice(GUID_SysKeyboard, &dev, nullptr))) {
+            void* fn = (*(void***)dev)[9];
+            if (fn != hooked && MH_CreateHook(fn, wide ? (void*)&hkDiStateW : (void*)&hkDiStateA,
+                                              wide ? (void**)&g_oDiStateW : (void**)&g_oDiStateA) == MH_OK)
+                hooked = fn;
+            dev->Release();
+        }
+        di->Release();
+    }
+    Log(hooked ? "] and [ switch the screens' packs" : "keyboard not found: the packs can't be switched in game");
+}
+
+// ---- the faces: render thread only ----
+struct Face {
+    GLuint id = 0;
+    int    w = 0, h = 0, levels = 1, channel = 0;
+    laptimer::Orient o = laptimer::TOP_FIRST;
+    std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
+};
+std::vector<Face> g_faces;
+
+using TexImage2D_t = void(APIENTRY*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
+using DeleteTex_t  = void(APIENTRY*)(GLsizei, const GLuint*);
+using Swap_t       = BOOL(WINAPI*)(HDC);
+TexImage2D_t g_oTexImage2D = nullptr;
+DeleteTex_t  g_oDeleteTex = nullptr;
+Swap_t       g_oSwap = nullptr;
+
+void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* px) {
+    if (target != GL_TEXTURE_2D) return;
+    const bool candidate = level == 0 && px && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32;
+    if (!candidate && g_faces.empty()) return;
+    GLint bound = 0;
+    glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
+    if (bound == 0) return;
+    if (level > 0) {
+        for (Face& f : g_faces)
+            if (f.id == (GLuint)bound && level + 1 > f.levels && level < 16) f.levels = level + 1;
+        return;
+    }
+    for (size_t i = 0; i < g_faces.size(); ++i)
+        if (g_faces[i].id == (GLuint)bound) { g_faces.erase(g_faces.begin() + i); break; }   // refilled
+    const int bpp = format == GL_RGBA || format == 0x80E1 /*BGRA*/ ? 4 : format == GL_RGB || format == 0x80E0 ? 3 : 0;
+    if (!candidate || !bpp || g_faces.size() >= 32) return;
+    GLint pbo = 0, rowLen = 0, align = 4, skipR = 0, skipP = 0;
+    glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLen);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skipR);
+    glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skipP);
+    if (pbo || skipR || skipP || align <= 0) return;
+    size_t stride = size_t(rowLen > 0 ? rowLen : w) * bpp;
+    stride = (stride + align - 1) / align * align;
+    laptimer::Kind kind = laptimer::K_LAP;
+    int channel = 0;
+    const laptimer::Orient o = laptimer::Detect((const uint8_t*)px, w, h, bpp, stride, &kind, &channel);
+    if (o == laptimer::NOT_A_TIMER || kind != laptimer::K_CUSTOM) return;
+    Face f;
+    f.id = (GLuint)bound, f.w = w, f.h = h, f.o = o, f.channel = channel;
+    g_faces.push_back(f);
+    Log("texture %u (%dx%d) is a frost_custom%d screen", f.id, w, h, channel);
+}
+
+void APIENTRY hkTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border,
+                           GLenum format, GLenum type, const void* px) {
+    OnUpload(target, level, w, h, format, type, px);
+    g_oTexImage2D(target, level, ifmt, w, h, border, format, type, px);
+}
+
+void APIENTRY hkDeleteTex(GLsizei n, const GLuint* ids) {
+    for (GLsizei i = 0; ids && i < n; ++i)
+        for (size_t k = 0; k < g_faces.size(); ++k)
+            if (g_faces[k].id == ids[i]) { g_faces.erase(g_faces.begin() + k); break; }
+    g_oDeleteTex(n, ids);
+}
+
+// The canvas stretched over the whole texture and into it, with every mip level the game made.
+void Upload(const Face& f, const Image& canvas) {
+    using GenMip_t = void(APIENTRY*)(GLenum);
+    static GenMip_t genMip = [] {
+        auto p = (GenMip_t)wglGetProcAddress("glGenerateMipmap");
+        if (reinterpret_cast<uintptr_t>(p) <= 3) p = (GenMip_t)wglGetProcAddress("glGenerateMipmapEXT");
+        return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p;
+    }();
+    static Image im;
+    static std::vector<uint8_t> a, b;
+    laptimer::Scale(canvas.px.data(), canvas.w, canvas.h, im, f.w, f.h);
+    laptimer::ToUpload(im.px, f.w, f.h, f.o);
+    glBindTexture(GL_TEXTURE_2D, f.id);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, im.px.data());
+    if (f.levels > 1 && genMip) { genMip(GL_TEXTURE_2D); return; }
+    a = im.px;
+    int w = f.w, h = f.h;
+    for (int lvl = 1; lvl < f.levels; ++lvl) {
+        int ow, oh;
+        laptimer::Half(a, w, h, b, ow, oh);
+        glTexSubImage2D(GL_TEXTURE_2D, lvl, 0, 0, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
+        a.swap(b), w = ow, h = oh;
+    }
+}
+
+// FrostMod takes this name in every game it runs in (src/frostmod.cpp, ClaimProcess).
+bool FrostModHere() {
+    char name[64];
+    sprintf_s(name, "Local\\FrostModActive-%lu", GetCurrentProcessId());
+    HANDLE h = OpenMutexA(SYNCHRONIZE, FALSE, name);
+    if (h) CloseHandle(h);
+    return h != nullptr;
+}
+
+// With FrostMod in the game, the channels MXB App is drawing right now: FrostMod shows those, so
+// this plugin leaves them alone until the app stops. Without FrostMod nobody shows the app's
+// frames, so every channel stays ours. The block is only read, never made or written.
+animate::Writers g_writers;
+const uint8_t* Block(uint64_t now) {
+    static bool frostmod = false;
+    static const uint8_t* view = nullptr;
+    static uint64_t nextTry = 0;
+    if (view || now < nextTry) return view;
+    nextTry = now + 2000;
+    if (!frostmod && !(frostmod = FrostModHere())) return nullptr;
+    HANDLE map = OpenFileMappingA(FILE_MAP_READ, FALSE, displayfeed::kMappingName);
+    if (!map) return nullptr;
+    const auto* v = (const uint8_t*)MapViewOfFile(map, FILE_MAP_READ, 0, 0, displayfeed::kBytes);
+    CloseHandle(map);   // the view keeps the block
+    if (v && displayfeed::Valid(v, displayfeed::kBytes)) {
+        Log("FrostMod and MXB App's screens are in this game: a channel the app draws is left to it");
+        return view = v;
+    }
+    if (v) UnmapViewOfFile(v);
+    return nullptr;
+}
+
+void Frame() {
+    if (g_faces.empty()) return;
+    const uint64_t now = GetTickCount64();
+    if (const uint8_t* block = Block(now))
+        for (int ch = 1; ch <= displayfeed::kChannels; ++ch) g_writers.observe(ch, displayfeed::Seq(block, ch), now);
+    animate::Config cfg;
+    animate::Values v;
+    std::string bike;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        double ahead = 0;   // the real time since the last sample: the lap runs smoothly between samples
+        if (g_running.load() && g_sampleAt.QuadPart) {
+            LARGE_INTEGER now, fq;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&fq);
+            ahead = double(now.QuadPart - g_sampleAt.QuadPart) / double(fq.QuadPart);
+            if (ahead < 0 || ahead > 0.1) ahead = 0;
+        }
+        const laptimer::View lv = g_laps.view(ahead);
+        v = g_tele;
+        v.live = lv.live, v.last = lv.last, v.pb = lv.pb, v.avg = g_avg.value();
+        cfg = g_cfg;
+        bike = g_bike;
+    }
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    v.hour = t.wHour, v.minute = t.wMinute;
+
+    // The packs, read again whenever a file under packs\ changes; each screen's pick per bike.
+    static Packs packs = std::make_shared<std::vector<animate::Pack>>();
+    static uint64_t stamp = 1, nextScan = 0;
+    static std::string pickBike, pick[laptimer::kChannels + 1];
+    if (now >= nextScan) {
+        nextScan = now + 2000;
+        const uint64_t s = PacksStamp();
+        if (s != stamp) stamp = s, packs = ScanPacks();
+    }
+    if (bike != pickBike) {
+        pickBike = bike;
+        for (int ch = 1; ch <= laptimer::kChannels; ++ch) pick[ch] = ChoiceRead(bike + "|" + std::to_string(ch));
+    }
+    // The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
+    // it. A screen with neither is another model's (a helmet, gear): it is left alone.
+    auto choices = [&](int ch) {
+        std::vector<const animate::Pack*> c;
+        if (cfg.on[ch]) c.push_back(nullptr);
+        for (const animate::Pack& p : *packs)
+            if (p.fits(bike, ch)) c.push_back(&p);
+        return c;
+    };
+    if (const int step = g_step.exchange(0)) {
+        bool done[laptimer::kChannels + 1] = {};
+        for (const Face& f : g_faces) {
+            if (done[f.channel]) continue;
+            done[f.channel] = true;
+            const auto c = choices(f.channel);
+            if (c.size() < 2) continue;
+            int i = 0;
+            for (size_t k = 0; k < c.size(); ++k)
+                if (c[k] && c[k]->folder == pick[f.channel]) i = int(k);
+            i = ((i + step) % int(c.size()) + int(c.size())) % int(c.size());
+            pick[f.channel] = c[i] ? c[i]->folder : "";
+            ChoiceSave(bike + "|" + std::to_string(f.channel), pick[f.channel]);
+            Log("frost_custom%d: %s (%d of %zu)", f.channel, c[i] ? c[i]->name.c_str() : "the model's own screen", i + 1, c.size());
+        }
+    }
+
+    static Image canvas;
+    bool bound = false;
+    for (Face& f : g_faces) {
+        if (g_writers.live(f.channel, now)) {
+            if (!f.shown.empty()) Log("frost_custom%d: MXB App draws it now, Animate steps aside", f.channel);
+            f.shown.clear();   // drawn again as soon as the app stops
+            continue;
+        }
+        const auto c = choices(f.channel);
+        if (c.empty()) continue;
+        const animate::Pack* chosen = c[0];
+        for (const animate::Pack* p : c)
+            if (p && p->folder == pick[f.channel]) chosen = p;
+        if (chosen) animate::DrawPack(canvas, *chosen, v, now / 1000.0);
+        else animate::Draw(canvas, cfg.spec[f.channel], v);
+        if (canvas.px == f.shown) continue;
+        if (!bound) {
+            GLint pbo = 0;   // the game has an unpack buffer bound: try next frame
+            glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
+            if (pbo) return;
+            bound = true;
+            glPushAttrib(GL_TEXTURE_BIT);
+            glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
+            glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
+        }
+        Upload(f, canvas);
+        f.shown = canvas.px;
+    }
+    if (bound) {
+        glPopClientAttrib();
+        glPopAttrib();
+    }
+}
+
+BOOL WINAPI hkSwap(HDC dc) {
+    Frame();
+    return g_oSwap(dc);
+}
+
+bool Hook() {
+    HMODULE gl = GetModuleHandleA("opengl32.dll");
+    if (!gl) gl = LoadLibraryA("opengl32.dll");
+    const MH_STATUS st = MH_Initialize();
+    if (!gl || (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED)) return false;
+    struct H { const char* n; void* d; void** o; };
+    const H hs[] = {{"glTexImage2D", (void*)&hkTexImage2D, (void**)&g_oTexImage2D},
+                    {"glDeleteTextures", (void*)&hkDeleteTex, (void**)&g_oDeleteTex},
+                    {"wglSwapBuffers", (void*)&hkSwap, (void**)&g_oSwap}};
+    for (const H& h : hs) {
+        void* t = (void*)GetProcAddress(gl, h.n);
+        if (!t || MH_CreateHook(t, h.d, h.o) != MH_OK) { Log("could not hook %s", h.n); return false; }
+    }
+    HookKeys();
+    return MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
+}
+
+}  // namespace
+
+extern "C" {
+
+__declspec(dllexport) char* GetModID() { return (char*)GAME_MXB.plugin_id; }
+__declspec(dllexport) int GetModDataVersion() { return GAME_MXB.plugin_data_version; }
+__declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion; }
+
+__declspec(dllexport) int Startup(char* savePath) {
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       (LPCSTR)&Startup, &self);   // pinned: the hooks point into this module
+    char p[MAX_PATH] = {0};
+    GetModuleFileNameA(self, p, MAX_PATH);
+    g_dir = p;
+    g_dir.resize(g_dir.find_last_of('\\') + 1);
+    g_save = savePath ? savePath : "";
+    if (!g_save.empty() && g_save.back() != '\\') g_save += '\\';
+    g_log = _fsopen((g_dir + "animate.log").c_str(), "w", _SH_DENYWR);   // readable while the game runs
+    // Held for the life of the game: FrostMod sees it and keeps its idle picture off our faces.
+    char name[64];
+    sprintf_s(name, "Local\\FrostModAnimate-%lu", GetCurrentProcessId());
+    CreateMutexA(nullptr, FALSE, name);
+    Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
+               : "off: the GL hooks did not go in");
+    return 1;   // telemetry at 50 Hz: the rpm moves smoothly
+}
+
+__declspec(dllexport) void Shutdown() {
+    MH_DisableHook(MH_ALL_HOOKS);
+    if (g_log) std::fclose(g_log), g_log = nullptr;
+}
+
+__declspec(dllexport) void EventInit(void* data, int size) {
+    if (!data || size < (int)sizeof(sdk_mxb::SPluginsBikeEvent_t)) return;
+    const auto* e = (const sdk_mxb::SPluginsBikeEvent_t*)data;
+    const std::string bike(e->m_szBikeID, strnlen(e->m_szBikeID, 100)), track(e->m_szTrackID, strnlen(e->m_szTrackID, 100));
+    LoadConfig(bike);
+    const int pb = PbRead(track + "|" + bike);
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_laps.reset();
+    g_avg.reset();
+    g_pbKey = track + "|" + bike;
+    g_bike = bike;
+    g_laps.set_pb(pb > 0 ? pb / 1000.0 : -1);
+    g_tele.redline = e->m_iLimiter > 0 ? e->m_iLimiter : e->m_iMaxRPM;
+    g_tele.shift = e->m_iShiftRPM;
+}
+
+__declspec(dllexport) void RunInit(void*, int) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_laps.restart();   // on track again: no lap until the line; last, best and average stay
+    g_sampleAt.QuadPart = 0;
+}
+__declspec(dllexport) void RunStart() { g_running.store(true); }
+__declspec(dllexport) void RunStop() { g_running.store(false); }
+__declspec(dllexport) void RunDeinit() { g_running.store(false); }
+
+__declspec(dllexport) void RunTelemetry(void* data, int size, float time, float pos) {
+    if (!data || size < (int)sizeof(sdk::VehicleDataPrefix)) return;
+    const auto* d = (const sdk::VehicleDataPrefix*)data;
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_laps.on_sample(time, pos);
+    QueryPerformanceCounter(&g_sampleAt);
+    g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
+}
+
+__declspec(dllexport) void RunLap(void* data, int size) {
+    if (!data || size < 12) return;
+    int32_t lap[3];   // SPluginsBikeLap_t: lap number, invalid, time ms
+    std::memcpy(lap, data, sizeof(lap));
+    std::string key;
+    double pb = -1;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (lap[1] == 0 && lap[2] > 0) g_avg.add(lap[2] / 1000.0);
+        Log("lap %s%s, average %s", animate::Tenths(lap[2] / 1000.0).c_str(), lap[1] ? " (invalid)" : "",
+            animate::Tenths(g_avg.value()).c_str());
+        if (!g_laps.on_lap(data, size)) return;
+        key = g_pbKey, pb = g_laps.pb();
+    }
+    if (!key.empty()) PbSave(key, pb);
+}
+
+}  // extern "C"

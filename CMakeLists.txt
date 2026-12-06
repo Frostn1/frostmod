@@ -54,6 +54,7 @@ frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "FrostMod in-game ove
 frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod Fixes - crash guards only for MX Bikes")
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
+frostmod_version_rc(ANIMATE_DLL_RC VFT_DLL "animate.dlo" "Animate - live screens on MX Bikes models")
 frostmod_version_rc(FROSTSERVER_EXE_RC VFT_APP "frostserver.exe" "FrostServer standalone - map/link API for MX Bikes")
 frostmod_version_rc(SETUPFIX_DLL_RC VFT_DLL "dinput8.dll" "FrostServer setup fix - beta21f Cheat - Bike Setup fix for MX Bikes dedicated servers")
 # mxbcoach.dlo's spoken cues: one clip per spoken cue kind, in each voice the rider can pick.
@@ -173,6 +174,19 @@ target_link_libraries(mxbcoach PRIVATE user32 dinput8 dxguid winmm minhook openg
 target_include_directories(mxbcoach PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(mxbcoach PROPERTIES OUTPUT_NAME "mxbcoach" PREFIX "")
 
+# --- animate (live model screens, no MXB App) ----------------------------------
+# animate.dlo ships with a creator's model and goes into <MX Bikes>\plugins\: it draws the
+# frost_custom screens from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
+# Static CRT and MinHook compiled in, like setupfix: one file, no redistributable to install.
+add_library(animate SHARED src/animate.cpp
+    "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+    "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
+    ${ANIMATE_DLL_RC})
+set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid)
+target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
+set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
+
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see
 # tests/offsets_test.cpp for why). Pure constants - no Win32, no game - so unlike
@@ -235,6 +249,8 @@ add_test(NAME gamefeed COMMAND gamefeed_test)
 # Which uploads are the frost_laptimer template, which way up, the lap clock and the face.
 add_executable(laptimer_test tests/laptimer_test.cpp)
 add_test(NAME laptimer COMMAND laptimer_test)
+add_executable(animate_test tests/animate_test.cpp)
+add_test(NAME animate COMMAND animate_test)
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)
 add_test(NAME displayfeed COMMAND displayfeed_test)
@@ -665,3 +681,9 @@ add_custom_command(TARGET mxbcoach POST_BUILD
             "$<TARGET_FILE:mxbcoach>" "$<TARGET_FILE_DIR:mxbcoach>/mxbcoach.dlo"
     VERBATIM
     COMMENT "Copying mxbcoach.dll -> mxbcoach.dlo (MXB Coach recorder plugin)")
+
+add_custom_command(TARGET animate POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:animate>" "$<TARGET_FILE_DIR:animate>/animate.dlo"
+    VERBATIM
+    COMMENT "Copying animate.dll -> animate.dlo (PiBoSo plugin)")

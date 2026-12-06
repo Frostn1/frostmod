@@ -1,0 +1,485 @@
+// animate.h - the pure part of animate.dlo (src/animate.cpp): the creator's config
+// file, the values a screen shows, and the screens themselves. docs/ANIMATE.md is the
+// creator's side. Pure C++, runs anywhere; tests/animate_test.cpp.
+//
+// A frost_custom<n> face (src/laptimer.h finds it among the game's texture uploads) is drawn on a
+// canvas the screen's own shape (`canvas = 232x256`), then stretched over the whole texture, so a
+// model whose screen UVs cover the full texture shows it unstretched whatever the texture's size.
+#pragma once
+
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "laptimer.h"
+
+namespace animate {
+
+using laptimer::Image;
+using laptimer::Rgba;
+
+enum Preset { P_WATCH, P_DASH, P_SINGLE };
+enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK };
+
+/// One channel's screen, from its [channel<n>] section.
+struct Spec {
+    Preset preset = P_WATCH;
+    Widget widget = W_LAP;   // preset = single only
+    int    cw = 0, ch = 0;   // canvas; 0 = the preset's own
+    bool   mph = false;
+    Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
+    int width() const { return cw > 0 ? cw : preset == P_WATCH ? 232 : 256; }
+    int height() const { return ch > 0 ? ch : preset == P_WATCH ? 256 : 128; }
+};
+
+struct Config {
+    Spec spec[laptimer::kChannels + 1];   // index = channel
+    bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
+};
+
+inline bool ParseColour(const std::string& v, Rgba* out) {
+    std::string s = v[0] == '#' ? v.substr(1) : v;
+    if (s.size() != 6) return false;
+    char* end = nullptr;
+    const unsigned long n = std::strtoul(s.c_str(), &end, 16);
+    if (*end) return false;
+    *out = Rgba{uint8_t(n >> 16), uint8_t(n >> 8), uint8_t(n), 255};
+    return true;
+}
+
+inline std::string Trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+
+inline std::string Lower(std::string s) {
+    for (char& c : s) c = char(std::tolower((unsigned char)c));
+    return s;
+}
+
+inline bool ParseWidget(const std::string& v, Widget* w) {
+    static const char* names[] = {"lap", "last", "pb", "avg", "rpm", "speed", "gear", "clock"};
+    for (int i = 0; i < 8; ++i)
+        if (v == names[i]) return *w = Widget(i), true;
+    return false;
+}
+
+/// One key of a screen: animate.ini's [channel<n>] and a pack's [pack] take the same ones.
+inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
+    if (k == "preset") {
+        if (v == "watch") s.preset = P_WATCH;
+        else if (v == "dash") s.preset = P_DASH;
+        else if (v == "single") s.preset = P_SINGLE;
+        else return false;
+        return true;
+    }
+    if (k == "widget") return ParseWidget(v, &s.widget);
+    if (k == "canvas") {
+        const bool ok = std::sscanf(v.c_str(), "%dx%d", &s.cw, &s.ch) == 2 && s.cw >= 16 && s.ch >= 16 && s.cw <= 2048 && s.ch <= 2048;
+        if (!ok) s.cw = s.ch = 0;
+        return ok;
+    }
+    if (k == "units") {
+        s.mph = v == "mph";
+        return v == "kmh" || v == "mph";
+    }
+    if (k == "background") return ParseColour(v, &s.bg);
+    if (k == "text") return ParseColour(v, &s.text);
+    if (k == "accent1") return ParseColour(v, &s.accent1);
+    if (k == "accent2") return ParseColour(v, &s.accent2);
+    return false;
+}
+
+/// Calls `section(name)` for each [name] (lower case, inside the brackets) and `key(k, v, raw)` for each
+/// k = v under it; `;` starts a comment. Either returns false for a line it can't use, and that
+/// line goes into `bad`, so a typo shows in the log instead of silently.
+template <class S, class K>
+inline void Lines(const std::string& text, std::string* bad, S section, K key) {
+    size_t at = 0;
+    while (at <= text.size()) {
+        size_t nl = text.find('\n', at);
+        if (nl == std::string::npos) nl = text.size();
+        std::string line = text.substr(at, nl - at);
+        at = nl + 1;
+        const size_t semi = line.find(';');
+        if (semi != std::string::npos) line.resize(semi);
+        line = Trim(line);
+        if (line.empty()) continue;
+        bool ok;
+        const size_t eq = line.find('=');
+        if (line[0] == '[' && line.back() == ']') ok = section(Lower(Trim(line.substr(1, line.size() - 2))));
+        else ok = eq != std::string::npos &&
+                  key(Lower(Trim(line.substr(0, eq))), Lower(Trim(line.substr(eq + 1))), Trim(line.substr(eq + 1)));
+        if (!ok && bad) *bad += line + "\n";
+    }
+}
+
+/// The ini text: [channel1]..[channel8], each with preset/widget/canvas/units and colours.
+inline Config Parse(const std::string& text, std::string* bad = nullptr) {
+    Config c;
+    int chn = 0;
+    Lines(text, bad,
+          [&](const std::string& s) {
+              int n = 0;
+              chn = std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
+              if (chn > 0) c.on[chn] = true;
+              return chn > 0;
+          },
+          [&](const std::string& k, const std::string& v, const std::string&) { return chn > 0 && SpecKey(c.spec[chn], k, v); });
+    return c;
+}
+
+/// Everything a screen can show; -1 / 0 where the game has not said yet.
+struct Values {
+    double live = -1, last = -1, pb = -1, avg = -1;   // seconds
+    int    rpm = 0, gear = 0, redline = 0, shift = 0;
+    float  speed = -1;                                // m/s
+    int    hour = -1, minute = -1;
+};
+
+/// The average of the valid laps finished this event.
+class Average {
+public:
+    void reset() { n_ = 0, sum_ = 0; }
+    void add(double s) { if (s > 0) ++n_, sum_ += s; }
+    double value() const { return n_ ? sum_ / n_ : -1; }
+
+private:
+    int    n_ = 0;
+    double sum_ = 0;
+};
+
+/// "1:08.4": tenths, cut not rounded, like the game's own HUD; "-:--.-" for none.
+inline std::string Tenths(double s) {
+    if (!(s > 0)) return "-:--.-";
+    const long t = long(s * 10.0);
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%ld:%02ld.%ld", t / 600, (t % 600) / 10, t % 10);
+    return buf;
+}
+
+inline std::string Gear(int g) { return g <= 0 ? "N" : std::to_string(g); }
+inline std::string Speed(const Values& v, bool mph) {
+    return v.speed < 0 ? "-" : std::to_string(int(v.speed * (mph ? 2.23694f : 3.6f) + 0.5f));
+}
+inline std::string Clock(const Values& v) {
+    if (v.hour < 0) return "--:--";
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", v.hour, v.minute);
+    return buf;
+}
+
+/// `s` as large as fits the box, centred in it.
+inline void Fit(Image& im, const std::string& s, int x, int y, int w, int h, Rgba c) {
+    const int k = laptimer::FitScale(s, w, h);
+    laptimer::Text(im, s, x + (w - laptimer::TextCols(s) * k) / 2, y + (h - 7 * k) / 2, k, c);
+}
+
+/// A value row: an optional coloured tag top-left, the value as large as fits under it.
+inline void Row(Image& im, int top, int h, const std::string& s, Rgba c, const char* tag, Rgba bg) {
+    const int pad = im.w / 12;   // watch screens have rounded corners: keep the digits off them
+    if (tag) {
+        const int k = h / 28 + 1, th = 9 * k;
+        im.fill(pad, top + k, pad + (laptimer::TextCols(tag) + 2) * k, top + k + th, c);
+        laptimer::Text(im, tag, pad + k, top + 2 * k, k, bg);
+        top += th + 4 * k, h -= th + 4 * k;   // a clear gap: touching the digits, the tag reads as one of them
+    }
+    Fit(im, s, pad, top, im.w - 2 * pad, h, c);
+}
+
+/// The rev bar: grey track, filled to rpm / redline in the text colour, accent2 past the shift point.
+inline void Bar(Image& im, int x, int y, int w, int h, const Values& v, const Spec& s) {
+    im.fill(x, y, x + w, y + h, Rgba{48, 48, 48, 255});
+    const int top = v.redline > 0 ? v.redline : 15000;
+    int f = int(double(v.rpm) / top * w);
+    f = f < 0 ? 0 : f > w ? w : f;
+    im.fill(x, y, x + f, y + h, v.shift > 0 && v.rpm >= v.shift ? s.accent2 : s.text);
+}
+
+inline const char* Label(Widget w, bool mph) {
+    switch (w) {
+        case W_LAST: return "LAST LAP";
+        case W_PB: return "PB";
+        case W_AVG: return "AVG LAP";
+        case W_RPM: return "RPM";
+        case W_SPEED: return mph ? "MPH" : "KMH";
+        case W_GEAR: return "GEAR";
+        case W_CLOCK: return "TIME";
+        default: return "LAP";
+    }
+}
+
+inline std::string Value(Widget w, const Values& v, bool mph) {
+    switch (w) {
+        case W_LAST: return Tenths(v.last);
+        case W_PB: return Tenths(v.pb);
+        case W_AVG: return Tenths(v.avg);
+        case W_RPM: return std::to_string(v.rpm);
+        case W_SPEED: return Speed(v, mph);
+        case W_GEAR: return Gear(v.gear);
+        case W_CLOCK: return Clock(v);
+        default: return Tenths(v.live);
+    }
+}
+
+/// The screen, row 0 = image top, at the spec's canvas size.
+inline void Draw(Image& im, const Spec& s, const Values& v) {
+    const int W = s.width(), H = s.height();
+    im.init(W, H);
+    im.fill(0, 0, W, H, s.bg);
+    const int pad = W / 32 + 1;
+    switch (s.preset) {
+        case P_WATCH:   // the bar watch: running lap, PB (accent1 tag), average lap (accent2 tag)
+            Row(im, H * 4 / 100, H * 32 / 100, Tenths(v.live), s.text, nullptr, s.bg);
+            Row(im, H * 36 / 100, H * 30 / 100, Tenths(v.pb), s.accent1, "PB", s.bg);
+            Row(im, H * 66 / 100, H * 30 / 100, Tenths(v.avg), s.accent2, "AVG", s.bg);
+            break;
+        case P_DASH: {  // rev bar and rpm; gear big on the left; speed and the running lap beside it
+            const int r1 = H * 28 / 100, r2 = H * 72 / 100, bw = W * 64 / 100;
+            Bar(im, pad, pad, bw - 2 * pad, r1 - 2 * pad, v, s);
+            Fit(im, std::to_string(v.rpm), bw, pad, W - bw - pad, r1 - 2 * pad, s.text);
+            const int sx = W * 32 / 100, unitH = (r2 - r1) / 4;
+            Fit(im, Gear(v.gear), pad, r1, sx - pad, H - r1 - pad, s.accent1);
+            Fit(im, Speed(v, s.mph), sx, r1 + pad, W - sx - pad, r2 - r1 - unitH - 2 * pad, s.text);
+            Fit(im, s.mph ? "MPH" : "KMH", sx, r2 - unitH - pad, W - sx - pad, unitH, s.accent2);
+            Fit(im, Tenths(v.live), sx, r2, W - sx - pad, H - r2 - pad, s.text);
+            break;
+        }
+        case P_SINGLE: {  // one widget filling the screen, its name under it
+            const int bigH = H * 64 / 100;
+            if (s.widget == W_RPM) {
+                Fit(im, std::to_string(v.rpm), pad, pad, W - 2 * pad, bigH * 70 / 100 - pad, s.text);
+                Bar(im, pad, bigH * 74 / 100, W - 2 * pad, bigH * 22 / 100, v, s);
+            } else {
+                Fit(im, Value(s.widget, v, s.mph), pad, pad, W - 2 * pad, bigH - pad, s.text);
+            }
+            Fit(im, Label(s.widget, s.mph), pad, bigH + pad, W - 2 * pad, (H - bigH) * 60 / 100, s.accent1);
+            break;
+        }
+    }
+}
+
+// ---- animation packs: a seller's screen, from plugins\animate\packs\<folder>\pack.ini ----
+
+enum LayerKind { L_IMAGE, L_FRAMES, L_TEXT, L_BAR };
+enum Drive { D_TIME, D_RPM, D_SPEED, D_GEAR };
+
+/// One [image] / [frames] / [text] / [bar] section; drawn in file order. Box in percent of the canvas.
+struct Layer {
+    LayerKind kind = L_IMAGE;
+    int       x = 0, y = 0, w = 100, h = 100;
+    std::string file;                        // image, frames: a png in the pack's folder
+    Image     pic;                           // the png, loaded by the plugin
+    int       cols = 1, rows = 1, count = 0;  // frames: the sheet, left to right then down
+    Drive     drive = D_TIME;
+    double    fps = 10, min = 0, max = 0;    // max 0: the bike's limiter (rpm), 150 (speed)
+    bool      shows = false;                 // text: a live value (show =) rather than a label
+    Widget    show = W_LAP;                  // text: lap..clock; bar: rpm or speed
+    std::string label;
+    int       align = 0;                     // text: -1 left, 0 centre, 1 right
+    Rgba      color{255, 255, 255, 255}, back{48, 48, 48, 255}, shift{0, 0, 0, 0};
+};
+
+struct Pack {
+    std::string name, author, bike = "*", folder;
+    bool        channel[laptimer::kChannels + 1] = {};
+    Spec        spec;                        // canvas, background, units; the whole screen if no layers
+    std::vector<Layer> layers;
+    bool fits(const std::string& b, int ch) const {
+        return ch >= 1 && ch <= laptimer::kChannels && channel[ch] && (bike == "*" || Lower(bike) == Lower(b));
+    }
+};
+
+/// pack.ini. A pack with no [pack] channel can't be shown anywhere: `bad` says so and the caller
+/// skips it.
+inline Pack ParsePack(const std::string& text, std::string* bad = nullptr) {
+    Pack p;
+    Layer* l = nullptr;
+    bool inPack = false;
+    auto num = [](const std::string& v, double* out) {
+        char* end = nullptr;
+        *out = std::strtod(v.c_str(), &end);
+        return end != v.c_str() && !*end;
+    };
+    auto pct = [&](const std::string& v, int* out) {
+        double d;
+        if (!num(v, &d) || d < 0 || d > 100) return false;
+        return *out = int(d + 0.5), true;
+    };
+    Lines(text, bad,
+          [&](const std::string& s) {
+              inPack = s == "pack", l = nullptr;
+              if (inPack) return true;
+              const std::string kind = s.substr(0, s.find(' '));
+              Layer n;
+              if (kind == "image") n.kind = L_IMAGE;
+              else if (kind == "frames") n.kind = L_FRAMES;
+              else if (kind == "text") n.kind = L_TEXT;
+              else if (kind == "bar") n.kind = L_BAR, n.show = W_RPM;
+              else return false;
+              p.layers.push_back(n);
+              l = &p.layers.back();
+              return true;
+          },
+          [&](const std::string& k, const std::string& v, const std::string& raw) {
+              double d;
+              if (inPack) {
+                  if (k == "name") return p.name = raw, true;
+                  if (k == "author") return p.author = raw, true;
+                  if (k == "bike") return p.bike = raw.empty() ? "*" : raw, true;
+                  if (k == "channel") {
+                      bool any = false;
+                      for (size_t at = 0; at < v.size();) {
+                          char* end = nullptr;
+                          const long n = std::strtol(v.c_str() + at, &end, 10);
+                          if (end == v.c_str() + at || n < 1 || n > laptimer::kChannels) return false;
+                          p.channel[n] = any = true;
+                          at = size_t(end - v.c_str());
+                          while (at < v.size() && (v[at] == ',' || v[at] == ' ')) ++at;
+                      }
+                      return any;
+                  }
+                  return SpecKey(p.spec, k, v);
+              }
+              if (!l) return false;
+              if (k == "x") return pct(v, &l->x);
+              if (k == "y") return pct(v, &l->y);
+              if (k == "w") return pct(v, &l->w);
+              if (k == "h") return pct(v, &l->h);
+              if (k == "file" && (l->kind == L_IMAGE || l->kind == L_FRAMES))
+                  return l->file = raw, !raw.empty() && raw.find("..") == std::string::npos;
+              if (k == "color") return ParseColour(v, &l->color);
+              if (l->kind == L_FRAMES) {
+                  if (k == "cols") return num(v, &d) && d >= 1 && d <= 256 && (l->cols = int(d), true);
+                  if (k == "rows") return num(v, &d) && d >= 1 && d <= 256 && (l->rows = int(d), true);
+                  if (k == "count") return num(v, &d) && d >= 1 && (l->count = int(d), true);
+                  if (k == "fps") return num(v, &d) && d > 0 && d <= 120 && (l->fps = d, true);
+                  if (k == "min") return num(v, &l->min);
+                  if (k == "max") return num(v, &l->max);
+                  if (k == "drive") {
+                      if (v == "time") l->drive = D_TIME;
+                      else if (v == "rpm") l->drive = D_RPM;
+                      else if (v == "speed") l->drive = D_SPEED;
+                      else if (v == "gear") l->drive = D_GEAR;
+                      else return false;
+                      return true;
+                  }
+              }
+              if (l->kind == L_TEXT) {
+                  if (k == "show") return l->shows = ParseWidget(v, &l->show);
+                  if (k == "label") return l->label = raw, true;
+                  if (k == "align") return l->align = v == "left" ? -1 : v == "right" ? 1 : 0, v == "left" || v == "right" || v == "center";
+              }
+              if (l->kind == L_BAR) {
+                  if (k == "show") return ParseWidget(v, &l->show) && (l->show == W_RPM || l->show == W_SPEED);
+                  if (k == "back") return ParseColour(v, &l->back);
+                  if (k == "shift") return ParseColour(v, &l->shift);
+                  if (k == "max") return num(v, &l->max);
+              }
+              return false;
+          });
+    bool any = false;
+    for (int ch = 1; ch <= laptimer::kChannels; ++ch) any |= p.channel[ch];
+    if (!any && bad) *bad += "[pack] has no channel\n";
+    for (const Layer& x : p.layers)
+        if ((x.kind == L_IMAGE || x.kind == L_FRAMES) && x.file.empty() && bad) *bad += "an [image] or [frames] has no file\n";
+    return p;
+}
+
+/// `src`'s cell (sx, sy, sw, sh) over (dx, dy, dw, dh) of `dst`, nearest pixel, blended by its alpha.
+inline void Blit(Image& dst, const Image& src, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh) {
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    for (int y = dy < 0 ? 0 : dy; y < dy + dh && y < dst.h; ++y) {
+        const int syy = sy + (y - dy) * sh / dh;
+        if (syy < 0 || syy >= src.h) continue;
+        for (int x = dx < 0 ? 0 : dx; x < dx + dw && x < dst.w; ++x) {
+            const int sxx = sx + (x - dx) * sw / dw;
+            if (sxx < 0 || sxx >= src.w) continue;
+            const uint8_t* s = &src.px[(size_t(syy) * src.w + sxx) * 4];
+            uint8_t* d = &dst.px[(size_t(y) * dst.w + x) * 4];
+            const int a = s[3];
+            for (int c = 0; c < 3; ++c) d[c] = uint8_t((s[c] * a + d[c] * (255 - a)) / 255);
+            d[3] = 255;
+        }
+    }
+}
+
+/// Which cell of a [frames] sheet shows now: `t` is seconds since the screen came up.
+inline int FrameIndex(const Layer& l, const Values& v, bool mph, double t) {
+    const int n = l.count > 0 && l.count <= l.cols * l.rows ? l.count : l.cols * l.rows;
+    if (n <= 1) return 0;
+    if (l.drive == D_TIME) return int(t * l.fps) % n;
+    if (l.drive == D_GEAR) return v.gear < 0 ? 0 : v.gear >= n ? n - 1 : v.gear;
+    const double val = l.drive == D_RPM ? v.rpm : v.speed < 0 ? 0 : v.speed * (mph ? 2.23694 : 3.6);
+    const double hi = l.max > l.min ? l.max : l.drive == D_RPM ? (v.redline > 0 ? v.redline : 15000) : 150;
+    double f = (val - l.min) / (hi - l.min);
+    f = f < 0 ? 0 : f > 1 ? 1 : f;
+    return int(f * (n - 1) + 0.5);
+}
+
+/// A pack's screen at its canvas size, row 0 = top. Without layers it is the built-in `preset`.
+inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
+    if (p.layers.empty()) return Draw(im, p.spec, v);
+    const int W = p.spec.width(), H = p.spec.height();
+    im.init(W, H);
+    im.fill(0, 0, W, H, p.spec.bg);
+    for (const Layer& l : p.layers) {
+        const int x = W * l.x / 100, y = H * l.y / 100, w = W * l.w / 100, h = H * l.h / 100;
+        switch (l.kind) {
+            case L_IMAGE:
+                Blit(im, l.pic, 0, 0, l.pic.w, l.pic.h, x, y, w, h);
+                break;
+            case L_FRAMES: {
+                const int i = FrameIndex(l, v, p.spec.mph, t), cw = l.pic.w / l.cols, chh = l.pic.h / l.rows;
+                Blit(im, l.pic, (i % l.cols) * cw, (i / l.cols) * chh, cw, chh, x, y, w, h);
+                break;
+            }
+            case L_TEXT: {
+                const std::string s = l.shows ? Value(l.show, v, p.spec.mph) : l.label;
+                const int k = laptimer::FitScale(s, w, h), tw = laptimer::TextCols(s) * k;
+                laptimer::Text(im, s, l.align < 0 ? x : l.align > 0 ? x + w - tw : x + (w - tw) / 2, y + (h - 7 * k) / 2, k, l.color);
+                break;
+            }
+            case L_BAR: {   // fills along its long side: left to right, or bottom up when taller than wide
+                const double val = l.show == W_RPM ? v.rpm : v.speed < 0 ? 0 : v.speed * (p.spec.mph ? 2.23694 : 3.6);
+                const double hi = l.max > 0 ? l.max : l.show == W_RPM ? (v.redline > 0 ? v.redline : 15000) : 150;
+                double f = val / hi;
+                f = f < 0 ? 0 : f > 1 ? 1 : f;
+                const bool past = l.shift.a && l.show == W_RPM && v.shift > 0 && v.rpm >= v.shift;
+                im.fill(x, y, x + w, y + h, l.back);
+                if (h > w) im.fill(x, y + h - int(f * h), x + w, y + h, past ? l.shift : l.color);
+                else im.fill(x, y, x + int(f * w), y + h, past ? l.shift : l.color);
+                break;
+            }
+        }
+    }
+}
+
+/// Which channels another writer is feeding through the game integration's display block, from each
+/// channel's seqlock count: a channel whose count moved in the last `kHoldMs` is live. Counts seen
+/// before the first change are history (an app that has since stopped), not a writer.
+class Writers {
+public:
+    static constexpr uint64_t kHoldMs = 1500;
+    void observe(int ch, uint32_t seq, uint64_t nowMs) {
+        if (ch < 1 || ch > laptimer::kChannels) return;
+        Slot& s = slot_[ch];
+        if (!s.seen) s.seen = true, s.seq = seq;
+        else if (seq != s.seq) s.seq = seq, s.movedAt = nowMs, s.moved = true;
+    }
+    bool live(int ch, uint64_t nowMs) const {
+        if (ch < 1 || ch > laptimer::kChannels) return false;
+        const Slot& s = slot_[ch];
+        return s.moved && s.seq != 0 && nowMs - s.movedAt < kHoldMs;
+    }
+
+private:
+    struct Slot { bool seen = false, moved = false; uint32_t seq = 0; uint64_t movedAt = 0; };
+    Slot slot_[laptimer::kChannels + 1];
+};
+
+}  // namespace animate

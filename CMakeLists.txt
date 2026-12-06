@@ -95,7 +95,7 @@ include(FetchContent)
 FetchContent_Declare(
     minhook
     GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
-    GIT_TAG        master
+    GIT_TAG        1e2fe868bfae031db0013b4a51b73bd294ec23d6   # master on 2026-11-30
 )
 FetchContent_MakeAvailable(minhook)
 

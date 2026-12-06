@@ -79,6 +79,11 @@ constexpr uintptr_t RVA_SCAN_FOLDER   = 0x158570;
 // These were part of the abandoned "mount the new .pkz" reload approach; the probe
 // still uses them to observe how the game opens archives. NOT used by the reload.
 constexpr uintptr_t RVA_REGISTRY_RESET = 0x158CD0;  // fcn.140159340 (restrict registry)
+// Its prologue, read from a beta21g memory image whose scanner sits at RVA_SCAN_FOLDER:
+// push rsi/r12/r14; sub rsp,0x160; mov rax,[rip+cookie]. Checked before it is hooked.
+constexpr char SIG_REGISTRY_RESET[] =
+    "\x40\x56\x41\x54\x41\x56\x48\x81\xEC\x60\x01\x00\x00\x48\x8B\x05";
+constexpr char SIG_REGISTRY_RESET_MASK[] = "xxxxxxxxxxxxxxxx";
 constexpr uintptr_t RVA_MOUNT_ONE_PKZ  = 0x15a370;  // fcn.14015a9e0 (6-arg .pkz iterator)
 constexpr uintptr_t RVA_VFS_LOOKUP     = 0x1572B0;  // fcn.140157920
 constexpr uintptr_t RVA_REG_BASE       = 0x396760;  // RegEntry* (0x20c each)

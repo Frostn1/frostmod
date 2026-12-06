@@ -10919,23 +10919,25 @@ DWORD WINAPI Init(LPVOID) {
             }
         }
 
-        // The registry-reset function has no signature in offsets.h, so we can't
-        // verify it independently - we apply the same delta the scanner moved by
-        // (correct if the update shifted .text uniformly; best-effort otherwise).
+        // The registry reset takes the delta the scanner moved by, and is hooked only if
+        // its prologue (mxb::SIG_REGISTRY_RESET) is there, like every other patch.
         //
         // MX Bikes only: RVA_REGISTRY_RESET has no twin derived for other titles, and it
         // is a capture-only diagnostic. Splicing a detour at that address in another
         // binary writes a jmp into whatever happens to live there, so it stays off until
         // the address is derived for that title.
         if (g_game->offsets_complete) {
-            uintptr_t resetAddr = g_base + mxb::RVA_REGISTRY_RESET + delta;
-            if (delta)
-                Log("[sig] NOTE: applying scanner delta %+lld to registryReset @ RVA 0x%zx "
-                    "(unverified - it has no signature).",
-                    (long long)delta, (size_t)(resetAddr - g_base));
-            InstallHook((void*)resetAddr, &hkReset, (void**)&g_origReset, "registryReset");
-            // Unlike registryReset this one verifies itself before it writes, so it takes
-            // the delta as a starting point rather than as a promise.
+            uint8_t* resetAt = (uint8_t*)(g_base + mxb::RVA_REGISTRY_RESET + delta);
+            uint8_t *rb, *re;
+            if (GetExecRange(g_base, &rb, &re) && resetAt >= rb &&
+                resetAt + sizeof(mxb::SIG_REGISTRY_RESET) - 1 <= re &&
+                MatchAt(resetAt, mxb::SIG_REGISTRY_RESET, mxb::SIG_REGISTRY_RESET_MASK))
+                InstallHook(resetAt, &hkReset, (void**)&g_origReset, "registryReset");
+            else
+                Log("[sig] registryReset @ RVA 0x%zx isn't the function offsets.h names - not hooked.",
+                    (size_t)(resetAt - (uint8_t*)g_base));
+            // These verify themselves before they write, so they take the delta as a
+            // starting point rather than as a promise.
             guards::InstallGhsGuard();
             guards::InstallTerrainGuard();
             guards::InstallTrainerGuard();

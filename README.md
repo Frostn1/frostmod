@@ -47,7 +47,7 @@ GP Bikes down twice. Kart Racing Pro needs one capture run to close that gap —
 
 ## Build
 
-Windows x64 only. MinHook is fetched automatically during configure.
+Windows x64 only. MinHook is fetched during configure, at the commit `CMakeLists.txt` pins.
 
 You need Visual Studio Community 2026 with the **Desktop development with C++**
 workload, and CMake. Open the **x64 Native Tools Command Prompt for VS 2026** (a
@@ -165,23 +165,28 @@ format, and setup are in [docs/FROSTSERVER.md](docs/FROSTSERVER.md).
 
 **No, FrostMod isn't malware.** It's open source under the MIT license, so you can
 read every line in this repo — and if you'd rather not trust a prebuilt binary at
-all, you can build your own from that source. The release binaries aren't
-code-signed yet (see [Code signing](#code-signing) below), so Windows *will* warn
-about them — but a warning isn't a detection. Two things can show up, and neither
-means the file is infected:
+all, you can build your own from that source. Every program file in a release is
+code-signed by Creste LLC (see [Code signing](#code-signing) below). Two warnings can
+still show up, and neither means the file is infected:
 
-- **SmartScreen "unknown publisher" / "not commonly downloaded."** Expected — the
-  binaries aren't signed yet, and this is a *reputation* prompt, not a malware
-  detection. Click **More info → Run anyway**.
+- **SmartScreen "not commonly downloaded."** A new release can show this until enough
+  people have run it. The publisher it names is Creste LLC. Click
+  **More info → Run anyway**.
 - **A heuristic / "behavioral" antivirus hit** (often a generic name like
   `Injector`, `HackTool`, or `Wacatac`). To load mods live, `frostmod.exe` injects
   `frostmod.dll` into `mxbikes.exe` (the classic `CreateRemoteThread` +
   `LoadLibraryA` technique) and hooks a few game functions. That's what a mod
   loader *has* to do — but it's also what some malware does, so signature-less
-  behavioral engines sometimes raise a **false positive**. FrostMod touches no file
-  outside its own folder, makes no network connections of its own beyond the
-  optional GitHub update check, and never persists itself anywhere except the login
-  entry you explicitly opt into with `--install-startup`.
+  behavioral engines sometimes raise a **false positive**.
+
+  Outside its own folder, FrostMod writes to your bikes in `mods\bikes` when you use
+  model swap (F8 → Bike model swap, which moves a bike's model files into `<bike>\FrostMod Models\`)
+  or model sync (`modelsync=1`, which adds bike folders at startup); to the game's
+  `plugins` folder with `--install-plugin`; and to the login entry you opt into with
+  `--install-startup`. It connects to GitHub to check for updates (`--no-update-check`
+  turns this off), and while you are on a server it asks that server every 5 s for
+  FrostServer announcements on port 54210, stopping after three failed tries
+  (F8 → Server announcements, or `servermsg=0` in `frostmod_radar.cfg`, turns this off).
 
 If you'd rather nothing be injected at all, run FrostMod in **plugin mode**: it
 loads through MX Bikes' official PiBoSo plugin API (`frostmod.dlo` in the `plugins`
@@ -237,20 +242,18 @@ Bikes) point it there with `--process gpbikes.exe`.
 
 ## Code signing
 
-FrostMod's Windows binaries are **not code-signed yet**, so Windows will show
-"unknown publisher" / SmartScreen warnings — see
-[Troubleshooting](#troubleshooting) for why that's expected and how to confirm a
-download is genuine.
+Every `.exe`, `.dll` and `.dlo` in a release is Authenticode-signed by **Creste LLC**
+before it is zipped and uploaded. To check a file, open its Properties → Digital
+Signatures, or run `Get-AuthenticodeSignature frostmod.dll` in PowerShell.
+`frostmod.exe --update` installs a new version only if its files carry the same
+signature.
 
-Signing is on the roadmap. The plan is a free certificate from the
-[SignPath Foundation](https://signpath.org/), which sponsors open-source projects —
-they declined for now because FrostMod doesn't have enough traction / download
-history yet, so the intent is to **re-apply as the project grows**. A paid
-code-signing certificate (a recurring yearly cost) is the fallback if that stalls.
-Until signing lands, build from source or download only from the official GitHub
-Releases page.
+Each release also has a `SHA256SUMS` file listing the SHA-256 of every file in it.
+In the folder you downloaded to, `sha256sum -c --ignore-missing SHA256SUMS` checks
+them.
 
 ## License
 
 MIT — see [LICENSE](LICENSE). Bundles MinHook (BSD 2-Clause); see
-THIRD-PARTY-LICENSES.txt.
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), which every release zip also
+carries.

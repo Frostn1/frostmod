@@ -15,6 +15,7 @@
 #include <winsock2.h>   // must precede <windows.h> so it doesn't pull in winsock1
 #include <ws2tcpip.h>   // addrinfo (master-capture: --capture-master)
 #include <windows.h>
+#include <sddl.h>       // the blocks' descriptor (UserOnly)
 #include <cstdint>
 #include <cstdio>
 #include <cstdarg>
@@ -117,13 +118,41 @@ static bool ModuleIsSessionPlugin(HMODULE self) {
     return _stricmp(name, frostmod::session::kSessionPluginFileName) == 0;
 }
 
+namespace { void Log(const char* fmt, ...); }
+
+// The descriptor every block below is created with: this Windows user only, and nothing below
+// medium integrity (a sandboxed browser tab, say), which Windows' default would still let read.
+// A block that already exists keeps the descriptor it was made with.
+static SECURITY_ATTRIBUTES* UserOnly() {
+    static SECURITY_ATTRIBUTES* sa = []() -> SECURITY_ATTRIBUTES* {
+        static SECURITY_ATTRIBUTES out{sizeof(out)};
+        HANDLE tok = nullptr;
+        BYTE buf[256];
+        DWORD len = 0;
+        char* sid = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &len))
+                ConvertSidToStringSidA(((TOKEN_USER*)buf)->User.Sid, &sid);
+            CloseHandle(tok);
+        }
+        const std::string sddl = std::string("D:P(A;;GA;;;") + (sid ? sid : "") + ")S:(ML;;NWNR;;;ME)";
+        const bool ok = sid && ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl.c_str(), SDDL_REVISION_1,
+                                                                                    &out.lpSecurityDescriptor, nullptr);
+        if (sid) LocalFree(sid);
+        // Wine may not parse the label: the blocks still work then, with the default descriptor
+        if (!ok) Log("[session] no per-user descriptor (error %lu): the blocks get Windows' default", GetLastError());
+        return ok ? &out : nullptr;
+    }();
+    return sa;
+}
+
 // Create the mapping MXB App reads the session out of.
 //
 // Created rather than opened: the app may not be running yet, may be restarted, and on
 // Linux lives outside this Wine prefix entirely. Whoever is here first makes it, and a
 // reader that arrives later finds it already there.
 static bool SessionInit() {
-    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0,
                                   (DWORD)sizeof(frostmod::session::Block),
                                   g_sessionOnly ? frostmod::session::kPluginMappingName
                                                 : frostmod::session::kMappingName);
@@ -148,7 +177,7 @@ static frostmod::gamefeed::Writer g_feed;
 // process: a reader may still be polling it.
 static bool FeedInit(const GameOffsets* g) {
     if (g_feed.attached()) return true;
-    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0,
                                   (DWORD)sizeof(frostmod::gamefeed::Block),
                                   frostmod::gamefeed::kMappingName);
     if (!h) return false;
@@ -157,7 +186,7 @@ static bool FeedInit(const GameOffsets* g) {
     const uint32_t game = g == &GAME_KRP ? 3 : g == &GAME_GPB ? 2 : 1;
     g_feed.Attach((frostmod::gamefeed::Block*)view, game, (uint32_t)g->plugin_data_version);
     // The track's centreline beside it; the feed works without it.
-    HANDLE th = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+    HANDLE th = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0,
                                    (DWORD)sizeof(frostmod::gamefeed::TrackBlock),
                                    frostmod::gamefeed::kTrackMappingName);
     if (void* tv = th ? MapViewOfFile(th, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(frostmod::gamefeed::TrackBlock)) : nullptr)
@@ -6992,6 +7021,7 @@ using DiGetData = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8W*, DWORD, LPDI
 static DiGetState g_diOrigStateA = nullptr, g_diOrigStateW = nullptr;
 static DiGetData g_diOrigDataA = nullptr, g_diOrigDataW = nullptr;
 static displayinput::KeyGate g_diGate;   // the game reads its keyboard from one thread
+static void* g_diHooked[4] = {};         // switched on only while the screen is used (hkWglSwapBuffers)
 static bool DiIsKeyboard(IDirectInputDevice8W* d) {
     static IDirectInputDevice8W* last = nullptr;
     static bool lastKb = false;
@@ -7024,7 +7054,6 @@ static void DiInstallKeyboardGate() {
     HMODULE dll = GetModuleHandleA("dinput8.dll");
     auto create = dll ? (Create)GetProcAddress(dll, "DirectInput8Create") : nullptr;
     if (!create) { Log("[screen] dinput8 not loaded - the game's keys stay live while the screen is used"); return; }
-    void* hooked[2] = {};
     for (int wide = 0; wide < 2; ++wide) {
         IUnknown* di = nullptr;
         IDirectInputDevice8W* dev = nullptr;
@@ -7034,20 +7063,28 @@ static void DiInstallKeyboardGate() {
         if (SUCCEEDED(((IDirectInput8W*)di)->CreateDevice(GUID_SysKeyboard, &dev, nullptr))) {
             void** vt = *(void***)dev;
             if (!wide) {
-                hooked[0] = vt[9], hooked[1] = vt[10];
+                g_diHooked[0] = vt[9], g_diHooked[1] = vt[10];
                 InstallHook(vt[9], (void*)&hkDiStateA, (void**)&g_diOrigStateA, "dinput8 keyboard GetDeviceState(A)");
                 InstallHook(vt[10], (void*)&hkDiDataA, (void**)&g_diOrigDataA, "dinput8 keyboard GetDeviceData(A)");
             } else {
-                if (vt[9] != hooked[0])
-                    InstallHook(vt[9], (void*)&hkDiStateW, (void**)&g_diOrigStateW, "dinput8 keyboard GetDeviceState(W)");
-                if (vt[10] != hooked[1])
-                    InstallHook(vt[10], (void*)&hkDiDataW, (void**)&g_diOrigDataW, "dinput8 keyboard GetDeviceData(W)");
+                if (vt[9] != g_diHooked[0] &&
+                    InstallHook(vt[9], (void*)&hkDiStateW, (void**)&g_diOrigStateW, "dinput8 keyboard GetDeviceState(W)"))
+                    g_diHooked[2] = vt[9];
+                if (vt[10] != g_diHooked[1] &&
+                    InstallHook(vt[10], (void*)&hkDiDataW, (void**)&g_diOrigDataW, "dinput8 keyboard GetDeviceData(W)"))
+                    g_diHooked[3] = vt[10];
             }
             dev->Release();
         }
         di->Release();
     }
+    for (void* t : g_diHooked)
+        if (t) MH_DisableHook(t);
 }
+
+// Typed keys and text pushed to the input block, and when: wiped 2 s later (hkWglSwapBuffers),
+// time enough for MXB App to have read them. Render thread only.
+static std::deque<std::pair<uint32_t, ULONGLONG>> g_diTyped;
 
 // The input block (src/displayinput.h): made by whichever of the game and MXB App opens it first.
 static uint8_t* DiView() {
@@ -7055,7 +7092,7 @@ static uint8_t* DiView() {
     static bool tried = false;
     if (view || tried) return view;
     tried = true;
-    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, (DWORD)displayinput::kBytes,
+    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0, (DWORD)displayinput::kBytes,
                                     displayinput::kMappingName);
     if (map) view = (uint8_t*)MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, displayinput::kBytes);
     Log("[screen] input block %s", view ? "open" : "not available");
@@ -7093,7 +7130,8 @@ static void ScrMouse(const coachline::Mat4& pm, bool tablet) {
     auto push = [&](displayinput::Event e, float u, float v) {
         if (!iv) return;
         e.channel = floatscreen::kChannel, e.u = floatscreen::Clampf(u, 0, 1), e.v = floatscreen::Clampf(v, 0, 1), e.mods = mods;
-        displayinput::Push(iv, e);
+        const uint32_t n = displayinput::Push(iv, e);
+        if (e.kind >= displayinput::kKeyDown) g_diTyped.push_back({n, GetTickCount64()});
     };
     enum { kNone, kSlide, kSize, kTurn };
     static int drag = kNone;
@@ -9662,8 +9700,6 @@ static void Swap(HDC hdc) {
     if (GetCurrentThreadId() != g_thread) return;
     g_scrBikeLive = false;
     PipSwap(hdc);
-    if ((g_scrMove.load() || g_scrUse.load()) && !g_smHwnd)
-        if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
     if (g_scr.on) ScreenSwap(hdc);
     else if (g_scrUse.load() && g_scrBikeLive) ScrMouse(coachline::Mul(g_scrBikeProj, g_scrBikeMv), true);   // FROST_VIDEO's tablet
     else g_smHover.store(false);
@@ -9687,6 +9723,28 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         GLint vp[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_VIEWPORT, vp);
         if (vp[2] > 0 && vp[3] > 0) g_screenAspect.store((float)vp[2] / (float)vp[3]);
+    }
+    // The screen's hold on the keyboard and mouse exists only while it is placed or used: the
+    // window's messages through ScrWndProc, the game's DirectInput keyboard through the gate.
+    const bool scrMouse = g_scrMove.load() || g_scrUse.load();
+    if (scrMouse && !g_smHwnd) {
+        if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
+    } else if (!scrMouse && g_smHwnd) {
+        // Undone only while ours is on top: under someone else's it stays, passing everything on.
+        if (!IsWindow(g_smHwnd) || (WNDPROC)GetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC) == ScrWndProc) {
+            if (IsWindow(g_smHwnd)) SetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC, (LONG_PTR)g_smOrig);
+            g_smHwnd = nullptr;
+        }
+    }
+    static bool diOn = false;
+    if (g_scrUse.load() != diOn) {
+        diOn = !diOn;
+        for (void* t : g_diHooked)
+            if (t) diOn ? MH_EnableHook(t) : MH_DisableHook(t);
+    }
+    while (!g_diTyped.empty() && GetTickCount64() - g_diTyped.front().second > 2000) {
+        displayinput::Wipe(DiView(), g_diTyped.front().first);
+        g_diTyped.pop_front();
     }
     if (PipOnBike() || g_scrOn.load() || g_scrUse.load()) pip3dgl::Swap(hdc);   // Pip on the bike, the screen: part of the world
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded

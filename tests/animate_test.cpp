@@ -30,6 +30,14 @@ static int Count(const Image& im, Rgba c, int y0 = 0, int y1 = -1) {
     return n;
 }
 
+static double Mean(const Image& im, int y0, int y1) {
+    double sum = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = 0; x < im.w; ++x)
+            for (int i = 0; i < 3; ++i) sum += im.px[(size_t(y) * im.w + x) * 4 + i];
+    return sum / (3.0 * im.w * (y1 - y0));
+}
+
 int main() {
     // The ini: sections per channel, case and comments ignored, colours as hex.
     {
@@ -52,6 +60,71 @@ int main() {
         CHECK(c.spec[2].preset == P_WATCH && c.spec[2].widget == W_RPM && c.spec[2].cw == 0,
               "a bad value keeps the default, the good line still counts");
         CHECK(bad == "preset=dash\n[channel9]\npreset=dahs\ncanvas=5x5\n", "every bad line named: %s", bad.c_str());
+    }
+
+    // Liveries: rims and number read from the ini, at their template sizes.
+    {
+        std::string bad;
+        const Config c = Parse("[channel6]\npreset=rims\n[channel8]\npreset=number\n", &bad);
+        CHECK(c.spec[6].preset == P_RIMS && c.spec[6].width() == 256 && c.spec[6].height() == 128, "rims read");
+        CHECK(c.spec[8].preset == P_NUMBER && c.spec[8].width() == 512 && c.spec[8].height() == 256 && c.spec[8].animated(),
+              "number read");
+        const Pack pk = ParsePack("[pack]\nchannel = 6\npreset = rims\naccent2 = FF2BD6\nglow = on\n", &bad);
+        CHECK(pk.spec.preset == P_RIMS && pk.spec.animated() && pk.spec.glow && pk.layers.empty() && bad.empty(),
+              "a pack with no layers picks the rims preset: %s", bad.c_str());
+        CHECK(bad.empty(), "nothing flagged: %s", bad.c_str());
+    }
+    {
+        Spec s;
+        s.preset = P_RIMS;
+        Values v;
+        v.t = 2.0, v.speed = 0;
+        Image still, fast;
+        Draw(still, s, v);
+        v.speed = 25;
+        Draw(fast, s, v);
+        const int row = 32;   // the front ring's centre line
+        auto litRow = [&](const Image& im) {
+            int n = 0;
+            for (int x = 0; x < im.w; ++x) n += !Is(im, x, row, s.bg);
+            return n;
+        };
+        CHECK(litRow(still) < still.w / 2, "standing still the ring is broken into arcs: %d of %d", litRow(still), still.w);
+        CHECK(litRow(fast) == fast.w, "at speed the ring closes: %d of %d", litRow(fast), fast.w);
+        const uint8_t* p = &fast.px[(size_t(row) * fast.w + 3) * 4];
+        CHECK(p[0] > p[1], "at speed the ring is accent2 (amber), not accent1 (green): %d %d", p[0], p[1]);
+        v.t = 2.3, v.speed = 0;
+        Draw(fast, s, v);
+        CHECK(fast.px != still.px, "the arcs chase round with time");
+    }
+    {
+        Spec s;
+        s.preset = P_NUMBER;
+        Values v;
+        v.number = "41", v.redline = 12000, v.t = 5.0;
+        Image low, high;
+        v.rpm = 1000;
+        Draw(low, s, v);
+        v.rpm = 12000;
+        Draw(high, s, v);
+        const int cw = low.w / 3;
+        for (int cell = 0; cell < 3; ++cell) {
+            int lit = 0;
+            for (int y = 0; y < low.h; ++y)
+                for (int x = cell * cw; x < (cell + 1) * cw; ++x) lit += !Is(low, x, y, s.bg);
+            CHECK(lit > cw * low.h / 20, "the number on plate %d: %d px", cell, lit);
+        }
+        const Rgba empty{56, 56, 56, 255};
+        CHECK(Count(low, empty, 0, low.h / 2) > 200 && Count(high, empty, 0, low.h / 2) == 0,
+              "low revs leave the top of the digits empty, the redline fills them: %d vs %d",
+              Count(low, empty, 0, low.h / 2), Count(high, empty, 0, low.h / 2));
+        const Rgba white{255, 255, 255, 255};
+        CHECK(Count(high, white) == 0, "no flash without a gear change");
+        v.shiftAt = 4.98;
+        Draw(high, s, v);
+        int bright = 0;
+        for (size_t i = 0; i < high.px.size(); i += 4) bright += high.px[i] > 200 && high.px[i + 1] > 200 && high.px[i + 2] > 200;
+        CHECK(bright > 1000, "a gear change flashes the digits white: %d px", bright);
     }
 
     // Tenths are cut, like the game's HUD: 68.49 is 1:08.4, never 1:08.5.

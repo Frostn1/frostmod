@@ -67,14 +67,15 @@ text = FF3030
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen | `watch` |
+| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright | `watch` |
 | `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
-| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, others `256x128` |
+| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, number `512x256`, others `256x128` |
 | `units` | `kmh`, `mph` | `kmh` |
 | `background` | hex colour | `000000` |
 | `text` | hex colour: the main value | `FFFFFF` |
 | `accent1` | hex colour: PB, the gear, labels | `00FF40` |
 | `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
+| `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it. `\` turns every glow off and on in game. With Graphics Overhaul the halo is its bloom | `off` |
 
 The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
 written to `plugins\animate.log`.
@@ -118,7 +119,7 @@ canvas, from the top left, and default to the whole canvas.
 | `name`, `author` | text, shown in the log | the folder's name |
 | `bike` | the bike's folder name, or `*` for any bike | `*` |
 | `channel` | the `frost_custom` screen(s) it is for: `6`, or `1, 6` | required |
-| `canvas`, `background`, `units` | as in `animate.ini` | |
+| `canvas`, `background`, `units`, `glow` | as in `animate.ini` | |
 | `preset`, `widget`, `text`, `accent1`, `accent2` | as in `animate.ini`: used when the pack has no layers | |
 
 | Layer | Keys |

@@ -133,7 +133,7 @@ set_target_properties(frostmod_app PROPERTIES OUTPUT_NAME "frostmod")
 # HTTP API (track name + configured mxb-mods link) that FrostMod clients query.
 # The same source also builds a standalone frostserver.exe (FROSTSERVER_EXE) that
 # serves the API with no game attached, for testing the client / MXB App flow.
-add_library(frostserver SHARED src/frostserver.cpp ${FROSTSERVER_DLL_RC})
+add_library(frostserver SHARED src/frostserver.cpp src/hookutil.cpp ${FROSTSERVER_DLL_RC})
 # MinHook for the fair-send hook (fairsend.h). The plugin is loaded INTO the dedicated
 # server, so it can hook the game's own code without an injector. The standalone exe below
 # links neither, because it has no game to hook.
@@ -147,7 +147,7 @@ set_target_properties(frostserver PROPERTIES OUTPUT_NAME "frostserver" PREFIX ""
 # and, in a -dedicated process only, installs the beta21f setup guard (src/setupfix.cpp).
 # Static CRT and MinHook compiled in: this DLL is a load-time import of the game, so it must
 # not depend on a VC++ redistributable the server box may not have.
-add_library(setupfix SHARED src/setupfix.cpp
+add_library(setupfix SHARED src/setupfix.cpp src/hookutil.cpp
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${SETUPFIX_DLL_RC})
@@ -195,6 +195,8 @@ set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 enable_testing()
 add_executable(offsets_test tests/offsets_test.cpp)
 add_test(NAME offsets COMMAND offsets_test)
+add_executable(aob_test tests/aob_test.cpp)
+add_test(NAME aob COMMAND aob_test)
 
 # --- plugin ABI test -----------------------------------------------------------
 # The three titles hand the same callbacks different structs (KRP's track position has no

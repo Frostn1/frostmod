@@ -491,7 +491,6 @@ inline bool LooksDetoured(const uint8_t* p) {
 // -> jmp 0x0ACE68 at 0x0AB9D3. We mirror it by hooking the LOOP TOP (0x0AB960) and
 // jmp'ing to 0x0ACE68 for spam rows, so the cells are never written = the row never
 // appears. (Hooking 0x0ABAB6/hide-empty was too LATE - the row was already committed.)
-constexpr uintptr_t RVA_SB_LAN_CMD        = 0x0AB4F0; // clear+build+populate (LAN)
 constexpr uintptr_t RVA_SB_WORLD_CMD      = 0x0AA220; // string dispatch (world)
 constexpr uintptr_t RVA_SB_POPULATE_LOOP  = 0x0AB920; // per-server loop TOP - our hook site
 constexpr uintptr_t RVA_SB_ROW_CREATE     = 0x0AB9C3; // first setCellText (row is committed here)
@@ -524,9 +523,6 @@ constexpr unsigned char SB_HIDE_EMPTY_BYTES[] =
     {0x44, 0x39, 0xA4, 0x3C, 0xCC, 0x00, 0x00, 0x00};
 
 // AOB signatures (32-byte prologues; ?? = RIP/call-rel disp, wildcarded)
-constexpr char SIG_SB_LAN_CMD[]  =
-    "\x40\x53\x55\x56\x57\x41\x54\x41\x55\xB8\xB8\x17\x00\x00\xE8\x00\x00\x00\x00\x48\x2B\xE0\x48\x8B\x05\x00\x00\x00\x00\x48\x33\xC4";
-constexpr char SIG_SB_LAN_CMD_MASK[]  = "xxxxxxxxxxxxxxx????xxxxxx????xxx";
 constexpr char SIG_SB_WORLD_CMD[] =
     "\x40\x53\x55\x56\x57\x48\x81\xEC\xF8\x05\x00\x00\x48\x8B\x05\x00\x00\x00\x00\x48\x33\xC4\x48\x89\x84\x24\xD0\x05\x00\x00\x49\x8B";
 constexpr char SIG_SB_WORLD_CMD_MASK[] = "xxxxxxxxxxxxxxx????xxxxxxxxxxxxxx";

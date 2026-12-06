@@ -22,6 +22,8 @@
 #include <cstring>
 
 #include "MinHook.h"
+#include "hookutil.h"
+#include "offsets.h"
 #include "setupguard.h"
 #include "version.h"
 
@@ -64,14 +66,6 @@ bool IsMxBikes() {
     GetModuleFileNameA(nullptr, exe, sizeof(exe));
     const char* leaf = strrchr(exe, '\\');
     return _stricmp(leaf ? leaf + 1 : exe, "mxbikes.exe") == 0;
-}
-
-bool CodeIs(uintptr_t base, uintptr_t rva, const uint8_t* want, size_t n) {
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (rva + n > nt->OptionalHeader.SizeOfImage) return false;
-    __try { return memcmp(reinterpret_cast<const void*>(base + rva), want, n) == 0; }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 // ---- the guard (same rule as FrostServer / FrostMod, setupguard.h) -----------------------
@@ -140,22 +134,20 @@ int GuardSetupJob(int world, const uint8_t* setup) {
 }
 
 DWORD WINAPI InstallThread(void*) {
-    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     using namespace setupguard;
-    // Wait for the game's code to be final, then require beta21f's exact bytes (up to 60 s).
-    bool match = false;
-    for (int i = 0; i < 600 && !match; ++i) {
-        match = CodeIs(base, kRvaValidator, kValidator, kValidatorLen) &&
-                CodeIs(base, kRvaSetupJob, kSetupJob, kSetupJobLen);
-        if (!match) Sleep(100);
-    }
+    hookutil::SetLog(&Log);
+    hookutil::SetGameContext(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)), &GAME_MXB);
+    // Wait for the game's code to be decrypted, then require beta21f's bytes (up to 60 s).
+    if (!hookutil::WaitForScanner(60000)) return 0;
+    const bool match = hookutil::CodeMatches(kRvaValidator, kValidator, kValidatorLen) &&
+                       hookutil::CodeMatches(kRvaSetupJob, kSetupJob, kSetupJobLen);
     if (!match) {
         Log("[setup] not applied: this mxbikes.exe is not beta21f (or the setup check moved). Nothing patched.");
         return 0;
     }
     if (MH_Initialize() != MH_OK) { Log("[setup] not applied: MinHook init failed"); return 0; }
-    void* v = reinterpret_cast<void*>(base + kRvaValidator);
-    void* j = reinterpret_cast<void*>(base + kRvaSetupJob);
+    void* v = reinterpret_cast<void*>(hookutil::Code(kRvaValidator));
+    void* j = reinterpret_cast<void*>(hookutil::Code(kRvaSetupJob));
     if (MH_CreateHook(v, reinterpret_cast<void*>(&GuardValidate), reinterpret_cast<void**>(&g_validateOrig)) != MH_OK ||
         MH_CreateHook(j, reinterpret_cast<void*>(&GuardSetupJob), reinterpret_cast<void**>(&g_setupJobOrig)) != MH_OK ||
         MH_EnableHook(v) != MH_OK || MH_EnableHook(j) != MH_OK) {

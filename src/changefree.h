@@ -4,7 +4,8 @@
 // (0x6ABB0, mode 34) and moves the own-vehicle index [0xE62710] (record + 1) to it, but
 // never tears the old record down: the old bike stays on the pit stand, the new one spawns
 // inside it, and a change made on track leaves a frozen rider with physics behind. FrostMod
-// snapshots the index before sending and frees the old record once the index has moved.
+// snapshots the index when an accepting CHANGEANSWER arrives, whoever sent the request (its
+// own panel or the game's menu), and frees the old record once the index has moved.
 // Map: net/change.c.
 //
 // Pure - no Win32, no game - so tests/changefree_test.cpp runs it in CI.
@@ -20,6 +21,14 @@ struct ChangeSnapshot {
 };
 
 enum class ChangeFree { Wait, Free, Drop };
+
+// The record to free once CHANGEANSWER code `rej` has been handled, from the own vehicle as it
+// stood when the answer came in (index = the global minus one). Only an accept (0) moves the
+// own vehicle; a refusal leaves it where it is.
+inline ChangeSnapshot SnapshotOnAnswer(int rej, int index, int key, int vehicleMax) {
+    if (rej != 0 || index < 0 || index >= vehicleMax) return {};
+    return {index, key};
+}
 
 // Is the player riding? Read live on a server (2026-09-27): the pits are the stack
 // {chat, pit, multi_pit} (settings on top while open), riding is {mtrackm}; "mtrack" is the

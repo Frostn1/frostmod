@@ -3974,10 +3974,8 @@ static ULONGLONG g_chDeadline = 0;
 static uint8_t g_chSent[mxb::IDENTITY_MAX];
 static int g_chSentLen = 0;
 static uint8_t g_chSelBackup[mxb::SEL_SPAN];
-// The own vehicle before the change, and - once accepted - the old record waiting to be
-// freed (see changefree.h: the game builds the new bike in a free record and never tears
-// the old one down).
-static frostmod::ChangeSnapshot g_chOld;
+// Once a change is accepted, the old own-vehicle record waiting to be freed (see changefree.h:
+// the game builds the new bike in a free record and never tears the old one down).
 static frostmod::ChangeSnapshot g_chFree;
 static ULONGLONG g_chFreeSince = 0;
 static void VehTearDown(int i);                          // fwd (the old record's teardown)
@@ -4128,10 +4126,18 @@ void CloseChange() { g_chOpen.store(false); }
 using NetEvent_t = int64_t(__fastcall*)(int, int, int, int);
 static NetEvent_t g_origNetEvent = nullptr;
 static std::atomic<int> g_chAnswer{INT_MIN};           // INT_MIN = no answer yet
+// An accepted change from anywhere - this panel or the game's own menu - as the own vehicle
+// stood when the answer came in: index << 32 | race number, -1 = none. Taken before the
+// game's callback runs, which is what moves the own vehicle to the new record.
+static std::atomic<int64_t> g_chAccepted{-1};
 static int64_t __fastcall ChNetEvent(int ev, int a, int b, int c) {
     if (ev == mxb::NET_EVENT_CHANGEANSWER) {
         g_chAnswer.store(a);
-        Log("[change] got CHANGEANSWER (0x10) rej=%d", a);
+        const int own = SafeReadInt((const int*)(g_base + mxb::RVA_OWN_VEHICLE)) - 1;
+        const auto snap = frostmod::SnapshotOnAnswer(a, own, own >= 0 && own < mxb::VEHICLE_MAX
+            ? SafeReadInt((const int*)(VehicleAt(own) + mxb::VEH_KEY)) : 0, mxb::VEHICLE_MAX);
+        if (snap.index >= 0) g_chAccepted.store((int64_t)snap.index << 32 | (uint32_t)snap.key);
+        Log("[change] got CHANGEANSWER (0x10) rej=%d, own vehicle %d", a, own);
     }
     return g_origNetEvent ? g_origNetEvent(ev, a, b, c) : 0;
 }
@@ -4197,10 +4203,6 @@ static void ApplyChange() {
     if (!changed) { g_chError = "nothing changed"; return; }
     memcpy(g_chSent, blob, len);
     g_chSentLen = len;
-    g_chOld = {};
-    if (const int own = SafeReadInt((const int*)(g_base + mxb::RVA_OWN_VEHICLE)) - 1;
-        own >= 0 && own < mxb::VEHICLE_MAX)
-        g_chOld = {own, SafeReadInt((const int*)(VehicleAt(own) + mxb::VEH_KEY))};
     Log("[change] CHANGEREQUEST: bike '%s' paint '%s' helmet '%s' boots '%s' (%d bytes)",
         blob + 0x20, blob + 0x80, blob + 0xE0, blob + 0x1A0, len);
     if (!CallChangeRequest(bus, blob, len)) {
@@ -4210,7 +4212,6 @@ static void ApplyChange() {
         return;
     }
     g_chAnswer.store(INT_MIN);
-    if (!SwapNetEvent(true)) Log("[change] could not watch for the answer - will judge by the identity");
     g_chPending = true;
     g_chDeadline = GetTickCount64() + 8000;
     CloseChange();
@@ -4222,6 +4223,10 @@ static void ApplyChange() {
 // only, class, session type...), and the selection goes back to what it was.
 // After an accept: free the old own-vehicle record once the game has moved off it.
 static void ChFreeOldTick() {
+    if (const int64_t acc = g_chAccepted.exchange(-1); acc >= 0) {
+        g_chFree = {(int)(acc >> 32), (int)(uint32_t)acc};
+        g_chFreeSince = GetTickCount64();
+    }
     if (g_chFree.index < 0) return;
     // Left the server (no accepted identity): whatever was pending belongs to that session.
     const int idLen = SafeReadInt((const int*)(g_base + mxb::RVA_IDENTITY_LEN));
@@ -4244,12 +4249,12 @@ static void ChFreeOldTick() {
 }
 
 void PollChange() {
+    SwapNetEvent(true);   // stays on while connected: a change from the game's menu needs it too
     ChFreeOldTick();
     if (!g_chPending) return;
     const int ans = g_chAnswer.load();
     if (ans != INT_MIN && ans != 0) {                     // an explicit refusal
         g_chPending = false;
-        SwapNetEvent(false);
         WriteBytes(g_base + mxb::RVA_SELECTION + mxb::SEL_FIRST, g_chSelBackup, mxb::SEL_SPAN);
         char msg[120];
         sprintf_s(msg, "change refused (%d): %s", ans, ChRejText(ans));
@@ -4261,16 +4266,12 @@ void PollChange() {
     int len = 0;
     if (ChReadIdentity(now, len) && len == g_chSentLen && memcmp(now, g_chSent, 0x240) == 0) {
         g_chPending = false;
-        SwapNetEvent(false);
         Log("[change] accepted by the server - the game rebuilds the bike from here");
-        g_chFree = g_chOld;                              // freed by ChFreeOldTick from next frame
-        g_chFreeSince = GetTickCount64();
         SetStatus("change accepted", 4000);
         return;
     }
     if (GetTickCount64() < g_chDeadline) return;
     g_chPending = false;
-    SwapNetEvent(false);
     WriteBytes(g_base + mxb::RVA_SELECTION + mxb::SEL_FIRST, g_chSelBackup, mxb::SEL_SPAN);
     Log("[change] no answer within 8 s%s - selection restored",
         ans == INT_MIN ? " (no CHANGEANSWER seen at all)" : " (accepted but identity differs)");
@@ -11417,6 +11418,7 @@ static void TdRevertPatches(bool) {
     AuRevert();             // same shape as antifreeze
     guards::RevertMapGuard(); // two calls into stubs that jump into this dll
     guards::RevertShockGuard(); // one call into a stub that jumps back into the game
+    SwapNetEvent(false);    // the game's net-event pointer
     if (g_smHwnd && IsWindow(g_smHwnd)) SetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC, (LONG_PTR)g_smOrig);   // ScrWndProc
 }
 static void TdRemoveHandlers(bool) {

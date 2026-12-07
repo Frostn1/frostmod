@@ -390,9 +390,17 @@ DWORD WINAPI InstallThread(void*) {
     const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     hookutil::SetGameContext(base, &GAME_MXB);
     // The exe's code is not final while DllMain runs: wait for it (up to 60 s), since a pattern
-    // looked for before then is not found for good. Each fix then checks its own bytes and stays
-    // out on a build it does not know. hookutil gets no log, so that is all setupfix.log says.
-    if (!hookutil::WaitForScanner(60000) ||
+    // looked for before then is not found for good. Its pages turn executable only after the code
+    // is written, and MinHook refuses a page that is not (beta21g: read-write for a moment), so
+    // wait for that too. Each fix then checks its own bytes and stays out on a build it does not
+    // know. hookutil gets no log, so that is all setupfix.log says.
+    const uintptr_t scanner = hookutil::WaitForScanner(60000);
+    MEMORY_BASIC_INFORMATION page{};
+    for (int i = 0; scanner && i < 600 && VirtualQuery(reinterpret_cast<void*>(scanner), &page, sizeof(page)) &&
+                    !(page.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+         ++i)
+        Sleep(100);
+    if (!scanner ||
         !(FindSetup(base) || FindRejoin(base) || FindRiderInfo(base) || FairSendAt(base, FairSendShift(base)))) {
         Log("not applied: this mxbikes.exe is neither beta21g nor beta21f. Nothing patched.");
         return 0;

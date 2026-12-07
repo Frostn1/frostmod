@@ -993,9 +993,15 @@ void Frame() {
     static LONGLONG last = qpc.QuadPart;
     const double dt = double(qpc.QuadPart - last) / double(qfq.QuadPart);
     last = qpc.QuadPart;
-    for (PaintAnim& a : g_paints) {
+    std::vector<bool> onBike(g_paints.size());
+    for (const Face& f : g_faces)
+        if (f.paint >= 0) onBike[f.paint] = true;
+    for (size_t i = 0; i < g_paints.size(); ++i) {
+        PaintAnim& a = g_paints[i];
         if (a.lottie) {
-            a.fresh = nullptr, a.lottieDt += dt;
+            a.fresh = nullptr;
+            if (!onBike[i]) continue;   // each renders on its own thread: a bike's dozen colourways would all run
+            a.lottieDt += dt;
             const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
             if (ms < a.lottieAt) continue;
             a.lottieAt = ms + 12;

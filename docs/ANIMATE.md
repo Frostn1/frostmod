@@ -1,0 +1,197 @@
+# Animate: live screens on your model
+
+`animate.dlo` is one small plugin you ship with your model. It draws live data on the model's
+screen parts (a watch, a dash, a tach) straight from the game: lap time, personal best, average
+lap, rpm, speed, gear and the clock. The rider needs nothing else: no MXB App, no game integration.
+
+The rider puts `animate.dlo` into `<MX Bikes>\plugins\` and picks your bike. That's all.
+
+## 1. Make the screen part in Blender
+
+The screen is found by its texture: one of eight templates, `frost_custom1.png` to
+`frost_custom8.png` (in [`laptimer/`](laptimer/)). Each template is a channel, so one model can have
+up to eight screens, each with its own layout.
+
+1. **Its own faces.** Model the screen as a flat part (or faces of a part) that nothing else shares.
+2. **Its own material**, named after the template: `frost_custom6`. Nothing else may use it.
+3. **The template as the colour map.** Image Texture node with `frost_custom6.png`, straight into
+   the Principled BSDF's Base Color. No node in between, and leave the image as it comes: the
+   checkered bands at the top and bottom are how the plugin finds the screen.
+4. **UVs fill the whole image.** Unwrap the screen faces and scale them corner to corner over the
+   image. The band that starts **black** on the left goes at the **top** of the screen as the rider
+   sees it. If it reads mirrored or upside down, flip the UVs, not the image.
+5. **Check it** in Material Preview: bands top and bottom, the top one black-first.
+
+[LAPTIMER.md](LAPTIMER.md) has the same steps with pictures, and a list of why a screen doesn't
+show (compressed DDS, a texture atlas, edited bands).
+
+The screen can be any shape. The plugin draws on a canvas you size in step 3 below and stretches
+it over the whole texture, so set the canvas to the screen's real shape and nothing looks squashed.
+
+## 2. Export to EDF
+
+Convert with `fbx2edf`, as with any model. The template goes into the EDF like any other texture.
+
+```
+fbx2edf watch.fbx watch.edf
+fbx2edf bike_steer.fbx model.edf --parts      a bike: each top-level node becomes a part
+```
+
+Keep the template PNG or TGA beside the FBX (or in a texture folder you give it). Don't convert it
+to DDS.
+
+## 3. The config file
+
+`animate.ini` says which channel shows which layout. Put it next to the bike's files
+(`mods\bikes\<your bike>\animate.ini`). For a bike shipped as a `.pkz`, or for gear, put it next
+to the plugin (`plugins\animate.ini`). Animate draws only the channels named here (and those a pack
+is made for): a screen on another model, such as a helmet or a tablet, is left alone.
+
+```ini
+; the watch on the bar pad
+[channel6]
+preset = watch
+canvas = 232x256          ; the screen's shape in pixels (30 x 37 mm here)
+
+; a dash on the number board
+[channel1]
+preset = dash
+units = mph
+
+; a big gear indicator
+[channel2]
+preset = single
+widget = gear
+text = FF3030
+```
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright<br>`lights`: strings of bulbs, one bulb per 16 x 16 cell of the template, see `pattern` and `strings` | `watch` |
+| `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
+| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, number `512x256`, others `256x128`; lights is always `512x256` |
+| `pattern` | lights only. The bulbs go red, green, blue, amber along each string, and an unlit bulb keeps a dim glow of its colour<br>`chase`: every third bulb lit, stepping 8 times a second<br>`twinkle`: every bulb lit, each going out for about a quarter of its own 1 to 3 second rhythm<br>`cycle`: every bulb red, green, blue, then amber, 2 seconds each<br>`allon`: every bulb lit<br>`rpm`: the chase, faster and brighter as the revs rise | `chase` |
+| `strings` | lights only: bulbs per string, in chase order, `20, 5, 5, 26`. UVs: keep the template at 512 x 256 and put each bulb on the middle of one cell, 32 across and 14 rows between the bands; bulb 0 is the top-left cell under the band, then left to right, row after row, one string straight after another | one string of all 448 cells |
+| `units` | `kmh`, `mph` | `kmh` |
+| `background` | hex colour | `000000` |
+| `text` | hex colour: the main value | `FFFFFF` |
+| `accent1` | hex colour: PB, the gear, labels | `00FF40` |
+| `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
+| `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it. `\` turns every glow off and on in game. With Graphics Overhaul the halo is its bloom | `off` |
+
+The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
+written to `plugins\animate.log`.
+
+**The values.** The running lap counts from the line (from going on track until the first crossing).
+PB is the rider's best valid lap ever on this track with this bike, kept in
+`plugins\animate_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
+bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
+
+## 4. Animation packs
+
+A pack is your own screen design for a channel: pictures, a sprite sheet that moves with the
+rpm or speed, live values and bars. A pack holds no code, so riders can share packs safely.
+Several packs can target the same screen; the rider switches between them in game.
+
+Each pack is a folder in `<MX Bikes>\plugins\animate\packs\`, with a `pack.ini` and its PNGs:
+
+```
+plugins\
+  animate.dlo
+  animate\packs\
+    big-rpm\pack.ini
+    big-rpm\gauge.png
+    rev-bars\pack.ini
+```
+
+**Switching.** In game, `]` shows the next pack and `[` the previous one, on every screen that has
+more than one. The model's own screen from `animate.ini` always comes first. The rider's pick
+is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
+runs are picked up within two seconds.
+
+### pack.ini
+
+`[pack]` comes first. Then the layers, drawn in the order they're written: a later layer
+goes on top. A section's name is the layer's type, and anything after a space only tells repeats
+apart: `[text]`, `[text gear]`, `[bar rpm]`. Boxes (`x`, `y`, `w`, `h`) are percent of the
+canvas, from the top left, and default to the whole canvas.
+
+| `[pack]` key | Values | Default |
+| --- | --- | --- |
+| `name`, `author` | text, shown in the log | the folder's name |
+| `bike` | the bike's folder name, or `*` for any bike | `*` |
+| `channel` | the `frost_custom` screen(s) it is for: `6`, or `1, 6` | required |
+| `canvas`, `background`, `units`, `glow` | as in `animate.ini` | |
+| `preset`, `widget`, `text`, `accent1`, `accent2` | as in `animate.ini`: used when the pack has no layers | |
+
+| Layer | Keys |
+| --- | --- |
+| `[image]` | `file`: a PNG in the pack's folder (transparency is kept). `x y w h` |
+| `[frames]` | `file`: a sprite sheet, cells left to right then down. `cols`, `rows`, `count` (default `cols` x `rows`).<br>`drive`: `rpm`, `speed`, `gear` or `time`. rpm and speed run `min` to `max` over the cells (`max` defaults to the bike's limiter for rpm, 150 for speed, in the pack's units). gear: cell 0 is neutral, cell 1 first gear. time: `fps`, looping.<br>`x y w h` |
+| `[text]` | `show`: `lap`, `last`, `pb`, `avg`, `rpm`, `speed`, `gear`, `clock`, or `label`: fixed text. `color`, `align` (`left`, `center`, `right`). `x y w h`: the text is as big as fits the box |
+| `[bar]` | `show`: `rpm` or `speed`. `color`, `back` (the empty part), `shift` (the colour at or past the bike's shift rpm), `max`. `x y w h`: a box taller than wide fills from the bottom up |
+
+A pack that can't be read (no `channel`, a PNG that won't open) is skipped and the reason
+written to `plugins\animate.log`; the other packs still load. A line the plugin doesn't understand
+is skipped and logged the same way.
+
+Two examples come with this guide in [`animate/packs/`](animate/packs/):
+
+- `big-rpm`: a round tach from a 32-cell sprite sheet (`drive = rpm`), the gear in the middle and the rpm under it.
+- `rev-bars`: no pictures: a vertical rev bar that turns red at the shift point, the gear and the speed.
+
+```ini
+[pack]
+name = Big RPM
+bike = *
+channel = 6
+canvas = 232x256
+
+[frames]
+file = gauge.png
+cols = 8
+rows = 4
+drive = rpm
+
+[text gear]
+show = gear
+x = 35
+y = 52
+w = 30
+h = 22
+color = FFFFFF
+```
+
+Video isn't played. For a moving picture, put its frames in a sprite sheet with `drive = time`.
+
+## 5. Example: the watch on a bike's bar pad
+
+The example square watch has its face on `frost_custom6` and ships as `watch_LOD0.fbx`.
+To put it on a bike's bar pad:
+
+1. **Open the bike's source blend** and find the steer part (the collection that becomes `steer`,
+   with its root, e.g. `steer_root`).
+2. **Append the watch.** File > Append > `watch.blend` > Collection > `LOD0`. Move its objects into
+   the steer collection and parent them to the steer root, so the watch turns with the bars.
+3. **Place it on the pad.** Centre it on the crossbar pad, the case back pressed a few millimetres
+   into the foam and the face tilted back toward the rider (25 degrees reads well from the onboard
+   camera). Bend the strap round the pad so it doesn't float. Take out anything that hides it from
+   the onboard view, such as a tach on a stalk.
+4. **Export the steer part** to FBX and convert it with `fbx2edf --parts`, like the rest of the bike.
+   Check the part comes back facing forward: an exporter that turns it 180 degrees about the
+   vertical needs the root turned the other way before export.
+5. **Point the bike at it.** `steer.hrc` names the steer object (`name = wsteer`, or `steera`,
+   `steerb`, `steerc` for LODs). Keep the name the converted part has.
+6. **Add `animate.ini`** next to the bike with `[channel6]` and `preset = watch`.
+7. **Ship** the bike folder with `animate.dlo` beside it, and tell riders to copy the `.dlo`
+   into `<MX Bikes>\plugins\`.
+
+In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
+amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
+
+## With the game integration or MXB App installed
+
+Animate keeps drawing its screens when the rider also has the game integration and MXB App.
+A screen MXB App is drawing on (the same `frost_custom` number) is left to the app while it draws,
+so the two never fight over one screen. When the app stops, Animate takes it back within
+two seconds. Every other screen on the model stays Animate's.

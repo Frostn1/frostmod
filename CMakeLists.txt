@@ -54,6 +54,7 @@ frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "FrostMod in-game ove
 frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod Fixes - crash guards only for MX Bikes")
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
+frostmod_version_rc(ANIMATE_DLL_RC VFT_DLL "animate.dlo" "Animate - live screens on MX Bikes models")
 frostmod_version_rc(FROSTSERVER_EXE_RC VFT_APP "frostserver.exe" "FrostServer standalone - map/link API for MX Bikes")
 frostmod_version_rc(SETUPFIX_DLL_RC VFT_DLL "dinput8.dll" "FrostServer setup fix - beta21f Cheat - Bike Setup fix for MX Bikes dedicated servers")
 # mxbcoach.dlo's spoken cues: one clip per spoken cue kind, in each voice the rider can pick.
@@ -94,9 +95,36 @@ include(FetchContent)
 FetchContent_Declare(
     minhook
     GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
-    GIT_TAG        master
+    GIT_TAG        1e2fe868bfae031db0013b4a51b73bd294ec23d6   # master on 2026-11-30
 )
 FetchContent_MakeAvailable(minhook)
+
+# --- ThorVG (MIT): Lottie player for Animate's effect=lottie paints --------------------------
+# ThorVG builds with meson only, so its CPU engine + Lottie loader are compiled here from the
+# release tarball, with the config.h its meson writes for `-Dengines=cpu -Dloaders=lottie
+# -Dextra=`. No AVX: meson builds one raster file with /arch:AVX2, which would crash on CPUs
+# without it.
+FetchContent_Declare(
+    thorvg
+    URL      https://github.com/thorvg/thorvg/releases/download/v1.1.4/thorvg-1.1.4.tar.xz
+    URL_HASH SHA256=b448d88a005173e56d668d7baa08925b65569589226f73f2146775b0f796ce6c
+)
+FetchContent_Populate(thorvg)
+file(WRITE "${CMAKE_BINARY_DIR}/thorvg-config/config.h"
+    "#pragma once\n#define THORVG_CPU_ENGINE_SUPPORT 1\n#define THORVG_FILE_IO_SUPPORT 1\n"
+    "#define THORVG_LOTTIE_LOADER_SUPPORT 1\n#define THORVG_PARTIAL_RENDER_SUPPORT 1\n"
+    "#define THORVG_THREAD_SUPPORT 1\n#define THORVG_VERSION_STRING \"1.1.4\"\n#define WIN32_LEAN_AND_MEAN 1\n")
+file(GLOB THORVG_SRC
+    "${thorvg_SOURCE_DIR}/src/common/*.cpp" "${thorvg_SOURCE_DIR}/src/renderer/*.cpp"
+    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine/*.cpp" "${thorvg_SOURCE_DIR}/src/modules/lottie/*.cpp"
+    "${thorvg_SOURCE_DIR}/src/modules/raw/*.cpp")
+add_library(thorvg STATIC ${THORVG_SRC})
+set_property(TARGET thorvg PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_compile_definitions(thorvg PUBLIC TVG_STATIC PRIVATE NOMINMAX)
+target_compile_options(thorvg PRIVATE /utf-8 /permissive- /W2)
+target_include_directories(thorvg PUBLIC "${thorvg_SOURCE_DIR}/inc" "${thorvg_SOURCE_DIR}/src/modules/lottie"
+    PRIVATE "${CMAKE_BINARY_DIR}/thorvg-config" "${thorvg_SOURCE_DIR}/src/common" "${thorvg_SOURCE_DIR}/src/renderer"
+    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw")
 
 # --- the mod DLL ---------------------------------------------------------------
 add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
@@ -173,6 +201,19 @@ target_link_libraries(mxbcoach PRIVATE user32 dinput8 dxguid winmm minhook openg
 target_include_directories(mxbcoach PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(mxbcoach PROPERTIES OUTPUT_NAME "mxbcoach" PREFIX "")
 
+# --- animate (live model screens, no MXB App) ----------------------------------
+# animate.dlo ships with a creator's model and goes into <MX Bikes>\plugins\: it draws the
+# frost_custom screens from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
+# Static CRT and MinHook compiled in, like setupfix: one file, no redistributable to install.
+add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp
+    "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+    "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
+    ${ANIMATE_DLL_RC})
+set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg)
+target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
+set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
+
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see
 # tests/offsets_test.cpp for why). Pure constants - no Win32, no game - so unlike
@@ -237,6 +278,8 @@ add_test(NAME gamefeed COMMAND gamefeed_test)
 # Which uploads are the frost_laptimer template, which way up, the lap clock and the face.
 add_executable(laptimer_test tests/laptimer_test.cpp)
 add_test(NAME laptimer COMMAND laptimer_test)
+add_executable(animate_test tests/animate_test.cpp)
+add_test(NAME animate COMMAND animate_test)
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)
 add_test(NAME displayfeed COMMAND displayfeed_test)
@@ -667,3 +710,9 @@ add_custom_command(TARGET mxbcoach POST_BUILD
             "$<TARGET_FILE:mxbcoach>" "$<TARGET_FILE_DIR:mxbcoach>/mxbcoach.dlo"
     VERBATIM
     COMMENT "Copying mxbcoach.dll -> mxbcoach.dlo (MXB Coach recorder plugin)")
+
+add_custom_command(TARGET animate POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:animate>" "$<TARGET_FILE_DIR:animate>/animate.dlo"
+    VERBATIM
+    COMMENT "Copying animate.dll -> animate.dlo (PiBoSo plugin)")

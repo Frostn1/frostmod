@@ -15,6 +15,7 @@
 #include <winsock2.h>   // must precede <windows.h> so it doesn't pull in winsock1
 #include <ws2tcpip.h>   // addrinfo (master-capture: --capture-master)
 #include <windows.h>
+#include <sddl.h>       // the blocks' descriptor (UserOnly)
 #include <cstdint>
 #include <cstdio>
 #include <cstdarg>
@@ -117,13 +118,41 @@ static bool ModuleIsSessionPlugin(HMODULE self) {
     return _stricmp(name, frostmod::session::kSessionPluginFileName) == 0;
 }
 
+namespace { void Log(const char* fmt, ...); }
+
+// The descriptor every block below is created with: this Windows user only, and nothing below
+// medium integrity (a sandboxed browser tab, say), which Windows' default would still let read.
+// A block that already exists keeps the descriptor it was made with.
+static SECURITY_ATTRIBUTES* UserOnly() {
+    static SECURITY_ATTRIBUTES* sa = []() -> SECURITY_ATTRIBUTES* {
+        static SECURITY_ATTRIBUTES out{sizeof(out)};
+        HANDLE tok = nullptr;
+        BYTE buf[256];
+        DWORD len = 0;
+        char* sid = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &len))
+                ConvertSidToStringSidA(((TOKEN_USER*)buf)->User.Sid, &sid);
+            CloseHandle(tok);
+        }
+        const std::string sddl = std::string("D:P(A;;GA;;;") + (sid ? sid : "") + ")S:(ML;;NWNR;;;ME)";
+        const bool ok = sid && ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl.c_str(), SDDL_REVISION_1,
+                                                                                    &out.lpSecurityDescriptor, nullptr);
+        if (sid) LocalFree(sid);
+        // Wine may not parse the label: the blocks still work then, with the default descriptor
+        if (!ok) Log("[session] no per-user descriptor (error %lu): the blocks get Windows' default", GetLastError());
+        return ok ? &out : nullptr;
+    }();
+    return sa;
+}
+
 // Create the mapping MXB App reads the session out of.
 //
 // Created rather than opened: the app may not be running yet, may be restarted, and on
 // Linux lives outside this Wine prefix entirely. Whoever is here first makes it, and a
 // reader that arrives later finds it already there.
 static bool SessionInit() {
-    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0,
                                   (DWORD)sizeof(frostmod::session::Block),
                                   g_sessionOnly ? frostmod::session::kPluginMappingName
                                                 : frostmod::session::kMappingName);
@@ -148,7 +177,7 @@ static frostmod::gamefeed::Writer g_feed;
 // process: a reader may still be polling it.
 static bool FeedInit(const GameOffsets* g) {
     if (g_feed.attached()) return true;
-    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+    HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0,
                                   (DWORD)sizeof(frostmod::gamefeed::Block),
                                   frostmod::gamefeed::kMappingName);
     if (!h) return false;
@@ -157,7 +186,7 @@ static bool FeedInit(const GameOffsets* g) {
     const uint32_t game = g == &GAME_KRP ? 3 : g == &GAME_GPB ? 2 : 1;
     g_feed.Attach((frostmod::gamefeed::Block*)view, game, (uint32_t)g->plugin_data_version);
     // The track's centreline beside it; the feed works without it.
-    HANDLE th = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+    HANDLE th = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0,
                                    (DWORD)sizeof(frostmod::gamefeed::TrackBlock),
                                    frostmod::gamefeed::kTrackMappingName);
     if (void* tv = th ? MapViewOfFile(th, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(frostmod::gamefeed::TrackBlock)) : nullptr)
@@ -3918,10 +3947,8 @@ static ULONGLONG g_chDeadline = 0;
 static uint8_t g_chSent[mxb::IDENTITY_MAX];
 static int g_chSentLen = 0;
 static uint8_t g_chSelBackup[mxb::SEL_SPAN];
-// The own vehicle before the change, and - once accepted - the old record waiting to be
-// freed (see changefree.h: the game builds the new bike in a free record and never tears
-// the old one down).
-static frostmod::ChangeSnapshot g_chOld;
+// Once a change is accepted, the old own-vehicle record waiting to be freed (see changefree.h:
+// the game builds the new bike in a free record and never tears the old one down).
 static frostmod::ChangeSnapshot g_chFree;
 static ULONGLONG g_chFreeSince = 0;
 static void VehTearDown(int i);                          // fwd (the old record's teardown)
@@ -4072,10 +4099,18 @@ void CloseChange() { g_chOpen.store(false); }
 using NetEvent_t = int64_t(__fastcall*)(int, int, int, int);
 static NetEvent_t g_origNetEvent = nullptr;
 static std::atomic<int> g_chAnswer{INT_MIN};           // INT_MIN = no answer yet
+// An accepted change from anywhere - this panel or the game's own menu - as the own vehicle
+// stood when the answer came in: index << 32 | race number, -1 = none. Taken before the
+// game's callback runs, which is what moves the own vehicle to the new record.
+static std::atomic<int64_t> g_chAccepted{-1};
 static int64_t __fastcall ChNetEvent(int ev, int a, int b, int c) {
     if (ev == mxb::NET_EVENT_CHANGEANSWER) {
         g_chAnswer.store(a);
-        Log("[change] got CHANGEANSWER (0x10) rej=%d", a);
+        const int own = SafeReadInt((const int*)(g_base + mxb::RVA_OWN_VEHICLE)) - 1;
+        const auto snap = frostmod::SnapshotOnAnswer(a, own, own >= 0 && own < mxb::VEHICLE_MAX
+            ? SafeReadInt((const int*)(VehicleAt(own) + mxb::VEH_KEY)) : 0, mxb::VEHICLE_MAX);
+        if (snap.index >= 0) g_chAccepted.store((int64_t)snap.index << 32 | (uint32_t)snap.key);
+        Log("[change] got CHANGEANSWER (0x10) rej=%d, own vehicle %d", a, own);
     }
     return g_origNetEvent ? g_origNetEvent(ev, a, b, c) : 0;
 }
@@ -4094,15 +4129,18 @@ static bool SwapNetEvent(bool on) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// mxbserver's codes (#99). A stock server answers with its own join-check codes, which share
+// these numbers but not their meanings, and the client cannot tell the two hosts apart, so the
+// meaning is only a hint after the code.
 static const char* ChRejText(int rej) {
-    switch (rej) {   // mxbserver's codes (#99); a stock server's come from its join check
+    switch (rej) {
     case 1: return "malformed request";
     case 2: return "bike/series/tyre not allowed on this server";
     case 3: return "you are on track - go to the pits";
     case 4: return "only in waiting, practice or warmup";
     case 5: return "wait 5 s between changes";
     case 6: return "server busy, try again";
-    default: return "refused by the server";
+    default: return nullptr;
     }
 }
 
@@ -4141,10 +4179,6 @@ static void ApplyChange() {
     if (!changed) { g_chError = "nothing changed"; return; }
     memcpy(g_chSent, blob, len);
     g_chSentLen = len;
-    g_chOld = {};
-    if (const int own = SafeReadInt((const int*)(g_base + mxb::RVA_OWN_VEHICLE)) - 1;
-        own >= 0 && own < mxb::VEHICLE_MAX)
-        g_chOld = {own, SafeReadInt((const int*)(VehicleAt(own) + mxb::VEH_KEY))};
     Log("[change] CHANGEREQUEST: bike '%s' paint '%s' helmet '%s' boots '%s' (%d bytes)",
         blob + 0x20, blob + 0x80, blob + 0xE0, blob + 0x1A0, len);
     if (!CallChangeRequest(bus, blob, len)) {
@@ -4154,7 +4188,6 @@ static void ApplyChange() {
         return;
     }
     g_chAnswer.store(INT_MIN);
-    if (!SwapNetEvent(true)) Log("[change] could not watch for the answer - will judge by the identity");
     g_chPending = true;
     g_chDeadline = GetTickCount64() + 8000;
     CloseChange();
@@ -4166,6 +4199,10 @@ static void ApplyChange() {
 // only, class, session type...), and the selection goes back to what it was.
 // After an accept: free the old own-vehicle record once the game has moved off it.
 static void ChFreeOldTick() {
+    if (const int64_t acc = g_chAccepted.exchange(-1); acc >= 0) {
+        g_chFree = {(int)(acc >> 32), (int)(uint32_t)acc};
+        g_chFreeSince = GetTickCount64();
+    }
     if (g_chFree.index < 0) return;
     // Left the server (no accepted identity): whatever was pending belongs to that session.
     const int idLen = SafeReadInt((const int*)(g_base + mxb::RVA_IDENTITY_LEN));
@@ -4188,15 +4225,17 @@ static void ChFreeOldTick() {
 }
 
 void PollChange() {
+    SwapNetEvent(true);   // stays on while connected: a change from the game's menu needs it too
     ChFreeOldTick();
     if (!g_chPending) return;
     const int ans = g_chAnswer.load();
     if (ans != INT_MIN && ans != 0) {                     // an explicit refusal
         g_chPending = false;
-        SwapNetEvent(false);
         WriteBytes(g_base + mxb::RVA_SELECTION + mxb::SEL_FIRST, g_chSelBackup, mxb::SEL_SPAN);
-        char msg[120];
-        sprintf_s(msg, "change refused (%d): %s", ans, ChRejText(ans));
+        char msg[160];
+        const char* hint = ChRejText(ans);
+        if (hint) sprintf_s(msg, "change refused by the server (%d; on mxbserver: %s)", ans, hint);
+        else      sprintf_s(msg, "change refused by the server (%d)", ans);
         Log("[change] %s - selection restored", msg);
         SetStatus(msg, 6000);
         return;
@@ -4205,16 +4244,12 @@ void PollChange() {
     int len = 0;
     if (ChReadIdentity(now, len) && len == g_chSentLen && memcmp(now, g_chSent, 0x240) == 0) {
         g_chPending = false;
-        SwapNetEvent(false);
         Log("[change] accepted by the server - the game rebuilds the bike from here");
-        g_chFree = g_chOld;                              // freed by ChFreeOldTick from next frame
-        g_chFreeSince = GetTickCount64();
         SetStatus("change accepted", 4000);
         return;
     }
     if (GetTickCount64() < g_chDeadline) return;
     g_chPending = false;
-    SwapNetEvent(false);
     WriteBytes(g_base + mxb::RVA_SELECTION + mxb::SEL_FIRST, g_chSelBackup, mxb::SEL_SPAN);
     Log("[change] no answer within 8 s%s - selection restored",
         ans == INT_MIN ? " (no CHANGEANSWER seen at all)" : " (accepted but identity differs)");
@@ -6819,6 +6854,76 @@ static void LtUpload(const LtFace& f, laptimer::Image& im) {
     }
 }
 
+// A channel frame (at most 512x256) onto a custom face on the GPU: the frame goes into a small
+// texture of the channel's own and glBlitFramebuffer stretches it onto the face, then the GPU
+// makes the mips. Stretching on the CPU and uploading the face at full size stalled the render
+// thread 4-12 ms per new frame on 1024+ faces (4 channels at 60 Hz: +23-30% frame time on the rig,
+// +1% this way). `fb` holds the game's read/draw framebuffers (-1 until asked; the caller puts
+// them back). False when the driver has no framebuffer objects or the face can't be drawn into:
+// the caller does it on the CPU instead.
+static bool LtBlit(const LtFace& f, int ch, uint32_t seq, std::vector<uint8_t>& px, int w, int h, GLint fb[2]) {
+    using GenFb_t = void(APIENTRY*)(GLsizei, GLuint*);
+    using BindFb_t = void(APIENTRY*)(GLenum, GLuint);
+    using FbTex_t = void(APIENTRY*)(GLenum, GLenum, GLenum, GLuint, GLint);
+    using Blit_t = void(APIENTRY*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+    using Status_t = GLenum(APIENTRY*)(GLenum);
+    using GenMip_t = void(APIENTRY*)(GLenum);
+    auto proc = [](const char* n) { void* p = (void*)wglGetProcAddress(n); return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p; };
+    static auto genFb = (GenFb_t)proc("glGenFramebuffers");
+    static auto bindFb = (BindFb_t)proc("glBindFramebuffer");
+    static auto fbTex = (FbTex_t)proc("glFramebufferTexture2D");
+    static auto blit = (Blit_t)proc("glBlitFramebuffer");
+    static auto status = (Status_t)proc("glCheckFramebufferStatus");
+    static auto genMip = (GenMip_t)proc("glGenerateMipmap");
+    if (!genFb || !bindFb || !fbTex || !blit || !status || (f.levels > 1 && !genMip)) return false;
+    static std::set<GLuint> unusable;   // faces the driver won't draw into
+    if (unusable.count(f.id)) return false;
+    static GLuint fbos[2] = {0, 0};
+    static GLuint stage[displayfeed::kChannels + 1] = {};
+    static int stageW[displayfeed::kChannels + 1] = {}, stageH[displayfeed::kChannels + 1] = {};
+    static uint32_t stageSeq[displayfeed::kChannels + 1] = {};   // a channel on several faces is staged once
+    if (!fbos[0]) genFb(2, fbos);
+    if (fb[0] < 0) {
+        glGetIntegerv(0x8CAA /*GL_READ_FRAMEBUFFER_BINDING*/, &fb[0]);
+        glGetIntegerv(0x8CA6 /*GL_DRAW_FRAMEBUFFER_BINDING*/, &fb[1]);
+    }
+    if (!stage[ch]) glGenTextures(1, &stage[ch]);
+    glBindTexture(GL_TEXTURE_2D, stage[ch]);
+    const bool fresh = stageSeq[ch] != seq;
+    if (fresh) {
+        for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;   // a display is opaque, whatever the canvas had behind it
+        stageSeq[ch] = seq;
+    }
+    if (stageW[ch] != w || stageH[ch] != h) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        g_mdoTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        stageW[ch] = w, stageH[ch] = h;
+    } else if (fresh) {
+        g_mdoTexSub2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    }
+    bindFb(0x8CA8 /*GL_READ_FRAMEBUFFER*/, fbos[0]);
+    fbTex(0x8CA8, 0x8CE0 /*GL_COLOR_ATTACHMENT0*/, GL_TEXTURE_2D, stage[ch], 0);
+    bindFb(0x8CA9 /*GL_DRAW_FRAMEBUFFER*/, fbos[1]);
+    fbTex(0x8CA9, 0x8CE0, GL_TEXTURE_2D, f.id, 0);
+    if (status(0x8CA9) != 0x8CD5 /*GL_FRAMEBUFFER_COMPLETE*/ || status(0x8CA8) != 0x8CD5) {
+        unusable.insert(f.id);
+        Log("[laptimer] face texture %u can't be drawn into on the GPU - stretched on the CPU instead", f.id);
+        return false;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(0x8DB9 /*GL_FRAMEBUFFER_SRGB*/);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    // The channel's rows are top first; a face stored bottom first gets them upside down.
+    const bool flip = f.o == laptimer::BOTTOM_FIRST;
+    blit(0, 0, w, h, 0, flip ? f.h : 0, f.w, flip ? 0 : f.h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    if (f.levels > 1) {
+        glBindTexture(GL_TEXTURE_2D, f.id);
+        genMip(GL_TEXTURE_2D);
+    }
+    return true;
+}
+
 // Tick(), render thread, context current: draw the faces and upload them. A built-in face is
 // redrawn when its text changes; a custom face when its channel has a new frame (or once, idle,
 // while nothing has drawn on it).
@@ -6901,6 +7006,7 @@ using DiGetData = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8W*, DWORD, LPDI
 static DiGetState g_diOrigStateA = nullptr, g_diOrigStateW = nullptr;
 static DiGetData g_diOrigDataA = nullptr, g_diOrigDataW = nullptr;
 static displayinput::KeyGate g_diGate;   // the game reads its keyboard from one thread
+static void* g_diHooked[4] = {};         // switched on only while the screen is used (hkWglSwapBuffers)
 static bool DiIsKeyboard(IDirectInputDevice8W* d) {
     static IDirectInputDevice8W* last = nullptr;
     static bool lastKb = false;
@@ -6933,7 +7039,6 @@ static void DiInstallKeyboardGate() {
     HMODULE dll = GetModuleHandleA("dinput8.dll");
     auto create = dll ? (Create)GetProcAddress(dll, "DirectInput8Create") : nullptr;
     if (!create) { Log("[screen] dinput8 not loaded - the game's keys stay live while the screen is used"); return; }
-    void* hooked[2] = {};
     for (int wide = 0; wide < 2; ++wide) {
         IUnknown* di = nullptr;
         IDirectInputDevice8W* dev = nullptr;
@@ -6943,20 +7048,28 @@ static void DiInstallKeyboardGate() {
         if (SUCCEEDED(((IDirectInput8W*)di)->CreateDevice(GUID_SysKeyboard, &dev, nullptr))) {
             void** vt = *(void***)dev;
             if (!wide) {
-                hooked[0] = vt[9], hooked[1] = vt[10];
+                g_diHooked[0] = vt[9], g_diHooked[1] = vt[10];
                 InstallHook(vt[9], (void*)&hkDiStateA, (void**)&g_diOrigStateA, "dinput8 keyboard GetDeviceState(A)");
                 InstallHook(vt[10], (void*)&hkDiDataA, (void**)&g_diOrigDataA, "dinput8 keyboard GetDeviceData(A)");
             } else {
-                if (vt[9] != hooked[0])
-                    InstallHook(vt[9], (void*)&hkDiStateW, (void**)&g_diOrigStateW, "dinput8 keyboard GetDeviceState(W)");
-                if (vt[10] != hooked[1])
-                    InstallHook(vt[10], (void*)&hkDiDataW, (void**)&g_diOrigDataW, "dinput8 keyboard GetDeviceData(W)");
+                if (vt[9] != g_diHooked[0] &&
+                    InstallHook(vt[9], (void*)&hkDiStateW, (void**)&g_diOrigStateW, "dinput8 keyboard GetDeviceState(W)"))
+                    g_diHooked[2] = vt[9];
+                if (vt[10] != g_diHooked[1] &&
+                    InstallHook(vt[10], (void*)&hkDiDataW, (void**)&g_diOrigDataW, "dinput8 keyboard GetDeviceData(W)"))
+                    g_diHooked[3] = vt[10];
             }
             dev->Release();
         }
         di->Release();
     }
+    for (void* t : g_diHooked)
+        if (t) MH_DisableHook(t);
 }
+
+// Typed keys and text pushed to the input block, and when: wiped 2 s later (hkWglSwapBuffers),
+// time enough for MXB App to have read them. Render thread only.
+static std::deque<std::pair<uint32_t, ULONGLONG>> g_diTyped;
 
 // The input block (src/displayinput.h): made by whichever of the game and MXB App opens it first.
 static uint8_t* DiView() {
@@ -6964,7 +7077,7 @@ static uint8_t* DiView() {
     static bool tried = false;
     if (view || tried) return view;
     tried = true;
-    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, (DWORD)displayinput::kBytes,
+    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, UserOnly(), PAGE_READWRITE, 0, (DWORD)displayinput::kBytes,
                                     displayinput::kMappingName);
     if (map) view = (uint8_t*)MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, displayinput::kBytes);
     Log("[screen] input block %s", view ? "open" : "not available");
@@ -7002,7 +7115,8 @@ static void ScrMouse(const coachline::Mat4& pm, bool tablet) {
     auto push = [&](displayinput::Event e, float u, float v) {
         if (!iv) return;
         e.channel = floatscreen::kChannel, e.u = floatscreen::Clampf(u, 0, 1), e.v = floatscreen::Clampf(v, 0, 1), e.mods = mods;
-        displayinput::Push(iv, e);
+        const uint32_t n = displayinput::Push(iv, e);
+        if (e.kind >= displayinput::kKeyDown) g_diTyped.push_back({n, GetTickCount64()});
     };
     enum { kNone, kSlide, kSize, kTurn };
     static int drag = kNone;
@@ -7174,7 +7288,8 @@ static void LtRenderTickBody() {
     }
     if (pbo != 0) return;   // the game has an unpack buffer bound: try again later
     lastKey = key; lastChanges = ch;
-    glPushAttrib(GL_TEXTURE_BIT);
+    glPushAttrib(GL_TEXTURE_BIT | GL_ENABLE_BIT | GL_SCISSOR_BIT | GL_COLOR_BUFFER_BIT);   // LtBlit's state too
+    GLint fb[2] = {-1, -1};
     glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -7201,14 +7316,29 @@ static void LtRenderTickBody() {
         }
         uint32_t& shown = customSeq[f.id];
         if (fr.seq != 0 && fr.seq != shown) {
-            laptimer::Scale(fr.px.data(), fr.w, fr.h, im, f.w, f.h);
-            LtUpload(f, im);
+            if (!LtBlit(f, f.channel, fr.seq, fr.px, fr.w, fr.h, fb)) {
+                laptimer::Scale(fr.px.data(), fr.w, fr.h, im, f.w, f.h);
+                LtUpload(f, im);
+            }
             shown = fr.seq;
         } else if (shown == ~0u) {   // nothing on the channel yet: show which one feeds it
-            laptimer::RenderCustomIdle(im, f.w, f.h, f.channel);
-            LtUpload(f, im);
+            // unless animate.dlo (docs/ANIMATE.md) is in the game: it draws the face then
+            char name[64];
+            sprintf_s(name, "Local\\FrostModAnimate-%lu", GetCurrentProcessId());
+            HANDLE lite = OpenMutexA(SYNCHRONIZE, FALSE, name);
+            if (lite) CloseHandle(lite);
+            else {
+                laptimer::RenderCustomIdle(im, f.w, f.h, f.channel);
+                LtUpload(f, im);
+            }
             shown = 0;
         }
+    }
+    if (fb[0] >= 0) {
+        using BindFb_t = void(APIENTRY*)(GLenum, GLuint);
+        static auto bindFb = (BindFb_t)wglGetProcAddress("glBindFramebuffer");
+        bindFb(0x8CA8 /*GL_READ_FRAMEBUFFER*/, (GLuint)fb[0]);
+        bindFb(0x8CA9 /*GL_DRAW_FRAMEBUFFER*/, (GLuint)fb[1]);
     }
     glPopClientAttrib();
     glPopAttrib();
@@ -9555,8 +9685,6 @@ static void Swap(HDC hdc) {
     if (GetCurrentThreadId() != g_thread) return;
     g_scrBikeLive = false;
     PipSwap(hdc);
-    if ((g_scrMove.load() || g_scrUse.load()) && !g_smHwnd)
-        if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
     if (g_scr.on) ScreenSwap(hdc);
     else if (g_scrUse.load() && g_scrBikeLive) ScrMouse(coachline::Mul(g_scrBikeProj, g_scrBikeMv), true);   // FROST_VIDEO's tablet
     else g_smHover.store(false);
@@ -9580,6 +9708,28 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         GLint vp[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_VIEWPORT, vp);
         if (vp[2] > 0 && vp[3] > 0) g_screenAspect.store((float)vp[2] / (float)vp[3]);
+    }
+    // The screen's hold on the keyboard and mouse exists only while it is placed or used: the
+    // window's messages through ScrWndProc, the game's DirectInput keyboard through the gate.
+    const bool scrMouse = g_scrMove.load() || g_scrUse.load();
+    if (scrMouse && !g_smHwnd) {
+        if (HWND w = WindowFromDC(hdc)) g_smHwnd = w, g_smOrig = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)ScrWndProc);
+    } else if (!scrMouse && g_smHwnd) {
+        // Undone only while ours is on top: under someone else's it stays, passing everything on.
+        if (!IsWindow(g_smHwnd) || (WNDPROC)GetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC) == ScrWndProc) {
+            if (IsWindow(g_smHwnd)) SetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC, (LONG_PTR)g_smOrig);
+            g_smHwnd = nullptr;
+        }
+    }
+    static bool diOn = false;
+    if (g_scrUse.load() != diOn) {
+        diOn = !diOn;
+        for (void* t : g_diHooked)
+            if (t) diOn ? MH_EnableHook(t) : MH_DisableHook(t);
+    }
+    while (!g_diTyped.empty() && GetTickCount64() - g_diTyped.front().second > 2000) {
+        displayinput::Wipe(DiView(), g_diTyped.front().first);
+        g_diTyped.pop_front();
     }
     if (PipOnBike() || g_scrOn.load() || g_scrUse.load()) pip3dgl::Swap(hdc);   // Pip on the bike, the screen: part of the world
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded
@@ -10790,13 +10940,19 @@ DWORD WINAPI Init(LPVOID) {
             }
         }
 
+        // The registry reset is hooked only if its prologue (mxb::SIG_REGISTRY_RESET) is
+        // where its pattern was found.
+        //
         // MX Bikes only: RVA_REGISTRY_RESET has no twin derived for other titles, and it
         // is a capture-only diagnostic. Splicing a detour at that address in another
         // binary writes a jmp into whatever happens to live there, so it stays off until
         // the address is derived for that title.
         if (g_game->offsets_complete) {
-            if (uintptr_t resetAddr = Code(mxb::RVA_REGISTRY_RESET))
-                InstallHook((void*)resetAddr, &hkReset, (void**)&g_origReset, "registryReset");
+            uint8_t* resetAt = (uint8_t*)Code(mxb::RVA_REGISTRY_RESET);
+            if (resetAt && MatchAt(resetAt, mxb::SIG_REGISTRY_RESET, mxb::SIG_REGISTRY_RESET_MASK))
+                InstallHook(resetAt, &hkReset, (void**)&g_origReset, "registryReset");
+            else
+                Log("[sig] registryReset isn't the function offsets.h names - not hooked.");
             guards::InstallGhsGuard();
             guards::InstallTerrainGuard();
             guards::InstallTrainerGuard();
@@ -11201,6 +11357,7 @@ static void TdRevertPatches(bool) {
     AuRevert();             // same shape as antifreeze
     guards::RevertMapGuard(); // two calls into stubs that jump into this dll
     guards::RevertShockGuard(); // one call into a stub that jumps back into the game
+    SwapNetEvent(false);    // the game's net-event pointer
     if (g_smHwnd && IsWindow(g_smHwnd)) SetWindowLongPtrW(g_smHwnd, GWLP_WNDPROC, (LONG_PTR)g_smOrig);   // ScrWndProc
 }
 static void TdRemoveHandlers(bool) {

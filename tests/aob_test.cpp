@@ -10,6 +10,7 @@
 #include "../src/aob_sites.h"
 #include "../src/antifreeze.h"
 #include "../src/aussie.h"
+#include "../src/fairsend.h"
 #include "../src/gfxcfg.h"
 #include "../src/lookupguard.h"
 #include "../src/mapguard.h"
@@ -120,6 +121,7 @@ static void Coverage() {
     }
     for (uintptr_t r : {setupguard::kRvaValidator, setupguard::kRvaSetupJob, setupguard::kRvaHostPoster,
                         serverrejoin::kRvaClientLeft, serverrejoin::kRvaEntityRemove, serverrejoin::kRvaRemoveWalk,
+                        fairsend::kRvaWriterInit, fairsend::kRvaBuilderCallRet, fairsend::kRvaCandidatesLea,
                         antifreeze::kRvaSite, aussie::kRvaK, aussie::kRvaY, aussie::kRvaYd,
                         tyrefallback::kRvaSpan, tyrefallback::kRvaJoin, tyrefallback::trainerload::kRvaSpan,
                         tyrefallback::trainerload::kRvaCall})
@@ -137,6 +139,74 @@ static void Coverage() {
                             mipmap::kRvaColumn, mipmap::kRvaRow, eventcfg::kRvaFn, eventcfg::kRvaSite,
                             eventcfg::kRvaBack, eventcfg::kRvaCall, eventcfg::kRvaCallWin})
             Covered("sessionguards", r);
+    }
+}
+
+// Where hookutil::Code puts beta21g's `rva` in an image laid out as the loader maps it, as an RVA;
+// 0 if its pattern is not there.
+static uintptr_t Located(const uint8_t* m, uint32_t tb, uint32_t ts, uintptr_t rva) {
+    const aob::Site* s = aob::SiteOf(aob::kSites, std::size(aob::kSites), rva);
+    int hits = 0;
+    const uint8_t* p = aob::Find(m, m + tb, m + tb + ts, s->sig, &hits);
+    return p ? (uintptr_t)(p - m) + (rva - s->sig.rva) : 0;
+}
+
+// The dinput8 shim's four guards (setupfix.cpp) find their code by pattern. In beta21g and
+// beta21f each pattern must land on the RVA the shim's fixed tables had, with the bytes the shim
+// checks; in beta21e the bytes there are neither build's, so every guard stays off.
+static void ShimGuards(const uint8_t* m, uint32_t tb, uint32_t ts, uint32_t stamp) {
+    const bool g = stamp == 0x6B09C7BA, f = stamp == 0x6B032CE7, e = stamp == 0x6A21833D;
+    if (!g && !f && !e) return;
+    const char* build = g ? "beta21g" : f ? "beta21f" : "beta21e";
+    auto at = [&](uintptr_t rva) { return Located(m, tb, ts, rva); };
+    auto is = [&](uintptr_t rva, const uint8_t* want, size_t n) { return rva && !std::memcmp(m + rva, want, n); };
+    auto lands = [&](const char* what, uintptr_t rva, uintptr_t want21f) {
+        if (!e) CHECK(at(rva) == (g ? rva : want21f), "%s: %s at 0x%zx, the table says 0x%zx", build, what,
+                      (size_t)at(rva), (size_t)(g ? rva : want21f));
+    };
+    {
+        using namespace setupguard;
+        lands("setup validator", kRvaValidator, kRvaValidator21f);
+        lands("setup job", kRvaSetupJob, kRvaSetupJob);
+        const uintptr_t v = at(kRvaValidator), j = at(kRvaSetupJob);
+        const bool on = is(v, kValidator, kValidatorLen) &&
+                        (is(j, kSetupJob, kSetupJobLen) || is(j, kSetupJob21f, kSetupJobLen));
+        CHECK(on == !e, "%s: setup guard %s", build, on ? "on" : "off");
+    }
+    {
+        using namespace serverrejoin;
+        lands("rejoin left", kRvaClientLeft, kRvaClientLeft21f);
+        lands("rejoin remove", kRvaEntityRemove, kRvaEntityRemove21f);
+        lands("rejoin walk", kRvaRemoveWalk, kRvaRemoveWalk21f);
+        const uintptr_t l = at(kRvaClientLeft), r = at(kRvaEntityRemove), w = at(kRvaRemoveWalk);
+        const bool on = w && DecodeTable(m + w, w) == kRvaEntities &&
+                        ((is(l, kLeft, kLeftLen) && is(r, kRemove, kRemoveLen) && is(w, kRemoveWalk, kRemoveWalkLen)) ||
+                         (is(l, kLeft21f, kLeftLen) && is(r, kRemove21f, kRemoveLen) &&
+                          is(w, kRemoveWalk21f, kRemoveWalkLen)));
+        CHECK(on == !e, "%s: rejoin %s", build, on ? "on" : "off");
+    }
+    {
+        using namespace sessionguards::riderinfo;
+        lands("rider-info fn", kRvaFn, kRvaFn21f);
+        lands("rider-info case", kRvaCase, kRvaCase);
+        lands("rider-info caller", kRvaCaller, kRvaCaller);
+        const uintptr_t fn = at(kRvaFn), c = at(kRvaCase);
+        const bool on = (uint32_t)sessionguards::Disp32(m + kRvaJumpTable + 4 * kJob) == (uint32_t)c &&
+                        is(at(kRvaCaller), kCaller, kCallerLen) &&
+                        ((is(fn, kFn, kFnLen) && is(c, kCase, kCaseLen)) ||
+                         (is(fn, kFn21f, kFnLen) && is(c, kCase21f, kCaseLen)));
+        CHECK(on == !e, "%s: rider-info guard %s", build, on ? "on" : "off");
+    }
+    {
+        using namespace fairsend;
+        lands("fairsend writer", kRvaWriterInit, kRvaWriterInit - kBeta21fShift);
+        lands("fairsend call", kRvaBuilderCallRet, kRvaBuilderCallRet - kBeta21fShift);
+        lands("fairsend lea", kRvaCandidatesLea, kRvaCandidatesLea - kBeta21fShift);
+        const uintptr_t shift = kRvaWriterInit - at(kRvaWriterInit), lea = kRvaCandidatesLea - shift;
+        const bool on = is(kRvaWriterInit - shift, kWriterInit, kWriterInitLen) &&
+                        is(kRvaBuilderCallRet - shift - kCallSiteLen, kCallSite, kCallSiteLen) &&
+                        LeaTarget(m + lea, lea) == kRvaCandidates;
+        CHECK(on == !e, "%s: fair send %s", build, on ? "on" : "off");
     }
 }
 
@@ -182,6 +252,7 @@ static void Images(const char* dir) {
             if (stamp == 0x6B09C7BA)
                 CHECK(at.back() == m.data() + s.sig.rva, "%s is not at its own RVA in beta21g", s.sig.name);
         }
+        ShimGuards(m.data(), tb, ts, stamp);
         found.push_back(std::move(at));
         imgs.push_back(std::move(m));
     }

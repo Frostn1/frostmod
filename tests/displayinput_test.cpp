@@ -44,6 +44,22 @@ int main() {
     CHECK(!ReadEvent(b, 0, e), "event 0 is gone: its slot was written over");
     CHECK(ReadEvent(b, 44, e) && !ReadEvent(b, 44 + 256, e), "slot 44 still holds event 44, not one not yet written");
 
+    // Typed text wiped once read: gone from the slot, and a reader skips the slot.
+    {
+        std::vector<uint8_t> w(kBytes, 0);
+        Event t{};
+        t.channel = 5; t.kind = kText; std::memcpy(t.text, "pw", 3);
+        const uint32_t n = Push(w.data(), t);
+        Wipe(w.data(), n);
+        Event r;
+        CHECK(!ReadEvent(w.data(), n, r), "a wiped event is not read");
+        CHECK(r.text[0] == 0 && r.channel == 0, "the wiped slot holds no text");
+        for (uint32_t i = 0; i < kSlots; ++i) Push(w.data(), t);
+        Wipe(w.data(), n);
+        CHECK(ReadEvent(w.data(), n + kSlots, r) && std::strcmp(r.text, "pw") == 0,
+              "wiping an old event leaves the newer one in its slot");
+    }
+
     // The game's keyboard while the screen is used: only Esc, and not one typed into the page.
     {
         KeyGate g;

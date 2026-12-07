@@ -961,10 +961,10 @@ static void StartRejoinFix() {
     using namespace serverrejoin;
     using hookutil::Code;
     using hookutil::CodeMatches;
-    const uint8_t* walk = reinterpret_cast<const uint8_t*>(Code(kRvaRemoveWalk));
+    const uintptr_t walk = Code(kRvaRemoveWalk);
     if (!CodeMatches(kRvaClientLeft, kLeft, kLeftLen) || !CodeMatches(kRvaEntityRemove, kRemove, kRemoveLen) ||
         !walk || !CodeMatches(kRvaRemoveWalk, kRemoveWalk, kRemoveWalkLen) ||
-        DecodeTable(walk) + (reinterpret_cast<uintptr_t>(walk) - base - kRvaRemoveWalk) != kRvaEntities) {
+        DecodeTable(reinterpret_cast<const uint8_t*>(walk), walk - base) != kRvaEntities) {
         Log("[rejoin] not applied: the departure code is not the beta21e we know (game updated?)");
         return;
     }
@@ -1081,9 +1081,16 @@ static int GuardValidate(const uint8_t* def, const uint8_t* setup) {
 static int GuardSetupJob(int world, const uint8_t* setup) {
     t_validatorRan = false;
     const int rc = g_setupJobOrig(world, setup);
-    if (rc != 0 && !t_validatorRan)
-        Log("[setup] no bike found for world %d, so the game bans this rider for Bike Setup without "
-            "looking at the setup", world);
+    // No vehicle for this rider yet: the handle the server passes is 0 until the rider's state and
+    // bike are in (re-set every tick), and then the game bans without looking at the setup. On the
+    // host's own check that is never a cheat, so it is let through; a setup it does check keeps the
+    // rules above.
+    if (rc != 0 && !t_validatorRan &&
+        setupguard::IsHostSetup(reinterpret_cast<uintptr_t>(setup) - reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)))) {
+        Log("[setup] no bike loaded yet for world %d: the game would ban this rider for Bike Setup "
+            "without looking at the setup; let through", world);
+        return 0;
+    }
     return rc;
 }
 
@@ -1116,13 +1123,10 @@ static void StartSetupGuard() {
         (unsigned long long)kRvaSetupJob);
 }
 
-constexpr uintptr_t kRvaWriterInit = 0x2837F0;   // writer_init(w, buf, cap)
-constexpr uintptr_t kRvaBuilderCallRet = 0x29D710;  // the instruction after the builder's call
-
 using WriterInitFn = void* (*)(void*, void*, int);
 static WriterInitFn g_writerInitOrig = nullptr;
 static uintptr_t    g_gameBase       = 0;
-static uintptr_t    g_builderRet     = 0;   // VA of kRvaBuilderCallRet in this build
+static uintptr_t    g_builderRet     = 0;   // VA of fairsend::kRvaBuilderCallRet in this build
 static std::atomic<bool> g_fairOn{false};
 static std::atomic<int>  g_fairTicks{fairsend::kPromoteAtTicks};
 // Promotions are counted rather than logged. This runs about thirty times a second for every
@@ -1163,13 +1167,13 @@ static void StartFairSend() {
     // so this is the second lock on the same door rather than the only one.
     g_gameBase = MxbBase("fairsend");
     if (!g_gameBase) return;
-    g_builderRet = hookutil::Code(kRvaBuilderCallRet);
-    void* target = reinterpret_cast<void*>(hookutil::Code(kRvaWriterInit));
+    g_builderRet = hookutil::Code(fairsend::kRvaBuilderCallRet);
+    void* target = reinterpret_cast<void*>(hookutil::Code(fairsend::kRvaWriterInit));
     if (!g_builderRet || !target) return;
     if (!MinHookReady()) { Log("[fairsend] not applied: MinHook init failed"); return; }
     if (MH_CreateHook(target, reinterpret_cast<void*>(&FairWriterInit),
                       reinterpret_cast<void**>(&g_writerInitOrig)) != MH_OK) {
-        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)kRvaWriterInit);
+        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)fairsend::kRvaWriterInit);
         return;
     }
     if (MH_EnableHook(target) != MH_OK) {

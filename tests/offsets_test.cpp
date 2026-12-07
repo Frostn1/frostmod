@@ -376,6 +376,15 @@ static void track_slot_accessor_constants_agree() {
     CHECK(mxb::OFF_TERRAIN_ORIGIN_Z + 4 < mxb::TRACK_SLOT_STRIDE, "the heightfield is outside a slot");
 }
 
+static void registry_reset_signature_is_its_prologue() {
+    const size_t sigLen  = sizeof(mxb::SIG_REGISTRY_RESET) - 1;
+    const size_t maskLen = sizeof(mxb::SIG_REGISTRY_RESET_MASK) - 1;
+    CHECK(sigLen == maskLen, "the signature is %zu bytes and its mask covers %zu", sigLen, maskLen);
+    for (size_t i = 0; i < maskLen; ++i)
+        CHECK(mxb::SIG_REGISTRY_RESET_MASK[i] == 'x',
+              "byte %zu is wildcarded, but this prologue has no relocated operand in it", i);
+}
+
 static void terrain_guard_constants_agree() {
     const size_t sigLen  = sizeof(mxb::SIG_TERRAIN_SAMPLE) - 1;
     const size_t maskLen = sizeof(mxb::SIG_TERRAIN_SAMPLE_MASK) - 1;
@@ -494,6 +503,7 @@ static void reload_needs_every_step_called() {
 }
 
 int main() {
+    registry_reset_signature_is_its_prologue();
     terrain_guard_constants_agree();
     terrain_guard2_constants_agree();
     track_slot_accessor_constants_agree();

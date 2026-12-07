@@ -57,16 +57,6 @@ int main() {
           "CurrentTarget should decode the stock site back to the stock constant");
     CHECK(CurrentTarget(kBase + kRvaSite, nullptr) == 0, "null site decodes to 0");
 
-    // --- SiteMatches is a real guard --------------------------------------------------
-    CHECK(SiteMatches(kSiteBytes), "the stock bytes must match");
-    CHECK(!SiteMatches(nullptr), "null must not match");
-    for (size_t i = 0; i < kSiteLen; ++i) {
-        uint8_t bad[kSiteLen];
-        std::memcpy(bad, kSiteBytes, kSiteLen);
-        bad[i] ^= 0xff;
-        CHECK(!SiteMatches(bad), "a build that differs in byte %zu must be refused", i);
-    }
-
     // --- PlanDisp round-trips ---------------------------------------------------------
     // Point the real site at the real constant and we must recover the shipped displacement.
     int32_t disp = 0;

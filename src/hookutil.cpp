@@ -2,8 +2,10 @@
 
 #include <windows.h>
 #include <cstring>
+#include <iterator>
 
 #include "MinHook.h"
+#include "aob_sites.h"
 #include "offsets.h"
 
 namespace hookutil {
@@ -13,11 +15,12 @@ LogFn g_log = nullptr;
 const std::atomic<bool>* g_unloading = nullptr;
 uintptr_t g_base = 0;
 const GameOffsets* g_game = &GAME_MXB;
+intptr_t g_delta = 0;   // other titles have no sites: how far their scanner sat from offsets.h
+std::atomic<uintptr_t> g_live[std::size(aob::kSites)];   // 0 = not looked for, 1 = not found
 
 #define Log(...) do { if (g_log) g_log(__VA_ARGS__); } while (0)
 
-uintptr_t ResolveScanner(intptr_t* out_delta) {
-    *out_delta = 0;
+uintptr_t ResolveScanner() {
     uint8_t* expected = reinterpret_cast<uint8_t*>(g_base + g_game->scan_folder);
     const size_t sig_len = std::strlen(mxb::SIG_SCAN_FOLDER_MASK);
     uint8_t *begin = nullptr, *end = nullptr;
@@ -57,11 +60,11 @@ uintptr_t ResolveScanner(intptr_t* out_delta) {
             "this build until offsets.h/SIG_SCAN_FOLDER are updated. Skipping content hooks.");
         return 0;
     }
-    *out_delta = static_cast<intptr_t>(reinterpret_cast<uintptr_t>(found) -
-                                       (g_base + g_game->scan_folder));
+    g_delta = static_cast<intptr_t>(reinterpret_cast<uintptr_t>(found) -
+                                    (g_base + g_game->scan_folder));
     Log("[sig] scanner RELOCATED: found at RVA 0x%zx (delta %+lld from offsets.h).",
         static_cast<size_t>(reinterpret_cast<uintptr_t>(found) - g_base),
-        static_cast<long long>(*out_delta));
+        static_cast<long long>(g_delta));
     return reinterpret_cast<uintptr_t>(found);
 }
 
@@ -166,8 +169,7 @@ bool InstallHook(void* target, void* detour, void** original, const char* name) 
     return true;
 }
 
-uintptr_t WaitForScanner(intptr_t* out_delta, unsigned long timeout_ms) {
-    *out_delta = 0;
+uintptr_t WaitForScanner(unsigned long timeout_ms) {
     if (!g_game->content_derived()) {
         const DWORD start = GetTickCount();
         bool announced = false;
@@ -199,10 +201,34 @@ uintptr_t WaitForScanner(intptr_t* out_delta, unsigned long timeout_ms) {
         return 0;
     }
 
-    uint8_t* expected = reinterpret_cast<uint8_t*>(g_base + g_game->scan_folder);
-    const size_t sig_len = std::strlen(mxb::SIG_SCAN_FOLDER_MASK);
     const DWORD start = GetTickCount();
     bool announced = false;
+    if (g_game == &GAME_MXB) {
+        const aob::Site* s = aob::SiteOf(aob::kSites, std::size(aob::kSites), g_game->scan_folder);
+        for (;;) {
+            uint8_t *begin = nullptr, *end = nullptr;
+            int hits = 0;
+            if (GetExecRange(g_base, &begin, &end) &&
+                aob::Find(reinterpret_cast<const uint8_t*>(g_base), begin, end, s->sig, &hits)) {
+                if (announced)
+                    Log("[sig] scanner code decrypted after %lums; hooking now (before the scan, we hope).",
+                        static_cast<unsigned long>(GetTickCount() - start));
+                return Code(g_game->scan_folder);
+            }
+            if (GetTickCount() - start > timeout_ms) break;
+            if (!announced) {
+                Log("[sig] game code not decrypted yet (SteamStub); waiting to install content hooks...");
+                announced = true;
+            }
+            Sleep(2);
+        }
+        Log("[sig] ERROR: the scanner's pattern never appeared in .text - this MX Bikes build "
+            "rewrote it. Content hooks stay off.");
+        return 0;
+    }
+
+    uint8_t* expected = reinterpret_cast<uint8_t*>(g_base + g_game->scan_folder);
+    const size_t sig_len = std::strlen(mxb::SIG_SCAN_FOLDER_MASK);
     for (;;) {
         uint8_t *begin = nullptr, *end = nullptr;
         const bool have_range = GetExecRange(g_base, &begin, &end);
@@ -223,7 +249,51 @@ uintptr_t WaitForScanner(intptr_t* out_delta, unsigned long timeout_ms) {
         }
         Sleep(2);
     }
-    return ResolveScanner(out_delta);
+    return ResolveScanner();
+}
+
+uintptr_t Code(uintptr_t rva) {
+    if (g_game != &GAME_MXB) return g_base + rva + g_delta;
+    const aob::Site* s = aob::SiteOf(aob::kSites, std::size(aob::kSites), rva);
+    if (!s) {
+        Log("[aob] RVA 0x%zx is in no function tools/aob/sites.txt lists - what uses it stays off.",
+            static_cast<size_t>(rva));
+        return 0;
+    }
+    std::atomic<uintptr_t>& slot = g_live[s - aob::kSites];
+    uintptr_t at = slot.load(std::memory_order_acquire);
+    if (!at) {
+        uint8_t *begin = nullptr, *end = nullptr;
+        int hits = 0;
+        const uint8_t* p = GetExecRange(g_base, &begin, &end)
+            ? aob::Find(reinterpret_cast<const uint8_t*>(g_base), begin, end, s->sig, &hits) : nullptr;
+        if (!p)
+            Log("[aob] %s: %s in this build - what uses it stays off.", s->sig.name,
+                hits ? "the pattern matches more than one place" : "not");
+        else if (reinterpret_cast<uintptr_t>(p) != g_base + s->sig.rva)
+            Log("[aob] %s: found at RVA 0x%zx (0x%zx in beta21g).", s->sig.name,
+                static_cast<size_t>(reinterpret_cast<uintptr_t>(p) - g_base),
+                static_cast<size_t>(s->sig.rva));
+        at = p ? reinterpret_cast<uintptr_t>(p) : 1;
+        slot.store(at, std::memory_order_release);
+    }
+    return at == 1 ? 0 : at + (rva - s->sig.rva);
+}
+
+bool CodeMatches(uintptr_t rva, const void* want, size_t n) {
+    const uintptr_t at = Code(rva);
+    uint8_t *begin = nullptr, *end = nullptr;
+    if (!at || !GetExecRange(g_base, &begin, &end) ||
+        reinterpret_cast<uint8_t*>(at) < begin || reinterpret_cast<uint8_t*>(at) + n > end)
+        return false;
+    const aob::Site* s = g_game == &GAME_MXB
+        ? aob::SiteOf(aob::kSites, std::size(aob::kSites), rva) : nullptr;
+    const auto* live = reinterpret_cast<const uint8_t*>(at);
+    const auto* w = static_cast<const uint8_t*>(want);
+    for (size_t i = 0; i < n; ++i)
+        if (live[i] != w[i] && !(s && aob::Moves(*s, aob::kFixups, uint32_t(rva - s->sig.rva + i))))
+            return false;
+    return true;
 }
 
 #undef Log

@@ -177,23 +177,19 @@ DWORD WINAPI GuardWorker(void*) {
     hookutil::SetUnloadingFlag(&g_unloading);
     hookutil::SetGameContext(base, &GAME_MXB);
 
-    intptr_t delta = 0;
-    const uintptr_t scanner = hookutil::WaitForScanner(&delta, 30000);
+    const uintptr_t scanner = hookutil::WaitForScanner(30000);
     if (g_unloading.load()) return 0;
     if (!scanner) {
         Log("[init] game code did not become ready; no crash guards were installed");
         return 1;
     }
-    guards::Configure({&Log, base, delta, &GAME_MXB, nullptr});
-    if (delta)
-        Log("[sig] build drift detected: delta = 0x%zx (fixed RVAs are adjusted by this).",
-            static_cast<size_t>(delta));
+    guards::Configure({&Log, base, &GAME_MXB, nullptr});
 
     if (UseGuard(fixesguard::Guard::Ghs)) guards::InstallGhsGuard();
     if (UseGuard(fixesguard::Guard::Terrain)) guards::InstallTerrainGuard();
     if (UseGuard(fixesguard::Guard::Trainer)) guards::InstallTrainerGuard();
     guards::InstallTyreFallback();
-    guards::InstallNanRecoverHook(delta);
+    guards::InstallNanRecoverHook();
     if (UseGuard(fixesguard::Guard::Map)) guards::InstallMapGuard();
     if (UseGuard(fixesguard::Guard::Shock)) guards::InstallShockGuard();
     guards::InstallSessionGuards();

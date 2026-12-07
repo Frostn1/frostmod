@@ -227,6 +227,8 @@ using hookutil::PatternScan;
 using hookutil::SafeReadBytes;
 using hookutil::SafeReadInt;
 using hookutil::SafeCopyStr;
+using hookutil::Code;
+using hookutil::CodeMatches;
 using hookutil::WaitForScanner;
 
 // ---------------------------------------------------------------------------
@@ -515,7 +517,6 @@ static void LogHostGame() {
 // binary shifted (a game update, or SteamStub unpacking to a different layout).
 // EVERY fixed RVA we use must add this, or it points at the wrong bytes on a build
 // that differs from the one offsets.h was RE'd against (e.g. a friend's PC).
-intptr_t g_sigDelta = 0;
 
 // fcn.140158be0 - folder scanner  (4 register args, no stack args)
 using ScanFolder_t = int64_t(__fastcall*)(void*, void*, void*, void*);
@@ -1098,13 +1099,12 @@ static bool ResetServerBrowser(const char* why, bool clearPort) {
             why, g_game->display);
         return false;
     }
-    // .data globals do not move with the code: a build whose code drifted from the one these
-    // offsets were read off (g_sigDelta != 0) may have moved them too, and this function
-    // writes. Not knowing is a refusal, never a write at a guessed address.
-    if (g_sigDelta != 0) {
-        Log("[world] reset (%s) REFUSED: this build's code moved by 0x%zx from the one the offsets "
-            "are for, so its .data layout is unverified - nothing was touched.",
-            why, (size_t)g_sigDelta);
+    // .data globals have no pattern to find them by: a build whose scanner is not where the
+    // offsets were read off may have moved them too, and this function writes. Not knowing
+    // is a refusal, never a write at a guessed address.
+    if (Code(mxb::RVA_SCAN_FOLDER) != g_base + mxb::RVA_SCAN_FOLDER) {
+        Log("[world] reset (%s) REFUSED: this build's code is not where the offsets put it, so "
+            "its .data layout is unverified - nothing was touched.", why);
         return false;
     }
     int* state = (int*)(g_base + mxb::RVA_WORLD_STATE);
@@ -1473,7 +1473,7 @@ static bool SB_WriteSessionCfg(const char* entry) {
 }
 // POD + SEH: call the load-and-enter routine (no args). Runs on the game thread.
 static void SB_CallLoadEnter() {
-    __try { ((void (*)())(g_base + mxb::RVA_TRK_LOAD_ENTER))(); }
+    __try { ((void (*)())(Code(mxb::RVA_TRK_LOAD_ENTER)))(); }
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("[switch] load+enter FAULTED - caught (state may be wrong)."); }
 }
 
@@ -2225,42 +2225,15 @@ extern "C" bool SB_SuppressRow(uint64_t index, void* gameRsp) {
 void* g_sbTramp = nullptr;
 
 bool InstallServerFilterHook() {
-    // Hook the loop TOP (0x0AB960). It's a fixed RVA, but a friend's mxbikes.exe can
-    // differ from the build offsets.h was RE'd against, so we SELF-LOCATE it (the mod
-    // reload already does this via the scanner AOB+delta - the filter must too, or it
-    // silently no-ops). Confirm each candidate by matching SB_POPULATE_LOOP_BYTES (the
-    // `cmp byte [rip+..], r12b` opcode+modrm) before touching it.
-    auto verify = [](uintptr_t addr) -> bool {
-        unsigned char here[sizeof(mxb::SB_POPULATE_LOOP_BYTES)];
-        return SafeReadBytes((const char*)addr, (char*)here, sizeof(here)) == sizeof(here)
-            && memcmp(here, mxb::SB_POPULATE_LOOP_BYTES, sizeof(here)) == 0;
-    };
-
-    // candidate 1: the fixed RVA adjusted by the scanner's build-drift delta.
-    uintptr_t target     = g_base + mxb::RVA_SB_POPULATE_LOOP + g_sigDelta;
-    uintptr_t skipTarget = g_base + mxb::RVA_SB_ROW_SKIP_TGT  + g_sigDelta;
-    const char* how = "fixed RVA+delta";
-
-    // candidate 2: AOB-scan .text for the browser command (SIG_SB_LAN_CMD) and place
-    // the hook at its known in-function offset. Survives non-uniform drift.
-    if (!verify(target)) {
-        uint8_t *b, *e, *lan = nullptr;
-        if (GetExecRange(g_base, &b, &e))
-            lan = PatternScan(b, e, mxb::SIG_SB_LAN_CMD, mxb::SIG_SB_LAN_CMD_MASK);
-        if (lan) {
-            target     = (uintptr_t)lan + (mxb::RVA_SB_POPULATE_LOOP - mxb::RVA_SB_LAN_CMD);
-            skipTarget = (uintptr_t)lan + (mxb::RVA_SB_ROW_SKIP_TGT  - mxb::RVA_SB_LAN_CMD);
-            how = "AOB(LAN_CMD)";
-            Log("[filter] fixed RVA didn't match; AOB-relocated LAN_CMD to RVA 0x%zx.",
-                (size_t)((uintptr_t)lan - g_base));
-        }
-    }
-
-    if (!verify(target)) {
+    // Hook the loop TOP, confirmed by SB_POPULATE_LOOP_BYTES (the `cmp byte [rip+..], r12b`)
+    // before anything is written.
+    const uintptr_t target     = Code(mxb::RVA_SB_POPULATE_LOOP);
+    const uintptr_t skipTarget = Code(mxb::RVA_SB_ROW_SKIP_TGT);
+    if (!target || !CodeMatches(mxb::RVA_SB_POPULATE_LOOP, mxb::SB_POPULATE_LOOP_BYTES,
+                                sizeof(mxb::SB_POPULATE_LOOP_BYTES))) {
         Log("[filter] could NOT locate the browser loop-top on this build - filter NOT "
-            "installed (mod reload is unaffected). Probed RVA 0x%zx, delta 0x%zx. The "
-            "server-browser code differs from offsets.h; send frostmod.log to update it.",
-            (size_t)(target - g_base), (size_t)g_sigDelta);
+            "installed (mod reload is unaffected). The server-browser code differs from "
+            "offsets.h; send frostmod.log to update it.");
         return false;
     }
 
@@ -2318,9 +2291,9 @@ bool InstallServerFilterHook() {
         Log("[filter] MH_EnableHook failed @ RVA 0x%zx", (size_t)(target - g_base));
         return false;
     }
-    Log("[filter] server-filter hook LIVE @ loop-top RVA 0x%zx via %s (delta 0x%zx). "
+    Log("[filter] server-filter hook LIVE @ loop-top RVA 0x%zx. "
         "Mode=%s -> jmp RVA 0x%zx (skip before row-create). [srv]: HIDE=removed, keep=shown.",
-        (size_t)(target - g_base), how, (size_t)g_sigDelta,
+        (size_t)(target - g_base),
         g_sbHideEnabled ? "HIDE" : "PREVIEW",
         (size_t)(skipTarget - g_base));
     return true;
@@ -2984,7 +2957,7 @@ static void SnapshotMissingPaints() {
 
 static bool CallPaintApply(int bike, const char* paint, int* handle) {
     __try {
-        ((PaintApply_t)(g_base + mxb::RVA_PAINT_APPLY))(bike, paint, handle);
+        ((PaintApply_t)(Code(mxb::RVA_PAINT_APPLY)))(bike, paint, handle);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -3163,7 +3136,7 @@ static void ApplyArrivedPaints() {
 using RiderReload_t = int(__fastcall*)(int);
 
 static int CallRiderReload(int conn) {
-    __try { return ((RiderReload_t)(g_base + mxb::RVA_RIDER_RELOAD))(conn); }
+    __try { return ((RiderReload_t)(Code(mxb::RVA_RIDER_RELOAD)))(conn); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
@@ -3221,7 +3194,7 @@ static bool CallBus2(BusFn bus, uint32_t cmd, intptr_t a, intptr_t b) {
 }
 using AttachDrop_t = int64_t(__fastcall*)(int, int);
 static bool CallAttachDrop(int a, int b) {
-    __try { ((AttachDrop_t)(g_base + mxb::RVA_ATTACH_DROP))(a, b); return true; }
+    __try { ((AttachDrop_t)(Code(mxb::RVA_ATTACH_DROP)))(a, b); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
@@ -3266,7 +3239,7 @@ static int RaceSlotOf(int raceNum) {
     return -2;
 }
 static bool CallLink(int* payload) {
-    __try { ((RiderLink_t)(g_base + mxb::RVA_RIDER_LINK))(payload); return true; }
+    __try { ((RiderLink_t)(Code(mxb::RVA_RIDER_LINK)))(payload); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
@@ -3282,7 +3255,7 @@ static bool CallLink(int* payload) {
 // Map: game/rider_gfx.c.
 using GfxTeardown_t = int64_t(__fastcall*)(void*);
 static bool CallGfxTeardown(uintptr_t block) {
-    __try { ((GfxTeardown_t)(g_base + mxb::RVA_VEHICLE_GFX_FREE))((void*)block); return true; }
+    __try { ((GfxTeardown_t)(Code(mxb::RVA_VEHICLE_GFX_FREE)))((void*)block); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 static void ReleaseRiderGfx(int i, BusFn bus) {
@@ -3445,7 +3418,7 @@ static int BmsLoadedBikeGfx() {
 
 using BmsGfxLoad_t = int(__fastcall*)(int, int);
 static bool BmsCallGfxLoad(int bike) {
-    __try { ((BmsGfxLoad_t)(g_base + mxb::RVA_BIKE_GFX_LOAD))(bike, 0); return true; }
+    __try { ((BmsGfxLoad_t)(Code(mxb::RVA_BIKE_GFX_LOAD)))(bike, 0); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
@@ -3828,9 +3801,9 @@ static uintptr_t hkRiderGfxBuild(uintptr_t a1,uintptr_t a2,uintptr_t a3,uintptr_
 }
 static void RsEnsureHook() {
     if (g_rsHookTried || !g_rsOn.load() || !PaintsSupported() || g_unloading.load()) return;
-    g_rsHookTried = true; uint8_t* fn = (uint8_t*)(g_base + mxb::RVA_RIDER_GFX_BUILD);
+    g_rsHookTried = true; uint8_t* fn = (uint8_t*)Code(mxb::RVA_RIDER_GFX_BUILD);
     static const uint8_t sig[] = {0x40,0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x81,0xEC,0xB8,0x09,0x00,0x00};
-    if (mxb::LooksDetoured(fn) || memcmp(fn, sig, sizeof(sig))) { Log("[modelsync] rider builder 0x4CE00 is detoured or has an unknown prologue; disabled"); return; }
+    if (!fn || mxb::LooksDetoured(fn) || memcmp(fn, sig, sizeof(sig))) { Log("[modelsync] rider builder 0x4CE00 is detoured or has an unknown prologue; disabled"); return; }
     if (InstallHook(fn, (void*)&hkRiderGfxBuild, (void**)&g_rsOrigBuild, "riderGfxBuild(0x4CE00)")) Log("[modelsync] rider builder hook installed");
 }
 static void RsScan() {
@@ -4513,9 +4486,9 @@ static bool AfApply(double seconds) {
     }
     if (!g_base) { Log("[antifreeze] not applied: no module base"); return false; }
 
-    const uintptr_t site = g_base + antifreeze::kRvaSite;
+    const uintptr_t site = Code(antifreeze::kRvaSite);
     const uint8_t*  p    = reinterpret_cast<const uint8_t*>(site);
-    if (!antifreeze::SiteMatches(p)) {
+    if (!site || !CodeMatches(antifreeze::kRvaSite, antifreeze::kSiteBytes, antifreeze::kSiteLen)) {
         // A game update, or somebody else got here first. Either way the four bytes we would
         // write are no longer the middle of the instruction we think they are.
         Log("[antifreeze] not applied: bytes at +0x%llX are not the comparison we expect "
@@ -4588,6 +4561,8 @@ static void AfRevert() {
 static std::atomic<bool> g_auOn{false};
 static uint8_t*          g_auPage    = nullptr;   // cells + caves, execute-read once written
 static bool              g_auPatched = false;
+static uintptr_t         g_auBase    = 0;         // the stepper's own base: code RVAs are added to it
+static uint8_t           g_auK[aussie::kKLen];    // site A as the game had it (its disp is per build)
 
 // Write `n` bytes over game code. Returns false (and writes nothing) if the page cannot be made
 // writable.
@@ -4601,10 +4576,10 @@ static bool AuWrite(uintptr_t at, const uint8_t* bytes, size_t n) {
 }
 
 static void AuPutBack() {
-    if (!g_base) return;
-    AuWrite(g_base + aussie::kRvaYd, aussie::kYdBytes, aussie::kYdLen);
-    AuWrite(g_base + aussie::kRvaY,  aussie::kYBytes,  aussie::kYLen);
-    AuWrite(g_base + aussie::kRvaK,  aussie::kKBytes,  aussie::kKLen);
+    if (!g_auBase) return;
+    AuWrite(g_auBase + aussie::kRvaYd, aussie::kYdBytes, aussie::kYdLen);
+    AuWrite(g_auBase + aussie::kRvaY,  aussie::kYBytes,  aussie::kYLen);
+    AuWrite(g_auBase + aussie::kRvaK,  g_auK,            aussie::kKLen);
 }
 
 static bool AuApply() {
@@ -4622,22 +4597,26 @@ static bool AuApply() {
         return false;
     }
 
-    const uint8_t* k  = reinterpret_cast<const uint8_t*>(g_base + aussie::kRvaK);
-    const uint8_t* y  = reinterpret_cast<const uint8_t*>(g_base + aussie::kRvaY);
-    const uint8_t* yd = reinterpret_cast<const uint8_t*>(g_base + aussie::kRvaYd);
-    if (!aussie::Matches(k, aussie::kKBytes, aussie::kKLen) ||
-        !aussie::Matches(y, aussie::kYBytes, aussie::kYLen) ||
-        !aussie::Matches(yd, aussie::kYdBytes, aussie::kYdLen)) {
+    const uintptr_t at = Code(aussie::kRvaK);
+    if (!at || !CodeMatches(aussie::kRvaK, aussie::kKBytes, aussie::kKLen) ||
+        !CodeMatches(aussie::kRvaY, aussie::kYBytes, aussie::kYLen) ||
+        !CodeMatches(aussie::kRvaYd, aussie::kYdBytes, aussie::kYdLen)) {
         Log("[aussie] not applied: the spring code is not the bytes we expect (game updated?). "
             "Nothing patched.");
         return false;
     }
+    // All three sites are in one function, so they share its shift from beta21g.
+    g_auBase = at - aussie::kRvaK;
+    const uint8_t* k  = reinterpret_cast<const uint8_t*>(at);
+    const uint8_t* y  = reinterpret_cast<const uint8_t*>(g_auBase + aussie::kRvaY);
+    const uint8_t* yd = reinterpret_cast<const uint8_t*>(g_auBase + aussie::kRvaYd);
+    memcpy(g_auK, k, aussie::kKLen);
 
     // A page the sites can reach with rel32. AfAllocCellNear commits a whole page.
-    uint8_t* page = reinterpret_cast<uint8_t*>(AfAllocCellNear(g_base + aussie::kRvaK));
+    uint8_t* page = reinterpret_cast<uint8_t*>(AfAllocCellNear(at));
     if (!page) { Log("[aussie] not applied: no free page within reach"); return false; }
     aussie::Plan plan;
-    if (!aussie::MakePlan(g_base, reinterpret_cast<uintptr_t>(page), &plan)) {
+    if (!aussie::MakePlan(g_auBase, reinterpret_cast<uintptr_t>(page), &plan)) {
         VirtualFree(page, 0, MEM_RELEASE);
         Log("[aussie] not applied: the cave is out of rel32 reach");
         return false;
@@ -4652,9 +4631,9 @@ static bool AuApply() {
     FlushInstructionCache(GetCurrentProcess(), page, aussie::kPageUsed);
 
     // The caves first, so a jump never lands before its target exists; then the jumps; then k.
-    const bool ok = AuWrite(g_base + aussie::kRvaYd, plan.yd, aussie::kYdLen) &&
-                    AuWrite(g_base + aussie::kRvaY,  plan.y,  aussie::kYLen) &&
-                    AuWrite(g_base + aussie::kRvaK,  plan.k,  aussie::kKLen);
+    const bool ok = AuWrite(g_auBase + aussie::kRvaYd, plan.yd, aussie::kYdLen) &&
+                    AuWrite(g_auBase + aussie::kRvaY,  plan.y,  aussie::kYLen) &&
+                    AuWrite(g_auBase + aussie::kRvaK,  plan.k,  aussie::kKLen);
     if (!ok || !aussie::Matches(yd, plan.yd, aussie::kYdLen) ||
         !aussie::Matches(y, plan.y, aussie::kYLen) || !aussie::Matches(k, plan.k, aussie::kKLen)) {
         AuPutBack();
@@ -4710,10 +4689,10 @@ static void VehTearDown(int i) {
     if (kind == 1) {
         if (rd(mxb::VEH_LIVE2) == 0) {
             VehBus(0x239, rd(mxb::VEH_ID), 0);
-            VehFree(g_base + mxb::RVA_VEHICLE_SUBFREE, (void*)(v + mxb::VEH_SUB));
+            VehFree(Code(mxb::RVA_VEHICLE_SUBFREE), (void*)(v + mxb::VEH_SUB));
         } else if (rd(mxb::VEH_ENTITY_ON) != 0) {
             VehBus(0x286, rd(mxb::VEH_ENTITY), 0);   // 0x285 in beta21e
-            VehFree(g_base + mxb::RVA_VEHICLE_SUBFREE, (void*)(v + mxb::VEH_SUB));
+            VehFree(Code(mxb::RVA_VEHICLE_SUBFREE), (void*)(v + mxb::VEH_SUB));
         }
     }
     if (kind <= 2) {
@@ -4723,7 +4702,7 @@ static void VehTearDown(int i) {
     if (kind <= 3) {
         VehBus(0x27B, rd(mxb::VEH_5838), 0);   // 0x27A in beta21e
         VehBus(0x5C, rd(mxb::VEH_HANDLE), 0);
-        VehFree(g_base + mxb::RVA_VEHICLE_GFX_FREE, (void*)(v + mxb::VEH_GFX));
+        VehFree(Code(mxb::RVA_VEHICLE_GFX_FREE), (void*)(v + mxb::VEH_GFX));
     }
     VehBus(0xEE, rd(mxb::VEH_TEAM), 0);
     __try { memset((void*)v, 0, mxb::VEHICLE_STRIDE); } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -9940,9 +9919,7 @@ static bool GfxSupported() {
         int bad = 0;
         for (int i = 0; i < gfxcfg::kSiteCount; ++i) {
             const gfxcfg::Site& s = gfxcfg::kSites[i];
-            unsigned char got[sizeof(s.bytes)] = {0};
-            if (SafeReadBytes((const char*)(g_base + s.rva), (char*)got, (size_t)s.len) != (size_t)s.len ||
-                memcmp(got, s.bytes, (size_t)s.len) != 0) {
+            if (!CodeMatches(s.rva, s.bytes, (size_t)s.len)) {
                 if (bad++ < 3) Log("[gfx] code at 0x%zx differs from beta21e", (size_t)s.rva);
             }
         }
@@ -10336,15 +10313,6 @@ void PollCommandFiles() {
 // setup
 // ---------------------------------------------------------------------------
 // ---- model-sync byte checks (the crash guards own their copies in guards.cpp) ---------
-/// The bytes at `rva` are `want`, inside .text. beta21e only: every guard below refuses
-/// rather than looking elsewhere.
-static bool SsgCodeIs(uintptr_t rva, const uint8_t* want, size_t n) {
-    uint8_t *tb, *te;
-    if (!GetExecRange(g_base, &tb, &te)) return false;
-    const uint8_t* p = (const uint8_t*)(g_base + rva);
-    return p >= tb && p + n <= te && sessionguards::Matches(p, want, n);
-}
-
 /// The data cell a rip-relative operand we have already matched names, if it is in the image.
 static void* SsgCell(const uint8_t* insn, uintptr_t rva, size_t dispAt, size_t len, size_t bytes) {
     const uintptr_t cell = sessionguards::RipTarget(insn, rva, dispAt, len);
@@ -10440,18 +10408,18 @@ static void InstallBikeModelSync() {
     static const uint8_t deferred[] = {0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
     static const uint8_t paint[] = {0x55,0x56,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x81,0xEC,0x90,0x03,0x00,0x00};
     static const uint8_t load[] = {0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
-    if (!SsgCodeIs(mxb::RVA_BIKE_BUILD, build, sizeof(build)) ||
-        !SsgCodeIs(mxb::RVA_BIKE_BUILD_DEFERRED, deferred, sizeof(deferred)) ||
-        !SsgCodeIs(mxb::RVA_BIKE_PAINT_LOOKUP, paint, sizeof(paint)) ||
-        !SsgCodeIs(mxb::RVA_BIKE_GFX_LOAD, load, sizeof(load))) {
+    if (!CodeMatches(mxb::RVA_BIKE_BUILD, build, sizeof(build)) ||
+        !CodeMatches(mxb::RVA_BIKE_BUILD_DEFERRED, deferred, sizeof(deferred)) ||
+        !CodeMatches(mxb::RVA_BIKE_PAINT_LOOKUP, paint, sizeof(paint)) ||
+        !CodeMatches(mxb::RVA_BIKE_GFX_LOAD, load, sizeof(load))) {
         Log("[modelsync] hooks not installed: beta21e builder/load bytes do not match (game updated?)");
         return;
     }
-    const bool a = InstallHook((void*)(g_base + mxb::RVA_BIKE_BUILD), (void*)&hkBmsBuild,
+    const bool a = InstallHook((void*)(Code(mxb::RVA_BIKE_BUILD)), (void*)&hkBmsBuild,
                                (void**)&g_origBmsBuild, "modelSyncBikeBuild(0x4D8C0)");
-    const bool b = InstallHook((void*)(g_base + mxb::RVA_BIKE_BUILD_DEFERRED), (void*)&hkBmsDeferred,
+    const bool b = InstallHook((void*)(Code(mxb::RVA_BIKE_BUILD_DEFERRED)), (void*)&hkBmsDeferred,
                                (void**)&g_origBmsDeferred, "modelSyncDeferred(0x45020)");
-    const bool c = InstallHook((void*)(g_base + mxb::RVA_BIKE_PAINT_LOOKUP), (void*)&hkBmsPaintLookup,
+    const bool c = InstallHook((void*)(Code(mxb::RVA_BIKE_PAINT_LOOKUP)), (void*)&hkBmsPaintLookup,
                                (void**)&g_origBmsPaintLookup, "modelSyncPaintLookup(0x455C0)");
     g_bmsHooksReady.store(a && b && c);
     Log("[modelsync] visual bike builders %s (%d/3 hooks)", a && b && c ? "on" : "incomplete",
@@ -10783,21 +10751,16 @@ static void TlAfterStep(int32_t slot, float dt) {
     }
 }
 
-// After the sim-step hook is in. `fn` is the sim step as found; a relocated step means another
-// build, and the byte checks below then decide.
+// After the sim-step hook is in. `fn` is the sim step as found.
 static void TlInstall(const uint8_t* fn) {
     if (!tyrelog::Enabled(g_ntCfg.on, g_tlCfg)) {
         Log("[tyrelog] off (tyrelog=0): the trap runs without the tyre ring.");
         return;
     }
-    const intptr_t delta = (intptr_t)(fn - (const uint8_t*)g_base) - (intptr_t)mxb::RVA_SIM_STEP;
-    uint8_t *begin, *end;
-    if (!GetExecRange(g_base, &begin, &end)) { Log("[tyrelog] off: no .text range."); return; }
     for (const tyrelog::Check& c : tyrelog::kChecks) {
-        const uint8_t* p = (const uint8_t*)(g_base + c.rva + delta);
-        if (p < begin || p + c.len > end || memcmp(p, c.bytes, (size_t)c.len) != 0) {
+        if (!CodeMatches(c.rva, c.bytes, (size_t)c.len)) {
             Log("[tyrelog] off: %s does not match at RVA 0x%zx (game updated?). The trap still "
-                "runs.", c.what, (size_t)(c.rva + delta));
+                "runs.", c.what, (size_t)c.rva);
             return;
         }
     }
@@ -10837,7 +10800,7 @@ static void NtReadCfg() {
 
 // The sim step hook carries two things: nantrap=1 (off by default) and nanrecover (on by
 // default). Either one puts it in; with both off the step is not touched.
-static void InstallNanTrap(intptr_t delta) {
+static void InstallNanTrap() {
     NtReadCfg();
     bool trap = g_ntCfg.on;
     bool rec = guards::nanrecover_on.load();
@@ -10847,7 +10810,7 @@ static void InstallNanTrap(intptr_t delta) {
         Log("[nantrap] off for %s - the sim step is MX Bikes' and has no twin here.", g_game->display);
         return;
     }
-    const uint8_t* fn = guards::ResolveSimStep(delta, "nantrap");
+    const uint8_t* fn = guards::ResolveSimStep("nantrap");
     if (!fn) return;
     // Before the hook: every byte the reset relies on, and the world array it walks.
     if (rec) rec = guards::NanRecoverInstall(fn);
@@ -10940,32 +10903,26 @@ DWORD WINAPI Init(LPVOID) {
     // CONTENT hooks first and ASAP - they're timing-critical: we must be hooked
     // before the game's one-time startup mods scan. Wait for the code to be
     // decrypted (SteamStub), then hook.
-    intptr_t delta = 0;
-    uintptr_t scanAddr = WaitForScanner(&delta, 30000 /*ms*/);
-    g_sigDelta = delta;   // share the build-drift with every other fixed-RVA consumer
-    guards::Configure({&Log, g_base, g_sigDelta, g_game, &ProtCatch});
-    if (delta)
-        Log("[sig] build drift detected: delta = 0x%zx (fixed RVAs are adjusted by this).",
-            (size_t)delta);
+    uintptr_t scanAddr = WaitForScanner(30000 /*ms*/);
+    guards::Configure({&Log, g_base, g_game, &ProtCatch});
     if (scanAddr) {
         // Race mode's list has to be in place before the startup scan, like the hook itself.
         RaceFilterLoad("startup");
         RaceFilterEnsureHooks();
         InstallHook((void*)scanAddr, &hkScan, (void**)&g_origScan, "scanFolder");
 
-        // Resolve the content-load routine (fcn.1400ef210) - the reload target. It has
-        // no signature, so apply the same delta the scanner moved by (best-effort) and
-        // only accept it if it lands inside .text and still calls every step of the table
-        // (see StepsCalledFrom): a reload with a stale step crashes the game.
+        // Resolve the content-load routine (fcn.1400ef210) - the reload target - and only
+        // accept it if it still calls every step of the table (see StepsCalledFrom): a
+        // reload with a stale step crashes the game.
         if (!g_game->content_init) {
             // Not an error: this title's addresses have not been derived, and the scan
             // hook installed just above is what collects them.
             Log("[init] %s has no content-load RVA yet - reload stays off, capture is on.",
                 g_game->display);
         } else {
-            uintptr_t ci = g_base + g_game->content_init + delta;
+            uintptr_t ci = Code(g_game->content_init);
             uint8_t *cb, *ce;
-            if (GetExecRange(g_base, &cb, &ce) && (uint8_t*)ci >= cb && (uint8_t*)ci < ce) {
+            if (ci && GetExecRange(g_base, &cb, &ce) && (uint8_t*)ci >= cb && (uint8_t*)ci < ce) {
                 const size_t len = (size_t)(ce - (uint8_t*)ci) < 0x1000 ? (size_t)(ce - (uint8_t*)ci) : 0x1000;
                 if (StepsCalledFrom((const uint8_t*)ci, len, ci - g_base,
                                     g_game->reload_steps, g_game->reload_count)) {
@@ -10983,37 +10940,31 @@ DWORD WINAPI Init(LPVOID) {
             }
         }
 
-        // The registry reset takes the delta the scanner moved by, and is hooked only if
-        // its prologue (mxb::SIG_REGISTRY_RESET) is there, like every other patch.
+        // The registry reset is hooked only if its prologue (mxb::SIG_REGISTRY_RESET) is
+        // where its pattern was found.
         //
         // MX Bikes only: RVA_REGISTRY_RESET has no twin derived for other titles, and it
         // is a capture-only diagnostic. Splicing a detour at that address in another
         // binary writes a jmp into whatever happens to live there, so it stays off until
         // the address is derived for that title.
         if (g_game->offsets_complete) {
-            uint8_t* resetAt = (uint8_t*)(g_base + mxb::RVA_REGISTRY_RESET + delta);
-            uint8_t *rb, *re;
-            if (GetExecRange(g_base, &rb, &re) && resetAt >= rb &&
-                resetAt + sizeof(mxb::SIG_REGISTRY_RESET) - 1 <= re &&
-                MatchAt(resetAt, mxb::SIG_REGISTRY_RESET, mxb::SIG_REGISTRY_RESET_MASK))
+            uint8_t* resetAt = (uint8_t*)Code(mxb::RVA_REGISTRY_RESET);
+            if (resetAt && MatchAt(resetAt, mxb::SIG_REGISTRY_RESET, mxb::SIG_REGISTRY_RESET_MASK))
                 InstallHook(resetAt, &hkReset, (void**)&g_origReset, "registryReset");
             else
-                Log("[sig] registryReset @ RVA 0x%zx isn't the function offsets.h names - not hooked.",
-                    (size_t)(resetAt - (uint8_t*)g_base));
-            // These verify themselves before they write, so they take the delta as a
-            // starting point rather than as a promise.
+                Log("[sig] registryReset isn't the function offsets.h names - not hooked.");
             guards::InstallGhsGuard();
             guards::InstallTerrainGuard();
             guards::InstallTrainerGuard();
             guards::InstallTyreFallback();
-            InstallNanTrap(delta);   // nantrap=1 only (frostmod_radar.cfg): diagnostic
+            InstallNanTrap();   // nantrap=1 only (frostmod_radar.cfg): diagnostic
         } else {
             Log("[init] registryReset capture off for %s - that RVA is MX Bikes' and has "
                 "no twin here.", g_game->display);
         }
 
         // OPT-IN PROBE: if frostmod.exe --probe-mount left the flag next to us, hook
-        // the real .pkz-mount function (0x15a9e0, apply the same delta) to log how it's
+        // the real .pkz-mount function (0x15a9e0) to log how it's
         // called - so we can learn which arg is the path and build a real reload.
         char probe[MAX_PATH] = {0};
         if (g_logPath[0]) {
@@ -11021,15 +10972,10 @@ DWORD WINAPI Init(LPVOID) {
             if (char* s = strrchr(probe, '\\')) { *(s + 1) = 0; strcat_s(probe, "frostmod_probe.flag"); }
         }
         if (probe[0] && GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) {
-            uintptr_t mountAddr = g_base + mxb::RVA_MOUNT_ONE_PKZ + delta;
-            uint8_t *b2, *e2;
-            if (GetExecRange(g_base, &b2, &e2) && (uint8_t*)mountAddr >= b2 && (uint8_t*)mountAddr < e2) {
+            if (uintptr_t mountAddr = Code(mxb::RVA_MOUNT_ONE_PKZ)) {
                 Log("[probe] --probe-mount active: hooking pkz-mount @ RVA 0x%zx to log its args.",
                     (size_t)(mountAddr - g_base));
                 InstallHook((void*)mountAddr, &hkMount, (void**)&g_origMount, "mountPkz(0x15a9e0)");
-            } else {
-                Log("[probe] mount RVA 0x%zx is outside .text; not hooking.",
-                    (size_t)mxb::RVA_MOUNT_ONE_PKZ);
             }
         }
     } else {
@@ -11078,21 +11024,9 @@ DWORD WINAPI Init(LPVOID) {
             armed = false;
         }
         if (armed) {
-            uint8_t *b3, *e3;
-            bool ok = GetExecRange(g_base, &b3, &e3);
-            uint8_t* mp = (uint8_t*)(g_base + mxb::RVA_MP_MSG_HANDLER);
-            size_t   sl = strlen(mxb::SIG_MP_MSG_HANDLER_MASK);
-            uint8_t* target = nullptr;
-            if (ok && mp >= b3 && mp + sl <= e3 &&
-                MatchAt(mp, mxb::SIG_MP_MSG_HANDLER, mxb::SIG_MP_MSG_HANDLER_MASK)) {
-                target = mp;
-                Log("[srvlist] master handler signature VERIFIED @ RVA 0x%zx.",
-                    (size_t)mxb::RVA_MP_MSG_HANDLER);
-            } else if (ok) {
-                target = PatternScan(b3, e3, mxb::SIG_MP_MSG_HANDLER, mxb::SIG_MP_MSG_HANDLER_MASK);
-                if (target) Log("[srvlist] master handler relocated to RVA 0x%zx.",
-                                (size_t)((uintptr_t)target - g_base));
-            }
+            uint8_t* target = (uint8_t*)Code(mxb::RVA_MP_MSG_HANDLER);
+            if (target && !MatchAt(target, mxb::SIG_MP_MSG_HANDLER, mxb::SIG_MP_MSG_HANDLER_MASK))
+                target = nullptr;
             if (target) InstallHook((void*)target, &hkMpMsg, (void**)&g_origMpMsg, "masterMsg(0x2A10E0)");
             else        Log("[srvlist] master handler signature not found; not hooking.");
         }
@@ -11183,9 +11117,9 @@ DWORD WINAPI Init(LPVOID) {
             armed = false;
         }
         if (armed) {
-            uintptr_t applyAddr = g_base + mxb::RVA_BIKE_APPLY + g_sigDelta;
-            InstallHook((void*)applyAddr, &hkBikeApply, (void**)&g_origBikeApply,
-                        "bikeApply(0xE4550)");
+            if (uintptr_t applyAddr = Code(mxb::RVA_BIKE_APPLY))
+                InstallHook((void*)applyAddr, &hkBikeApply, (void**)&g_origBikeApply,
+                            "bikeApply(0xE4550)");
             Log("[bikecap] Stage-A diagnostics ARMED. In the GARAGE, pick a few bikes (across "
                 "classes). frostmod.log will show the apply caller, the descriptor dump (find the "
                 "picked bike's name offset), the bike array, and entry[0] bytes (find the [data] "

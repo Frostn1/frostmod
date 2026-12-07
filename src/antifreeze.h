@@ -88,14 +88,6 @@ inline double ClampLimit(double seconds) {
     return seconds;
 }
 
-/// Do these nine bytes look like the instruction we mean to patch?
-inline bool SiteMatches(const uint8_t* site) {
-    if (!site) return false;
-    for (size_t i = 0; i < kSiteLen; ++i)
-        if (site[i] != kSiteBytes[i]) return false;
-    return true;
-}
-
 /// The displacement that makes the instruction at `siteVa` read from `constVa`.
 ///
 /// Returns false when that cannot be encoded. A rip-relative displacement is a signed 32-bit

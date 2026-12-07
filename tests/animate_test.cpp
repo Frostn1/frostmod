@@ -302,6 +302,22 @@ int main() {
         CHECK(Is(im, 10, 50, Rgba{0, 0, 255, 255}) && Is(im, 60, 50, p.spec.bg), "gear 1 shows the right cell, in the left half");
         CHECK(Is(im, 85, 90, b.color) && Is(im, 85, 70, b.back), "a quarter of a tall bar lit from the bottom");
     }
+    // Two paints for one bike: the same stock texture, their designs apart at only 4 sample points.
+    // Both are close enough to an upload of the second; it is the second.
+    {
+        Image a, b;
+        a.w = b.w = a.h = b.h = 64;
+        a.px.assign(64 * 64 * 4, 40);
+        for (int k = 0; k < 4; ++k) {   // sample k sits at (k * 37 % 64, k) on a 64 x 64 texture
+            uint8_t* p = &a.px[(size_t(k) * 64 + k * 37 % 64) * 4];
+            p[0] = 200, p[1] = 240, p[2] = 0;
+        }
+        b.px = a.px;
+        for (int k = 0; k < 4; ++k) std::fill_n(&b.px[(size_t(k) * 64 + k * 37 % 64) * 4], 3, uint8_t(10));
+        int which = -1;
+        const laptimer::Orient o = MatchPaint(b.px.data(), 64, 64, 4, 64 * 4, false, {&a, &b}, &which);
+        CHECK(o == laptimer::TOP_FIRST && which == 1, "the closest paint wins, not the first close enough (got %d)", which);
+    }
 
     if (g_failures) std::printf("%d failure(s)\n", g_failures);
     else std::printf("animate: all passed\n");

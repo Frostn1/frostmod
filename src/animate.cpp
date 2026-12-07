@@ -394,26 +394,6 @@ void LoadPaints() {
     FindClose(hb);
 }
 
-// An upload that is an animated paint's first frame, maybe loaded smaller, in either row order.
-laptimer::Orient MatchPaint(const uint8_t* px, int w, int h, int bpp, size_t stride, bool bgr, int* which) {
-    for (size_t i = 0; i < g_paints.size(); ++i) {
-        const Image& f0 = g_paints[i].frames[0];
-        if (int64_t(f0.w) * h != int64_t(f0.h) * w) continue;
-        for (const laptimer::Orient o : {laptimer::TOP_FIRST, laptimer::BOTTOM_FIRST}) {
-            int diff = 0;
-            for (int k = 0; k < 64; ++k) {
-                const int x = (k * 37 % 64) * w / 64 + w / 128, y = k * h / 64 + h / 128;
-                const int fy = (o == laptimer::TOP_FIRST ? y : h - 1 - y) * f0.h / h;
-                const uint8_t* a = px + y * stride + size_t(x) * bpp;
-                const uint8_t* b = &f0.px[(size_t(fy) * f0.w + size_t(x) * f0.w / w) * 4];
-                for (int c = 0; c < 3; ++c) diff += std::abs(a[bgr ? 2 - c : c] - b[c]);
-            }
-            if (diff < 64 * 3 * 16) { *which = int(i); return o; }
-        }
-    }
-    return laptimer::NOT_A_TIMER;
-}
-
 // ---- the faces: render thread only ----
 struct Face {
     GLuint id = 0;
@@ -463,11 +443,13 @@ void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, G
     laptimer::Kind kind = laptimer::K_LAP;
     int channel = 0;
     const laptimer::Orient o = laptimer::Detect((const uint8_t*)px, w, h, bpp, stride, &kind, &channel);
+    std::vector<const Image*> firsts;
+    for (const PaintAnim& a : g_paints) firsts.push_back(&a.frames[0]);
     Face f;
     f.id = (GLuint)bound, f.w = w, f.h = h, f.o = o, f.channel = channel;
     if (o != laptimer::NOT_A_TIMER && kind == laptimer::K_CUSTOM)
         Log("texture %u (%dx%d) is a frost_custom%d screen", f.id, w, h, channel);
-    else if ((f.o = MatchPaint((const uint8_t*)px, w, h, bpp, stride, format == 0x80E1 || format == 0x80E0, &f.paint)) != laptimer::NOT_A_TIMER)
+    else if ((f.o = animate::MatchPaint((const uint8_t*)px, w, h, bpp, stride, format == 0x80E1 || format == 0x80E0, firsts, &f.paint)) != laptimer::NOT_A_TIMER)
         f.channel = 0, Log("texture %u (%dx%d) is the animated paint %s", f.id, w, h, g_paints[f.paint].file.c_str());
     else
         return;

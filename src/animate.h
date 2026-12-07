@@ -707,4 +707,29 @@ private:
     Slot slot_[laptimer::kChannels + 1];
 };
 
+/// Which animated paint an upload is: the one whose first frame (`firsts[i]`, maybe loaded at
+/// another size, in either row order) is closest at 64 sample points. Closest, not first close
+/// enough: paints for one bike share the stock texture outside their design, so two can both pass.
+inline laptimer::Orient MatchPaint(const uint8_t* px, int w, int h, int bpp, size_t stride, bool bgr,
+                                   const std::vector<const Image*>& firsts, int* which) {
+    laptimer::Orient best = laptimer::NOT_A_TIMER;
+    int bestDiff = 64 * 3 * 16;
+    for (size_t i = 0; i < firsts.size(); ++i) {
+        const Image& f0 = *firsts[i];
+        if (int64_t(f0.w) * h != int64_t(f0.h) * w) continue;
+        for (const laptimer::Orient o : {laptimer::TOP_FIRST, laptimer::BOTTOM_FIRST}) {
+            int diff = 0;
+            for (int k = 0; k < 64; ++k) {
+                const int x = (k * 37 % 64) * w / 64 + w / 128, y = k * h / 64 + h / 128;
+                const int fy = (o == laptimer::TOP_FIRST ? y : h - 1 - y) * f0.h / h;
+                const uint8_t* a = px + y * stride + size_t(x) * bpp;
+                const uint8_t* b = &f0.px[(size_t(fy) * f0.w + size_t(x) * f0.w / w) * 4];
+                for (int c = 0; c < 3; ++c) diff += std::abs(a[bgr ? 2 - c : c] - b[c]);
+            }
+            if (diff < bestDiff) bestDiff = diff, best = o, *which = int(i);
+        }
+    }
+    return best;
+}
+
 }  // namespace animate

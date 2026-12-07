@@ -4156,15 +4156,18 @@ static bool SwapNetEvent(bool on) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+// mxbserver's codes (#99). A stock server answers with its own join-check codes, which share
+// these numbers but not their meanings, and the client cannot tell the two hosts apart, so the
+// meaning is only a hint after the code.
 static const char* ChRejText(int rej) {
-    switch (rej) {   // mxbserver's codes (#99); a stock server's come from its join check
+    switch (rej) {
     case 1: return "malformed request";
     case 2: return "bike/series/tyre not allowed on this server";
     case 3: return "you are on track - go to the pits";
     case 4: return "only in waiting, practice or warmup";
     case 5: return "wait 5 s between changes";
     case 6: return "server busy, try again";
-    default: return "refused by the server";
+    default: return nullptr;
     }
 }
 
@@ -4256,8 +4259,10 @@ void PollChange() {
     if (ans != INT_MIN && ans != 0) {                     // an explicit refusal
         g_chPending = false;
         WriteBytes(g_base + mxb::RVA_SELECTION + mxb::SEL_FIRST, g_chSelBackup, mxb::SEL_SPAN);
-        char msg[120];
-        sprintf_s(msg, "change refused (%d): %s", ans, ChRejText(ans));
+        char msg[160];
+        const char* hint = ChRejText(ans);
+        if (hint) sprintf_s(msg, "change refused by the server (%d; on mxbserver: %s)", ans, hint);
+        else      sprintf_s(msg, "change refused by the server (%d)", ans);
         Log("[change] %s - selection restored", msg);
         SetStatus(msg, 6000);
         return;

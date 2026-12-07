@@ -15,10 +15,18 @@ from pathlib import Path
 
 SIZE, FPS, FRAMES = 1024, 60, 120  # 2 s main loop
 DRIVE = 60  # a drive precomp maps 0..max onto its first second
+# colourways for each design, besides its own colour: name, accent
+ACCENTS = (("Crimson", 0xE8102E), ("Orange", 0xFF6A00), ("Cobalt", 0x2356FF), ("Sky Blue", 0x3CBEFF),
+           ("Purple", 0x9B3BFF), ("Pink", 0xFF3FA6), ("Forest Green", 0x2BA84A), ("Titanium White", 0xE9EDF0),
+           ("Saffron", 0xF4C430), ("Grey", 0x9AA0A6))
 
 
 def rgb(c):
     return [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255]
+
+
+def mix(a, b, t):
+    return [x + (y - x) * t for x, y in zip(a, b)]
 
 
 def static(v):

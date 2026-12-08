@@ -192,7 +192,7 @@ amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when i
 ## Updates
 
 Animate keeps itself up to date, so riders never need to download it again. Each time the game
-starts, it checks FrostMod's GitHub releases in the background. If a newer `animate.dlo` is there,
+starts, it checks the releases at [Frostn1/animate](https://github.com/Frostn1/animate/releases) in the background. If a newer `animate.dlo` is there,
 it downloads it next to itself. The new file goes in only if Windows confirms it is signed by
 Creste LLC, and it loads the next time the game starts. `plugins\animate.log` records each step,
 in lines that start with `update:`.

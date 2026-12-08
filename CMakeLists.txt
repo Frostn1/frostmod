@@ -213,12 +213,6 @@ set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg)
 target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
-# animate.dlo updates itself from FrostMod's releases. Test builds only: another repo's releases,
-# cmake -DANIMATE_UPDATE_REPO=owner/name. URL and signature checks stay the same.
-set(ANIMATE_UPDATE_REPO "" CACHE STRING "test builds only: the GitHub repo animate.dlo updates from")
-if(ANIMATE_UPDATE_REPO)
-    target_compile_definitions(animate PRIVATE "ANIMATE_UPDATE_REPO=\"${ANIMATE_UPDATE_REPO}\"")
-endif()
 
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see

@@ -15,18 +15,7 @@
 
 namespace selfupdate {
 
-// Where updates come from (public GitHub Releases). Asked in order: the public release-only
-// mirror Frostn1/frostmod-releases (same tags, same assets) first, then this source repo, which
-// keeps answering until the mirror has a release. Keep the tags identical in both: updates
-// compare tag_name to FROSTMOD_VERSION.
 constexpr const wchar_t* kApiHost = L"api.github.com";
-struct ReleaseSource { const wchar_t* apiPath; const char* pageUrl; };
-constexpr ReleaseSource kReleaseSources[] = {
-    { L"/repos/Frostn1/frostmod-releases/releases/latest",
-      "https://github.com/Frostn1/frostmod-releases/releases/latest" },
-    { L"/repos/Frostn1/frostmod/releases/latest",
-      "https://github.com/Frostn1/frostmod/releases/latest" },
-};
 
 // HTTPS GET via WinHTTP. Returns the response body, or "" on any failure (offline,
 // rate-limited, TLS error) - the caller treats "" as "no update info, skip".
@@ -67,20 +56,6 @@ inline std::string JsonString(const std::string& j, const char* key) {
     p = j.find('"', p);              if (p == std::string::npos) return "";
     size_t e = j.find('"', p + 1);   if (e == std::string::npos) return "";
     return j.substr(p + 1, e - p - 1);
-}
-
-// The latest release's JSON from the first source that has one, or "" if none answered; `pageUrl`
-// gets that source's release page. A missing repo or a repo with no releases answers 404 with a
-// body but no tag_name.
-inline std::string LatestReleaseJson(const char** pageUrl = nullptr) {
-    for (const ReleaseSource& src : kReleaseSources) {
-        std::string body = HttpsGet(kApiHost, src.apiPath);
-        if (!JsonString(body, "tag_name").empty()) {
-            if (pageUrl) *pageUrl = src.pageUrl;
-            return body;
-        }
-    }
-    return "";
 }
 
 // compare dotted versions ("v0.9.3" vs "0.9.2"): >0 if a newer than b.

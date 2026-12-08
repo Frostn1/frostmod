@@ -1138,13 +1138,10 @@ bool Hook() {
 
 // Riders have no MXB App to keep this file current, so it does it itself, off the game's threads: a
 // newer release's animate.dlo, signed by Creste LLC, takes this file's place and loads at the next
-// game start. The asset name is fixed; the file it replaces is whatever the rider called this one.
+// game start. Releases come from Frostn1/animate, which FrostMod's release build publishes to with
+// FrostMod's tag. The asset name is fixed; the file it replaces is whatever the rider called this one.
 DWORD WINAPI Update(LPVOID) {
-#ifdef ANIMATE_UPDATE_REPO   // test builds only (CMake ANIMATE_UPDATE_REPO): another repo's releases
-    const std::string body = selfupdate::HttpsGet(selfupdate::kApiHost, L"/repos/" ANIMATE_UPDATE_REPO L"/releases/latest");
-#else
-    const std::string body = selfupdate::LatestReleaseJson();
-#endif
+    const std::string body = selfupdate::HttpsGet(selfupdate::kApiHost, L"/repos/Frostn1/animate/releases/latest");
     const std::string tag = selfupdate::JsonString(body, "tag_name");
     if (tag.empty()) return Log("update: no release info (offline?)"), 0;
     if (selfupdate::VersionCompare(tag, FROSTMOD_VERSION) <= 0) return Log("update: up to date (latest release %s)", tag.c_str()), 0;

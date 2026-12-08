@@ -189,6 +189,21 @@ To put it on a bike's bar pad:
 In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
 amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
 
+## Updates
+
+Animate keeps itself up to date, so riders never need to download it again. Each time the game
+starts, it checks the releases at [Frostn1/animate](https://github.com/Frostn1/animate/releases) in the background. If a newer `animate.dlo` is there,
+it downloads it next to itself. The new file goes in only if Windows confirms it is signed by
+Creste LLC, and it loads the next time the game starts. `plugins\animate.log` records each step,
+in lines that start with `update:`.
+
+A rider who wants to keep the version they have can add this to `plugins\animate.ini`:
+
+```ini
+[plugin]
+update = off
+```
+
 ## With the game integration or MXB App installed
 
 Animate keeps drawing its screens when the rider also has the game integration and MXB App.

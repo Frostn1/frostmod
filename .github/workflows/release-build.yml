@@ -4,7 +4,8 @@ name: Build Windows Release
 # frostserver.exe / frostserver.dll / frostserver.dlo (dedicated-server companion)
 # on a Windows runner. On a published GitHub Release it attaches the frostmod
 # files (the exact names frostmod.exe --update looks for on releases/latest) PLUS
-# a ready-to-run Release.zip, and the frostserver files PLUS a FrostServer.zip.
+# a ready-to-run Release.zip, and the frostserver files PLUS a FrostServer.zip. animate.dlo is
+# attached too and published to Frostn1/animate, where animate.dlo updates itself from.
 # Can also be run manually (workflow_dispatch) to produce a build artifact only.
 #
 # Every shipped .exe/.dll/.dlo is Authenticode-signed with Azure Artifact Signing right after
@@ -95,15 +96,15 @@ jobs:
           ./scripts/sign-windows.ps1 `
             "$bin/frostmod.exe" "$bin/frostmod.dll" `
             "$bin/frostserver.exe" "$bin/frostserver.dll" `
-            "$bin/mxbcoach.dll" "$bin/frostmod_fixes.dll" "$bin/dinput8.dll"
-          foreach ($name in 'frostmod','frostserver','mxbcoach','frostmod_fixes') {
+            "$bin/mxbcoach.dll" "$bin/frostmod_fixes.dll" "$bin/animate.dll" "$bin/dinput8.dll"
+          foreach ($name in 'frostmod','frostserver','mxbcoach','frostmod_fixes','animate') {
             Copy-Item "$bin/$name.dll" "$bin/$name.dlo" -Force
           }
           # Every PE that ships must now verify.
           $signtool = $env:ARTIFACT_SIGNING_SIGNTOOL
           foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
-                         'mxbcoach.dlo','frostmod_fixes.dlo','dinput8.dll') {
+                         'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             $verification = & $signtool verify /pa /tw /v "$bin/$f" 2>&1
             if ($LASTEXITCODE -ne 0) { Write-Error "$bin/$f has no valid timestamped Authenticode signature"; exit 1 }
             $signature = Get-AuthenticodeSignature "$bin/$f"
@@ -126,7 +127,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
-                         'mxbcoach.dlo','frostmod_fixes.dlo','dinput8.dll') {
+                         'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             if (-not (Test-Path "$bin/$f")) { Write-Error "missing $bin/$f"; exit 1 }
             Copy-Item "$bin/$f" dist/
           }
@@ -367,7 +368,7 @@ jobs:
             dist/frostmod.exe dist/frostmod.dll dist/frostmod.dlo dist/Release.zip `
             dist/frostserver.exe dist/frostserver.dll dist/frostserver.dlo dist/FrostServer.zip `
             dist/dinput8.dll dist/FrostServerSetupFix.zip `
-            dist/mxbcoach.dlo dist/frostmod_fixes.dlo dist/FrostModFixes.zip dist/SHA256SUMS --clobber
+            dist/mxbcoach.dlo dist/frostmod_fixes.dlo dist/FrostModFixes.zip dist/animate.dlo dist/SHA256SUMS --clobber
 
       # Mirror the same release (same tag, title, notes, assets) to the public release-only
       # Frostn1/frostmod-releases, so this source repo can go private while every client keeps
@@ -416,3 +417,33 @@ jobs:
           gh release upload $env:TAG --repo $env:MIRROR @assets --clobber
           if ($LASTEXITCODE -ne 0) { Write-Error "couldn't upload assets to $env:MIRROR"; exit 1 }
           Write-Host "Mirrored $env:TAG to https://github.com/$env:MIRROR/releases/tag/$env:TAG"
+
+      # animate.dlo's own release home, Frostn1/animate: riders' animate.dlo asks its releases/latest
+      # for a tag newer than its FROSTMOD_VERSION, so the tag is this release's. Signed and checked
+      # above like every other binary; the plugin checks the signature again before it swaps.
+      # ANIMATE_RELEASE_TOKEN: fine-grained PAT, Contents read/write on Frostn1/animate only. Without
+      # it this step only logs and skips.
+      - name: Publish animate.dlo to Frostn1/animate
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ANIMATE_RELEASE_TOKEN }}
+          REPO: Frostn1/animate
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          if (-not $env:GH_TOKEN) {
+            Write-Host "::warning::ANIMATE_RELEASE_TOKEN not set; animate.dlo not published to $env:REPO."
+            exit 0
+          }
+          gh release view $env:TAG --repo $env:REPO --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            $notes = "animate.dlo from FrostMod $env:TAG, signed by Creste LLC. Source: https://github.com/${{ github.repository }}/releases/tag/$env:TAG"
+            $flags = @('--title', "Animate $env:TAG", '--notes', $notes)
+            if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' } else { $flags += '--latest' }
+            gh release create $env:TAG --repo $env:REPO @flags
+            if ($LASTEXITCODE -ne 0) { Write-Error "couldn't create $env:TAG on $env:REPO"; exit 1 }
+          }
+          gh release upload $env:TAG --repo $env:REPO dist/animate.dlo --clobber
+          if ($LASTEXITCODE -ne 0) { Write-Error "couldn't upload animate.dlo to $env:REPO"; exit 1 }
+          Write-Host "Published animate.dlo to https://github.com/$env:REPO/releases/tag/$env:TAG"

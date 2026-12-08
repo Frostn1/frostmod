@@ -46,6 +46,7 @@ struct Spec {
 struct Config {
     Spec spec[laptimer::kChannels + 1];   // index = channel
     bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
+    bool update = true;   // [plugin] update = off: the rider keeps this animate.dlo as it is
 };
 
 inline bool ParseColour(const std::string& v, Rgba* out) {
@@ -152,18 +153,28 @@ inline void Lines(const std::string& text, std::string* bad, S section, K key) {
     }
 }
 
-/// The ini text: [channel1]..[channel8], each with preset/widget/canvas/units and colours.
+/// The ini text: [channel1]..[channel8], each with preset/widget/canvas/units and colours, and
+/// [plugin], the rider's own settings.
 inline Config Parse(const std::string& text, std::string* bad = nullptr) {
     Config c;
-    int chn = 0;
+    int chn = 0;   // -1: an unknown section, kPlugin: [plugin]
+    constexpr int kPlugin = laptimer::kChannels + 1;
     Lines(text, bad,
           [&](const std::string& s) {
               int n = 0;
-              chn = std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
-              if (chn > 0) c.on[chn] = true;
+              chn = s == "plugin" ? kPlugin
+                  : std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
+              if (chn > 0 && chn != kPlugin) c.on[chn] = true;
               return chn > 0;
           },
-          [&](const std::string& k, const std::string& v, const std::string&) { return chn > 0 && SpecKey(c.spec[chn], k, v); });
+          [&](const std::string& k, const std::string& v, const std::string&) {
+              if (chn == kPlugin) {
+                  if (k != "update" || (v != "on" && v != "off")) return false;
+                  c.update = v == "on";
+                  return true;
+              }
+              return chn > 0 && SpecKey(c.spec[chn], k, v);
+          });
     return c;
 }
 

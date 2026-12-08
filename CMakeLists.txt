@@ -55,6 +55,7 @@ frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
 frostmod_version_rc(ANIMATE_DLL_RC VFT_DLL "animate.dlo" "Animate - live screens on MX Bikes models")
+frostmod_version_rc(TELLUS_DLL_RC VFT_DLL "tellus.dlo" "Tellus - the game's own ruts, lit and coloured, for MX Bikes")
 frostmod_version_rc(FROSTSERVER_EXE_RC VFT_APP "frostserver.exe" "FrostServer standalone - map/link API for MX Bikes")
 frostmod_version_rc(SETUPFIX_DLL_RC VFT_DLL "dinput8.dll" "FrostServer setup fix - beta21f Cheat - Bike Setup fix for MX Bikes dedicated servers")
 # mxbcoach.dlo's spoken cues: one clip per spoken cue kind, in each voice the rider can pick.
@@ -127,7 +128,7 @@ target_include_directories(thorvg PUBLIC "${thorvg_SOURCE_DIR}/inc" "${thorvg_SO
     "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw")
 
 # --- the mod DLL ---------------------------------------------------------------
-add_library(frostmod SHARED src/frostmod.cpp src/ruts.cpp src/coachterrain.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
+add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
 target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxguid)
 # Be explicit about MinHook's headers in case the target doesn't export them.
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
@@ -213,6 +214,17 @@ set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg)
 target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
+
+# --- tellus (the game's own ruts, lit and coloured) ---------------------------------
+# tellus.dlo goes into <MX Bikes>\plugins\ (src/tellus.h). One file, like animate.dlo.
+add_library(tellus SHARED src/tellus.cpp src/coachterrain.cpp
+    "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+    "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
+    ${TELLUS_DLL_RC})
+set_property(TARGET tellus PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_link_libraries(tellus PRIVATE opengl32)
+target_include_directories(tellus PRIVATE "${minhook_SOURCE_DIR}/include")
+set_target_properties(tellus PROPERTIES OUTPUT_NAME "tellus" PREFIX "")
 
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see
@@ -338,8 +350,8 @@ add_executable(dyncam_test tests/dyncam_test.cpp)
 add_test(NAME dyncam COMMAND dyncam_test)
 add_executable(roost_test tests/roost_test.cpp)
 add_test(NAME roost COMMAND roost_test)
-add_executable(ruts_test tests/ruts_test.cpp)
-add_test(NAME ruts COMMAND ruts_test)
+add_executable(tellus_test tests/tellus_test.cpp)
+add_test(NAME tellus COMMAND tellus_test)
 # --- a stack in the log when the game stops presenting frames (src/hangwatch.h) ---
 add_executable(hangwatch_test tests/hangwatch_test.cpp)
 add_test(NAME hangwatch COMMAND hangwatch_test)

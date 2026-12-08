@@ -1,16 +1,16 @@
-// ruts.h - the game's own ruts, drawn so they read: walls lit by the sun, churned dirt in the
-// trench, packed dirt on the line (ruts=1 in frostmod_radar.cfg; off by default).
+// tellus.h - Tellus: the game's own ruts, drawn so they read. Trench walls lit by the sun,
+// churned dirt in the trench, packed dirt on the line. tellus.dlo in <MX Bikes>\plugins.
 //
 // The game already digs the track: each terrain slot carries a rut layer (track +0x7A8, one
 // int32 per heightfield cell, 16.16 fixed in the grid's height units, positive = dug), the
 // physics rides it and the server syncs it. What it does not do is shade it: the terrain
 // shaders light the ground with one per-vertex term and a tiled texture, so a trench the bike
-// sits in reads as a faint dip. This copies that layer once a second into a texture laid over
+// sits in reads as a faint dip. Tellus copies that layer once a second into a texture laid over
 // the terrain (the same gl_TexCoord[0] the game's own terrain mask uses), and the terrain
 // fragment shaders get a few lines appended that light the trench walls from the layer's slope
 // and darken the dug dirt. Nothing is written into the game; the geometry stays the game's.
 //
-// Pure C++ here (tests/ruts_test.cpp); the in-process part is ruts.cpp.
+// Pure C++ here (tests/tellus_test.cpp); the plugin is tellus.cpp.
 #pragma once
 
 #include <algorithm>
@@ -21,29 +21,34 @@
 #include <string>
 #include <vector>
 
-namespace ruts {
+namespace tellus {
 
+// tellus.ini beside the plugin, re-read while the game runs.
 struct Config {
-    bool on = false;
-    bool debug = false;   // paint dug ground red, raised green: checks the layer sits on the track
-    int  orient = 0;      // bit 0 mirror columns, bit 1 mirror rows, bit 2 swap: texel <- cell
-    bool operator==(const Config& o) const { return on == o.on && debug == o.debug && orient == o.orient; }
+    bool show = true;     // show=0: the game's own ground, for an A/B in one session
+    bool debug = false;   // debug=1: dug ground red, raised green (read at game start only)
+    int  orient = 0;      // orient=0..7: bit 0 mirror columns, bit 1 mirror rows, bit 2 swap
 };
 
-inline bool ParseCfgLine(const char* line, Config& c) {
-    if (!line || std::strncmp(line, "ruts", 4) != 0) return false;
-    int v;
-    if (std::sscanf(line, "rutsdebug=%d", &v) == 1) c.debug = v == 1;
-    else if (std::sscanf(line, "rutsorient=%d", &v) == 1) c.orient = v & 7;
-    else if (std::sscanf(line, "ruts=%d", &v) == 1) c.on = v == 1;
-    else return false;
-    return true;
+inline Config ParseIni(const std::string& text) {
+    Config c;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = text.substr(at, end - at);
+        at = end + 1;
+        int v;
+        if (std::sscanf(line.c_str(), "show=%d", &v) == 1) c.show = v != 0;
+        else if (std::sscanf(line.c_str(), "debug=%d", &v) == 1) c.debug = v == 1;
+        else if (std::sscanf(line.c_str(), "orient=%d", &v) == 1) c.orient = v & 7;
+    }
+    return c;
 }
 
 // The game's terrain fragment shaders (the ones that sample the whole-terrain `mask` at
 // gl_TexCoord[0].st), as mxbikes.exe beta21e passes them: FNV-1a 64 and length, like
-// shaderup's table. 023 and 024 are also in shaderup's table; the rut lines go on after its
-// rewrite.
+// shaderup's table.
 struct Terrain { uint64_t hash; uint32_t len; };
 inline const Terrain* TerrainTable(size_t* n) {
     static const Terrain t[] = {
@@ -107,16 +112,17 @@ inline uint8_t Byte(float v01) { return uint8_t(std::lround(std::clamp(v01, 0.0f
 
 // One cell of the layer as the texture holds it: R, G the depth's slope along world x and z,
 // B the depth, A how worn (0 untouched: the shader leaves those pixels alone).
-// `m` is metres per layer unit; `dx`, `dz` cell size in metres; `zSign` -1 when rows run -z.
+// `m` is metres per layer unit; `dx`, `dz` cell size in metres. Columns run +x and rows +z (fitted
+// against a ridden line on Hawkstone: the dug cells sit under it only that way round).
 inline void EncodeCell(const int32_t* dfm, int cols, int rows, int c, int r, float m, float dx, float dz,
-                       float zSign, uint8_t* out) {
+                       uint8_t* out) {
     auto at = [&](int cc, int rr) {
         cc = std::clamp(cc, 0, cols - 1), rr = std::clamp(rr, 0, rows - 1);
         return float(dfm[size_t(rr) * cols + cc]) * m;
     };
     const float d  = at(c, r);
     const float gx = (at(c + 1, r) - at(c - 1, r)) / (2.0f * dx);
-    const float gz = zSign * (at(c, r + 1) - at(c, r - 1)) / (2.0f * dz);
+    const float gz = (at(c, r + 1) - at(c, r - 1)) / (2.0f * dz);
     float wear = 0;   // a cell next to a dug one is worn too, so the edge of a rut is not cut off
     for (int k = -1; k <= 1; ++k)
         for (int j = -1; j <= 1; ++j) wear = (std::max)(wear, std::fabs(at(c + j, r + k)));
@@ -141,12 +147,4 @@ inline void TexelFor(int orient, int c, int r, int n, int& tc, int& tr) {
     if (orient & 4) std::swap(tc, tr);
 }
 
-// In the game's process (ruts.cpp). Start reads the layer from a worker thread; RenderTick runs on
-// the render thread with the context current, and before any patched program draws.
-void Start(const Config& c, void (*log)(const char*));
-void SetOrient(int orient);
-void SetShown(bool shown);   // ruts=0 on disk mid-session: the game's own ground, for an A/B
-void Stop(bool canBlock);
-void RenderTick(void(__stdcall* activeTex)(unsigned));
-
-}  // namespace ruts
+}  // namespace tellus

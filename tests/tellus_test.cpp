@@ -1,9 +1,9 @@
-#include "../src/ruts.h"
+#include "../src/tellus.h"
 #include <cstdio>
 
 static int failures;
 #define CHECK(x, ...) do { if (!(x)) { ++failures; std::printf("FAIL %d: ", __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
-using namespace ruts;
+using namespace tellus;
 
 static void Patching() {
     std::string s = "#version 110\nuniform sampler2D mask;void main(){gl_FragColor=vec4(1.0);}";
@@ -21,9 +21,9 @@ static void Encoding() {
     int32_t dfm[n * n] = {};
     for (int r = 0; r < n; ++r) for (int c = 3; c <= 5; ++c) dfm[r * n + c] = c == 4 ? 100 : 50;
     uint8_t mid[4], wall[4], far[4];
-    EncodeCell(dfm, n, n, 4, 4, 0.001f, 0.25f, 0.25f, 1.0f, mid);
-    EncodeCell(dfm, n, n, 3, 4, 0.001f, 0.25f, 0.25f, 1.0f, wall);
-    EncodeCell(dfm, n, n, 0, 4, 0.001f, 0.25f, 0.25f, 1.0f, far);
+    EncodeCell(dfm, n, n, 4, 4, 0.001f, 0.25f, 0.25f, mid);
+    EncodeCell(dfm, n, n, 3, 4, 0.001f, 0.25f, 0.25f, wall);
+    EncodeCell(dfm, n, n, 0, 4, 0.001f, 0.25f, 0.25f, far);
     CHECK(mid[2] > 128 + 20, "dug cell not stored deeper than flat (%d)", mid[2]);
     CHECK(wall[0] > 128 && mid[0] == 128, "wall slope along x wrong (wall %d, middle %d)", wall[0], mid[0]);
     CHECK(far[3] == 0 && wall[3] == 255, "wear wrong (far %d, wall %d)", far[3], wall[3]);
@@ -42,11 +42,18 @@ static void Orientation() {
     }
 }
 
+static void Ini() {
+    const Config c = ParseIni("; comment\r\nshow=0\r\norient=5\r\n");
+    CHECK(!c.show && c.orient == 5 && !c.debug, "tellus.ini not read (show %d orient %d)", c.show, c.orient);
+    CHECK(ParseIni("").show, "no ini hides the ruts");
+}
+
 int main() {
+    Ini();
     Patching();
     Encoding();
     Orientation();
     if (failures) { std::printf("%d failure(s)\n", failures); return 1; }
-    std::printf("ruts: all passed\n");
+    std::printf("tellus: all passed\n");
     return 0;
 }

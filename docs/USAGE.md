@@ -86,6 +86,14 @@ F-key per feature.
 | `0` | Rebuild riders (load new gear models) |
 | `K` | Change menu key (see below) |
 | `C` | Camera — the dynamic first-person camera: position, FOV, movement, look and OpenTrack (see below) |
+| `R` | Roost and dust — toggle wheel roost, dust, landing and crash dirt (off by default) |
+
+Roost uses the live wheel and rider telemetry for your bike and nearby riders; it does not
+change track, bike or game files. Its `frostmod_radar.cfg` keys are `roost=`, `roostamt=`
+(clods and spray, 0..2), `roostdust=` (0..2), `roostcrash=`, `roostothers=`, `roostmax=`
+(500..6000 particles), `roostback=`/`roostdown=` (contact offsets, metres), and
+`roostdebug=`. Defaults are off, strengths 1, crash and other riders on, 2000 particles,
+0.72 m back and 0.2 m down.
 
 #### The dynamic first-person camera
 
@@ -109,10 +117,11 @@ back.
 | Look with | Off, the right stick, or the mouse while the right button is held |
 | Look range | How far the look turns |
 | OpenTrack | Your head moves the view (see "Head tracking with OpenTrack" below) |
+| Goggle / visor | Off, a rounded goggle lens and foam edge, or a lightly tinted visor |
 
 In `frostmod_radar.cfg` these are `camon=`, `camx=`/`camy=`/`camz=` (metres), `campitch=`,
 `camfov=`, `camsteer=`, `camlean=`, `camsmooth=`, `cammotion=`, `camlook=` (0/1/2),
-`camlookdeg=`, `camopentrack=` and `camotport=`.
+`camlookdeg=`, `camopentrack=`, `camotport=` and `camgoggle=` (0 off, 1 goggle, 2 visor).
 
 #### Head tracking with OpenTrack
 

@@ -218,6 +218,7 @@ static void SessionClear() {
 #include "displayinput.h" // the mouse and keys on that screen, to MXB App
 #include "coachline.h"  // the game's camera from its GL matrices (MXB Coach's, shared)
 #include "dyncam.h"     // camon=1: the dynamic first-person camera (F8 > C, MXB App's Camera section)
+#include "roost.h"
 #include <Xinput.h>     // XINPUT_STATE (the camera's right-stick look; xinput is loaded at run time)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
@@ -4356,6 +4357,7 @@ static bool     g_radHaveMe = false;
 static float    g_radMeX = 0, g_radMeY = 0, g_radMeZ = 0;   // from RunTelemetry
 static int      g_radN = 0;
 static RadRider g_radRiders[64];             // from RaceTrackPosition
+static ULONGLONG g_radStampMs = 0;
 struct RadEntry { int raceNum; int numLaps; char name[24]; };
 static int      g_radNEntries = 0;
 static RadEntry g_radEntries[64];            // from RaceAddEntry / RaceClassification
@@ -4400,6 +4402,7 @@ static void RadStoreTrackPositions(int n, const void* arr, int elem) {
         r.crashed = (g_abi->tp_crashed >= 0 && elem >= g_abi->tp_crashed + (int)sizeof(int))
                     ? *(const int*)(p + g_abi->tp_crashed) : 0;
     }
+    g_radStampMs = GetTickCount64();
 }
 static void RadAddEntry(const void* d, int size) {
     if (!d || size < (int)sizeof(sdk::RaceAddEntry)) return;
@@ -4829,6 +4832,7 @@ static shaderup::Config  g_suCfg;
 // camon=, camx=, ... (DYNAMIC CAMERA section, src/dyncam.h). Read at load, then re-read when
 // MXB App changes the file; F8 > C changes it live. Render thread after load.
 static dyncam::Config    g_camCfg;
+static roost::Config     g_roostCfg;
 // shaderkey=: the live A/B key (upgraded <-> the game's own shading). Ctrl+Shift+S unless set.
 static frostmod::hotkey::Hotkey SuDefaultKey() {
     frostmod::hotkey::Hotkey k; k.vk = 'S'; k.ctrl = true; k.shift = true; return k;
@@ -4909,6 +4913,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     fputs(shaderup::CfgLines(g_suCfg).c_str(), f);
     fputs(floatscreen::CfgLines(g_scr).c_str(), f);
     fputs(dyncam::CfgLines(g_camCfg).c_str(), f);
+    fputs(roost::CfgLines(g_roostCfg).c_str(), f);
     if (frostmod::hotkey::Unpack(g_suKey.load()) != SuDefaultKey()) {
         char sk[48]; frostmod::hotkey::Format(frostmod::hotkey::Unpack(g_suKey.load()), sk, sizeof(sk));
         fprintf(f, "shaderkey=%s\n", sk);
@@ -4923,6 +4928,7 @@ static void LoadOverlaySettings() {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
         else if (dyncam::ParseCfgLine(line, g_camCfg)) {}
+        else if (roost::ParseCfgLine(line, g_roostCfg)) {}
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store((int)petride::CornerFromCfg(v));
         else if (sscanf_s(line, "petbike=%d", &v) == 1) g_petBike.store((int)pip3d::MountFromCfg(v));
         else if (petride::ParseLookLine(line, g_petLook)) {}
@@ -5097,6 +5103,240 @@ static void SessionPublish() {
 // is written. Off, or in any other view, every hook is a compare and a jump.
 // ===========================================================================
 static std::atomic<bool> g_camOpen{false};   // the F8 > C panel
+namespace camfp { extern bool fp; }
+
+// ===========================================================================
+// ROOST: telemetry-driven dirt in the world pass. The camera hooks below own the
+// fixed-function seam, so this never installs a second hook on an OpenGL entry point.
+namespace roostgl {
+using UseProgram_t = void(APIENTRY*)(GLuint);
+using GenBuffers_t = void(APIENTRY*)(GLsizei, GLuint*);
+using BindBuffer_t = void(APIENTRY*)(GLenum, GLuint);
+using BufferData_t = void(APIENTRY*)(GLenum, ptrdiff_t, const void*, GLenum);
+using MapBuffer_t = void*(APIENTRY*)(GLenum, GLenum);
+using UnmapBuffer_t = GLboolean(APIENTRY*)(GLenum);
+using GenQueries_t = void(APIENTRY*)(GLsizei, GLuint*);
+using BeginQuery_t = void(APIENTRY*)(GLenum, GLuint);
+using EndQuery_t = void(APIENTRY*)(GLenum);
+using GetQuery_t = void(APIENTRY*)(GLuint, GLenum, GLuint*);
+using ActiveTexture_t = void(APIENTRY*)(GLenum);
+
+static roost::Sim sim(0x46524f53u);
+static roost::Bike bike;
+static bool haveBike = false, drawn = false;
+static coachline::ModelviewPick view;
+static std::vector<roost::Vertex> vertices;
+static GLuint atlas = 0, goggle = 0, pbo[2] = {}, query[2] = {};
+static bool pboPending[2] = {};
+static int goggleW = 0, goggleH = 0, goggleMode = 0, pboWrite = 0, queryWrite = 0;
+static bool glTried = false;
+static UseProgram_t useProgram = nullptr;
+static GenBuffers_t genBuffers = nullptr;
+static BindBuffer_t bindBuffer = nullptr;
+static BufferData_t bufferData = nullptr;
+static MapBuffer_t mapBuffer = nullptr;
+static UnmapBuffer_t unmapBuffer = nullptr;
+static GenQueries_t genQueries = nullptr;
+static BeginQuery_t beginQuery = nullptr;
+static EndQuery_t endQuery = nullptr;
+static GetQuery_t getQuery = nullptr;
+static ActiveTexture_t activeTexture = nullptr, clientActiveTexture = nullptr;
+static roost::Colour groundColour;
+static bool haveColour = false;
+static ULONGLONG lastRiders = 0, reportAt = 0, debugAt = 0;
+static LARGE_INTEGER lastQpc = {};
+static double cpuSum = 0, gpuSum = 0;
+static unsigned perfFrames = 0, colourFrame = 0;
+
+static void GlInit() {
+    if (glTried) return;
+    glTried = true;
+    useProgram = (UseProgram_t)wglGetProcAddress("glUseProgram");
+    genBuffers = (GenBuffers_t)wglGetProcAddress("glGenBuffers");
+    bindBuffer = (BindBuffer_t)wglGetProcAddress("glBindBuffer");
+    bufferData = (BufferData_t)wglGetProcAddress("glBufferData");
+    mapBuffer = (MapBuffer_t)wglGetProcAddress("glMapBuffer");
+    unmapBuffer = (UnmapBuffer_t)wglGetProcAddress("glUnmapBuffer");
+    genQueries = (GenQueries_t)wglGetProcAddress("glGenQueries");
+    beginQuery = (BeginQuery_t)wglGetProcAddress("glBeginQuery");
+    endQuery = (EndQuery_t)wglGetProcAddress("glEndQuery");
+    getQuery = (GetQuery_t)wglGetProcAddress("glGetQueryObjectuiv");
+    activeTexture = (ActiveTexture_t)wglGetProcAddress("glActiveTexture");
+    clientActiveTexture = (ActiveTexture_t)wglGetProcAddress("glClientActiveTexture");
+    vertices.reserve(6000 * 4);
+    if (genBuffers && bindBuffer && bufferData && mapBuffer && unmapBuffer) {
+        genBuffers(2, pbo);
+        GLint old = 0; glGetIntegerv(0x88ED /*PIXEL_PACK_BUFFER_BINDING*/, &old);
+        for (GLuint id : pbo) { bindBuffer(0x88EB /*PIXEL_PACK_BUFFER*/, id); bufferData(0x88EB, 68, nullptr, 0x88E1 /*STREAM_READ*/); }
+        bindBuffer(0x88EB, (GLuint)old);
+    }
+    if (genQueries && beginQuery && endQuery && getQuery) genQueries(2, query);
+}
+
+static void MakeAtlas() {
+    if (atlas) return;
+    GLint oldActive = 0, oldTexture = 0; glGetIntegerv(0x84E0 /*ACTIVE_TEXTURE*/, &oldActive); if (activeTexture) activeTexture(0x84C0 /*TEXTURE0*/); glGetIntegerv(0x8069 /*TEXTURE_BINDING_2D*/, &oldTexture);
+    std::vector<unsigned char> px(128 * 128 * 4, 255);
+    for (int y = 0; y < 128; ++y) for (int x = 0; x < 128; ++x) {
+        const int cellX = x / 64, cellY = y / 64, lx = x & 63, ly = y & 63;
+        const float dx = (lx - 31.5f) / 31.5f, dy = (ly - 31.5f) / 31.5f, r = std::sqrt(dx * dx + dy * dy);
+        float a;
+        if (cellX == 0 && cellY == 0) { const float t = std::atan2(dy, dx), edge = .8f + .12f * std::sin(3 * t + 2) + .08f * std::sin(5 * t); a = std::pow(roost::Clamp(1 - r / edge, 0.0f, 1.0f), 1.8f) * .8f; }
+        else if (cellX == 0 && cellY == 1) a = std::exp(-dy * dy * 18) * roost::Clamp(1 - std::fabs(dx), 0.0f, 1.0f);
+        else if (cellY == 0) { const float t = std::atan2(dy, dx); a = roost::Clamp((.72f + .12f * std::sin(3 * t) + .06f * std::sin(7 * t + 1) - r) * 10, 0.0f, 1.0f); }
+        else {   // a few chunks thrown together
+            static const float c[5][3] = {{-.2f, -.1f, .42f}, {.28f, -.22f, .3f}, {.12f, .3f, .28f}, {-.45f, .35f, .12f}, {.55f, .3f, .1f}};
+            const float wobble = .05f * std::sin(dx * 9 + dy * 4) + .04f * std::sin(dy * 11 - dx * 3);
+            a = 0; for (const auto& k : c) { const float d = std::sqrt((dx - k[0]) * (dx - k[0]) + (dy - k[1]) * (dy - k[1])); a = (std::max)(a, roost::Clamp((k[2] + wobble - d) * 14, 0.0f, 1.0f)); }
+        }
+        if (cellX == 1) {   // clods: lit from above so they read as lumps, not flat cut-outs
+            const float shade = roost::Clamp(.75f - .35f * (dx + dy) + .06f * std::sin(dx * 5 + dy * 3), .35f, 1.0f);
+            px[(y * 128 + x) * 4] = px[(y * 128 + x) * 4 + 1] = px[(y * 128 + x) * 4 + 2] = (unsigned char)(shade * 255);
+        }
+        px[(y * 128 + x) * 4 + 3] = (unsigned char)(a * 255);
+    }
+    glGenTextures(1, &atlas); glBindTexture(GL_TEXTURE_2D, atlas);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, 0x8191 /*GENERATE_MIPMAP*/, GL_TRUE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 128, 128, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    glBindTexture(GL_TEXTURE_2D, (GLuint)oldTexture); if (activeTexture) activeTexture((GLenum)oldActive);
+}
+
+static void DrawVertices() {
+    if (vertices.empty()) return;
+    GLint program = 0, array = 0, oldActive = 0, oldClientActive = 0;
+    glGetIntegerv(0x8B8D /*CURRENT_PROGRAM*/, &program); glGetIntegerv(0x8894 /*ARRAY_BUFFER_BINDING*/, &array); glGetIntegerv(0x84E0, &oldActive); glGetIntegerv(0x84E1 /*CLIENT_ACTIVE_TEXTURE*/, &oldClientActive);
+    glPushAttrib(GL_ALL_ATTRIB_BITS); glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
+    if (useProgram) useProgram(0); if (activeTexture) activeTexture(0x84C0); if (clientActiveTexture) clientActiveTexture(0x84C0); if (bindBuffer) bindBuffer(0x8892 /*ARRAY_BUFFER*/, 0);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(GL_FALSE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glDisable(GL_ALPHA_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_SCISSOR_TEST);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDisable(GL_TEXTURE_GEN_S); glDisable(GL_TEXTURE_GEN_T);
+    glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_CULL_FACE); glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, atlas);
+    glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_TEXTURE_COORD_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+    const char* p = (const char*)vertices.data();
+    glVertexPointer(3, GL_FLOAT, sizeof(roost::Vertex), p);
+    glTexCoordPointer(2, GL_FLOAT, sizeof(roost::Vertex), p + 3 * sizeof(float));
+    glColorPointer(4, GL_FLOAT, sizeof(roost::Vertex), p + 5 * sizeof(float));
+    glDrawArrays(GL_QUADS, 0, (GLsizei)vertices.size());
+    glPopClientAttrib(); glPopAttrib();
+    if (bindBuffer) bindBuffer(0x8892, (GLuint)array); if (clientActiveTexture) clientActiveTexture((GLenum)oldClientActive); if (activeTexture) activeTexture((GLenum)oldActive); if (useProgram) useProgram((GLuint)program);
+}
+
+static void MakeGoggle(int mode, int w, int h) {
+    const int tw = (std::max)(1, w / 4), th = (std::max)(1, h / 4);
+    if (goggle && goggleW == tw && goggleH == th && goggleMode == mode) return;
+    GLint oldActive = 0, oldTexture = 0; glGetIntegerv(0x84E0 /*ACTIVE_TEXTURE*/, &oldActive); if (activeTexture) activeTexture(0x84C0); glGetIntegerv(0x8069 /*TEXTURE_BINDING_2D*/, &oldTexture);
+    if (!goggle) glGenTextures(1, &goggle); goggleW = tw; goggleH = th; goggleMode = mode;
+    std::vector<unsigned char> px((size_t)tw * th * 4);
+    for (int y = 0; y < th; ++y) for (int x = 0; x < tw; ++x) {
+        const float nx = (x + .5f) / tw, ny = (y + .5f) / th; float a = mode == 2 ? .04f : .05f;
+        unsigned char r = mode == 2 ? 110 : 150, g = mode == 2 ? 110 : 120, b = mode == 2 ? 110 : 80;
+        if (mode == 2) { if (ny > .98f) a = .8f * (ny - .98f) / .02f; }
+        else {
+            const float rx = std::fabs(nx - .5f) - .44f, ry = std::fabs(ny - .5f) - .38f;
+            const float outside = std::sqrt((std::max)(rx, 0.0f) * (std::max)(rx, 0.0f) + (std::max)(ry, 0.0f) * (std::max)(ry, 0.0f)) + (std::min)((std::max)(rx, ry), 0.0f) - .09f;
+            const float nose = roost::Clamp((.11f * (1 - ny / .16f) - std::fabs(nx - .5f)) / .012f, 0.0f, 1.0f);
+            if (outside > 0) r = g = b = 0, a = 1; else if (outside > -.04f) r = g = b = 8, a = .75f * (outside + .04f) / .04f;
+            if (nose > 0) r = g = b = 0, a = (std::max)(a, nose);
+        }
+        size_t i = ((size_t)y * tw + x) * 4; px[i] = r; px[i+1] = g; px[i+2] = b; px[i+3] = (unsigned char)(roost::Clamp(a,0.0f,1.0f)*255);
+    }
+    glBindTexture(GL_TEXTURE_2D, goggle); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+    glBindTexture(GL_TEXTURE_2D, (GLuint)oldTexture); if (activeTexture) activeTexture((GLenum)oldActive);
+}
+
+static void DrawGoggle(int mode, int w, int h) {
+    MakeGoggle(mode, w, h); GLint program = 0, oldActive = 0; glGetIntegerv(0x8B8D, &program); glGetIntegerv(0x84E0, &oldActive);
+    glPushAttrib(GL_ALL_ATTRIB_BITS); if (useProgram) useProgram(0); if (activeTexture) activeTexture(0x84C0);
+    glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, goggle);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glBegin(GL_QUADS); glTexCoord2f(0,0); glVertex2f(-1,-1); glTexCoord2f(1,0); glVertex2f(1,-1); glTexCoord2f(1,1); glVertex2f(1,1); glTexCoord2f(0,1); glVertex2f(-1,1); glEnd();
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glPopAttrib(); if (activeTexture) activeTexture((GLenum)oldActive); if (useProgram) useProgram((GLuint)program);
+}
+
+// The ground just behind the rear wheel, read back a frame late (never a stall), tints the dirt.
+// A read whose depth is well nearer than that ground point saw the bike, the rider or a wall: skipped.
+static float groundEyeZ[2];
+static void ReadGround(const coachline::Mat4& v, int vp[4], float dt) {
+    if (!pbo[0]) return;
+    GLint old = 0; glGetIntegerv(0x88ED, &old); const int read = 1 - pboWrite;
+    GLfloat p[16]; glGetFloatv(GL_PROJECTION_MATRIX, p);
+    bindBuffer(0x88EB, pbo[read]);
+    if (pboPending[read]) if (void* mapped = mapBuffer(0x88EB, 0x88B8 /*READ_ONLY*/)) {
+        const unsigned char* q = (const unsigned char*)mapped; float r = 0, g = 0, b = 0, depth = 1;
+        for (int i = 0; i < 16; ++i) r += q[i*4], g += q[i*4+1], b += q[i*4+2];
+        std::memcpy(&depth, q + 64, 4);
+        unmapBuffer(0x88EB); pboPending[read] = false;
+        const float eyeZ = std::fabs(p[14] / (p[11] * (2 * depth - 1) - p[10]));
+        if (eyeZ > groundEyeZ[read] * .85f) {
+            roost::Colour sample{r/4080.0f, g/4080.0f, b/4080.0f};
+            const float lum = .2126f*sample.r + .7152f*sample.g + .0722f*sample.b, target = roost::Clamp(lum, .15f, .7f);
+            if (lum > .001f) sample.r *= target/lum, sample.g *= target/lum, sample.b *= target/lum;
+            const float a = haveColour ? 1 - std::exp(-dt/.5f) : 1;
+            groundColour.r += (sample.r-groundColour.r)*a; groundColour.g += (sample.g-groundColour.g)*a; groundColour.b += (sample.b-groundColour.b)*a; haveColour = true;
+        }
+    }
+    if ((colourFrame++ % 6) == 0 && haveBike) {
+        const roost::Vec3 f = roost::Normal({bike.velocity.x, 0, bike.velocity.z});
+        const roost::Vec3 c = bike.pos - f*(g_roostCfg.back + 1.2f) + roost::Vec3{0, -g_roostCfg.down, 0}; float e[4], clip[4];
+        const float wv[4] = {c.x, c.y, c.z, 1}; for (int row = 0; row < 4; ++row) e[row] = v.m[row]*wv[0] + v.m[4+row]*wv[1] + v.m[8+row]*wv[2] + v.m[12+row];
+        for (int row = 0; row < 4; ++row) clip[row] = p[row]*e[0] + p[4+row]*e[1] + p[8+row]*e[2] + p[12+row]*e[3];
+        if (clip[3] > 0) { const int x = vp[0] + int((clip[0]/clip[3]*.5f + .5f)*vp[2]) - 2, y = vp[1] + int((clip[1]/clip[3]*.5f + .5f)*vp[3]) - 2;
+            if (x >= vp[0] && y >= vp[1] && x + 4 <= vp[0] + vp[2] && y + 4 <= vp[1] + vp[3]) {
+                bindBuffer(0x88EB, pbo[pboWrite]); glReadPixels(x, y, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                glReadPixels(x + 2, y + 2, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, (void*)64);
+                groundEyeZ[pboWrite] = std::fabs(e[2]); pboPending[pboWrite] = true; pboWrite = read; }
+        }
+    }
+    bindBuffer(0x88EB, (GLuint)old);
+}
+
+void Offer(const GLfloat* m) {
+    if (!m || !haveBike) return; coachline::Mat4 a; std::memcpy(a.m,m,sizeof(a.m));
+    coachline::ModelviewOffer(view,a,bike.pos.x,bike.pos.y,bike.pos.z,0);
+}
+
+void Seam(int vp[4]) {
+    if (drawn) return;
+    drawn = true; GlInit(); LARGE_INTEGER q,f; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f);
+    float dt = lastQpc.QuadPart ? float(double(q.QuadPart-lastQpc.QuadPart)/f.QuadPart) : 1/60.0f; lastQpc=q;
+    sim.SetConfig(g_roostCfg);
+    if (g_roostCfg.on) {
+        const roost::Colour colour = haveColour ? groundColour : roost::Colour{};
+        if (haveBike) {
+        sim.EmitOwn(bike,dt,colour);
+        RadRider riders[64]; int nr=0; ULONGLONG stamp=0; float mx=0,my=0,mz=0;
+        { std::lock_guard<std::mutex> lk(g_radMutex); nr=g_radN; std::memcpy(riders,g_radRiders,sizeof(RadRider)*nr); stamp=g_radStampMs; mx=g_radMeX;my=g_radMeY;mz=g_radMeZ; }
+        if (g_roostCfg.others && stamp && stamp != lastRiders) { lastRiders=stamp; int me=-1; float nearest=1e30f;
+            for(int i=0;i<nr;++i){float dx=riders[i].x-mx,dy=riders[i].y-my,dz=riders[i].z-mz,d=dx*dx+dy*dy+dz*dz;if(d<nearest)nearest=d,me=i;}
+            for(int i=0;i<nr;++i) if(i!=me){float dx=riders[i].x-bike.pos.x,dy=riders[i].y-bike.pos.y,dz=riders[i].z-bike.pos.z;if(dx*dx+dy*dy+dz*dz<=14400) sim.EmitOther(riders[i].raceNum,{riders[i].x,riders[i].y,riders[i].z},riders[i].crashed!=0,stamp/1000.0f,colour);}
+        }
+        }
+        sim.Update(dt);
+        if (view.ok) { float cx,cy,cz; coachline::CameraPos(view.view,cx,cy,cz);
+        vertices.clear(); sim.Build({view.view.m[0],view.view.m[4],view.view.m[8]},{view.view.m[1],view.view.m[5],view.view.m[9]},{cx,cy,cz},vertices);
+        MakeAtlas();
+        // glLoadMatrixf is hooked: through it the camera offset would be applied to the view a second time.
+        glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity(); glMultMatrixf(view.view.m);
+        if(query[queryWrite]) beginQuery(0x88BF /*TIME_ELAPSED*/,query[queryWrite]); DrawVertices(); if(query[queryWrite]) endQuery(0x88BF); glPopMatrix();
+        if(query[1-queryWrite]) { GLuint ready=0; getQuery(query[1-queryWrite],0x8867 /*RESULT_AVAILABLE*/,&ready); if(ready){GLuint ns=0;getQuery(query[1-queryWrite],0x8866 /*RESULT*/,&ns);gpuSum+=ns/1e6;} } queryWrite=1-queryWrite;
+        ReadGround(view.view,vp,dt); }
+    }
+    if (g_camCfg.on && g_camCfg.goggle && camfp::fp) DrawGoggle(g_camCfg.goggle,vp[2],vp[3]);
+    LARGE_INTEGER end; QueryPerformanceCounter(&end); cpuSum += double(end.QuadPart-q.QuadPart)*1000/f.QuadPart; ++perfFrames;
+    const ULONGLONG now=GetTickCount64(); if(!reportAt)reportAt=now+5000; if(g_roostCfg.on&&now>=reportAt){Log("[roost] particles %zu cpu %.3f ms gpu %.3f ms (5 s mean)",sim.count(),perfFrames?cpuSum/perfFrames:0,perfFrames?gpuSum/perfFrames:0);reportAt=now+5000;cpuSum=gpuSum=0;perfFrames=0;}
+    if(g_roostCfg.debug&&now>=debugAt){debugAt=now+1000;roost::Vec3 fwd=roost::Normal({bike.velocity.x,0,bike.velocity.z});float fs=roost::Dot(bike.velocity,fwd);auto e=sim.emitted();float cx=0,cy=0,cz=0; if(view.ok) coachline::CameraPos(view.view,cx,cy,cz); Log("[roost] throttle %.2f wheels %.2f/%.2f materials %d/%d forward %.2f slip %.2f emitted %u/%u/%u colour %.2f %.2f %.2f axis %s | view %d cam %.1f %.1f %.1f bike %.1f %.1f %.1f alive %zu",bike.throttle,bike.wheelFront,bike.wheelRear,bike.materialFront,bike.materialRear,fs,bike.wheelRear-fs,e.clod,e.spray,e.dust,groundColour.r,groundColour.g,groundColour.b,sim.forwardAxisName(),(int)view.ok,cx,cy,cz,bike.pos.x,bike.pos.y,bike.pos.z,sim.count());sim.ClearEmitted();}
+    glMatrixMode(GL_PROJECTION);
+}
+
+void SetBike(const roost::Bike& b, bool fresh) { bike=b; haveBike=fresh; }
+void Swap() { drawn = false; view = coachline::ModelviewPick{}; }
+} // namespace roostgl
+
 namespace camfp {
 using Mode_t     = void(APIENTRY*)(GLenum);
 using Loadf_t    = void(APIENTRY*)(const GLfloat*);
@@ -5115,7 +5355,7 @@ bool  tried = false, hooked = false;
 DWORD thread = 0;               // the thread that presents frames
 // The pass, followed on the render thread only.
 GLenum mode = GL_MODELVIEW;
-struct Pass { bool world = false, flip = false; };
+struct Pass { bool world = false, flip = false; unsigned start = 0; };   // start: nLoads when the pass began
 Pass   pass;
 Pass   stack[16];
 int    depth = 0;
@@ -5133,6 +5373,8 @@ unsigned nLoads = 0, nMoved = 0;
 // The telemetry, from the game's data thread.
 std::mutex      mtx;
 dyncam::Bike    bike;
+roost::Bike     roostBike;
+bool            haveRoostBike = false;
 ULONGLONG       bikeMs = 0;
 dyncam::Rig     rig;
 dyncam::Pose    pose;
@@ -5145,7 +5387,17 @@ void APIENTRY hkMode(GLenum m) {
     oMode(m);
 }
 void APIENTRY hkIdentity() {
-    if (mode == GL_PROJECTION && Mine()) pass = Pass{};
+    if (mode == GL_PROJECTION && Mine()) {
+        // Reset first: the seam's own drawing loads identities on GL_PROJECTION too.
+        // The sky is a world pass of its own (a few loads) drawn before the scene: only the scene's end is the seam.
+        const bool ended = pass.world && nLoads - pass.start >= 50;
+        pass = Pass{};
+        if ((g_roostCfg.on || (g_camCfg.on && g_camCfg.goggle)) && ended) {
+            GLint fbo = -1, vp[4] = {}; glGetIntegerv(0x8CA6 /*FRAMEBUFFER_BINDING*/, &fbo); glGetIntegerv(GL_VIEWPORT, vp);
+            RECT rc = {}; HWND wnd = WindowFromDC(wglGetCurrentDC());
+            if (fbo == 0 && wnd && GetClientRect(wnd, &rc) && vp[2] >= (rc.right - rc.left) * .9f) { roostgl::Seam(vp); }
+        }
+    }
     oIdentity();
 }
 void APIENTRY hkPush() {
@@ -5161,6 +5413,7 @@ void APIENTRY hkFrustum(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble
         const double w = r - l, h = t - b;
         pass.world = h != 0 && std::fabs(std::fabs(w / h) - 1) > 0.05;
         pass.flip  = false;
+        pass.start = nLoads;
         if (pass.world && apply && fov > 0) dyncam::WidenFrustum(l, r, b, t, n, fov);
     }
     oFrustum(l, r, b, t, n, f);
@@ -5189,6 +5442,7 @@ inline const GLfloat* Load(const GLfloat* m, GLfloat* out) {
         bool flip = false;
         pass.world = dyncam::WorldProjection(m, &flip);
         pass.flip  = flip;
+        pass.start = nLoads;
         return m;
     }
     if (mode != GL_MODELVIEW || !pass.world) return m;
@@ -5197,10 +5451,10 @@ inline const GLfloat* Load(const GLfloat* m, GLfloat* out) {
         const float e = dyncam::EyeToBike(m, bikeGl);
         if (e < minEye) minEye = e;
     }
-    if (!apply) return m;
-    dyncam::Mul(pass.flip ? dFlip : dNo, m, out);
-    ++nMoved;
-    return out;
+    const GLfloat* loaded = m;
+    if (apply) { dyncam::Mul(pass.flip ? dFlip : dNo, m, out); ++nMoved; loaded = out; }
+    roostgl::Offer(loaded);
+    return loaded;
 }
 void APIENTRY hkLoadf(const GLfloat* m) {
     GLfloat t[16];
@@ -5415,9 +5669,12 @@ void LookInput(const dyncam::Config& c, float* lx, float* ly) {
 /// RunTelemetry: the bike as the game reports it.
 static void CamTelemetry(const void* data, int size) {
     dyncam::Bike b;
-    if (!dyncam::ReadBike(data, size, &b)) return;
+    roost::Bike rb;
+    if (!dyncam::ReadBike(data, size, &b) || !roost::ReadBike(data, size, &rb)) return;
     std::lock_guard<std::mutex> lk(camfp::mtx);
     camfp::bike   = b;
+    camfp::roostBike = rb;
+    camfp::haveRoostBike = true;
     camfp::bikeMs = GetTickCount64();
 }
 
@@ -5441,14 +5698,20 @@ static void CamReloadFromFile() {
     char p[MAX_PATH]; OverlaySettingsPath(p, sizeof(p)); if (!p[0]) return;
     FILE* f = nullptr; if (fopen_s(&f, p, "r") || !f) return;
     dyncam::Config c;
+    roost::Config r;
     c.debug = g_camCfg.debug;
+    r.debug = g_roostCfg.debug;
     char line[128];
-    while (fgets(line, sizeof(line), f)) dyncam::ParseCfgLine(line, c);
+    while (fgets(line, sizeof(line), f)) {
+        if (dyncam::ParseCfgLine(line, c)) continue;
+        roost::ParseCfgLine(line, r);
+    }
     fclose(f);
     if (c != g_camCfg) {
         Log("[cam] settings changed on disk (MXB App): %s", c.on ? "on" : "off");
         g_camCfg = c;
     }
+    if (!(r == g_roostCfg)) { Log("[roost] settings changed on disk: %s", r.on ? "on" : "off"); g_roostCfg = r; }
 }
 
 /// Once a frame, at the swap, on the render thread: decide the next frame's camera.
@@ -5467,7 +5730,9 @@ static void CamFrame() {
     }
     if (g_camDirty && now - g_camDirtyMs > 600) CamSave();
     const dyncam::Config c = g_camCfg;
-    if (c.on) EnsureHooks();
+    if (c.on || g_roostCfg.on) EnsureHooks();
+    static bool conflictLogged = false;
+    if (!conflictLogged && PipOnBike() && (c.on || g_roostCfg.on)) { conflictLogged = true; Log("[cam] camera/roost and PIP3D both requested; OpenGL allows only one hook owner"); }
     // The verdict on the frame just drawn: was its eye at the rider's head?
     // A swap with no world pass (a menu, a second present of one frame) says nothing either way.
     const float seen = minEye;
@@ -5480,6 +5745,7 @@ static void CamFrame() {
     nLoads = nMoved = 0;
     pass = Pass{};
     depth = 0;
+    roostgl::Swap();
     // Time and input.
     LARGE_INTEGER q, fq;
     QueryPerformanceCounter(&q);
@@ -5495,6 +5761,7 @@ static void CamFrame() {
             haveBike = true;
             bikeGl[0] = bike.pos[0], bikeGl[1] = bike.pos[1], bikeGl[2] = bike.pos[2];
             in.have_bike = now - bikeMs <= petride::kTelemetryFreshMs;
+            if (haveRoostBike) roostgl::SetBike(roostBike, in.have_bike);
         }
     }
     if (!c.on || !hooked) {
@@ -5525,7 +5792,7 @@ static void CamFrame() {
 
 // ---- the F8 > C panel ---------------------------------------------------------
 enum CamRow { CR_ON, CR_PRESET, CR_Z, CR_Y, CR_X, CR_PITCH, CR_FOV, CR_STEER, CR_LEAN, CR_SMOOTH,
-              CR_MOTION, CR_LOOK, CR_LOOKDEG, CR_OT, CR_COUNT };
+              CR_MOTION, CR_LOOK, CR_LOOKDEG, CR_OT, CR_GOGGLE, CR_COUNT };
 static int g_camCursor = 0;
 static void OpenCam()  { g_camOpen.store(true); g_camCursor = 0; Log("[cam] panel opened"); }
 static void CloseCam() {
@@ -5553,6 +5820,7 @@ static void CamStep(int row, int dir) {
     case CR_LOOK:    c.look = (c.look + dir + 3) % 3; break;
     case CR_LOOKDEG: f(c.lookdeg, 5); break;
     case CR_OT:      c.opentrack = !c.opentrack; break;
+    case CR_GOGGLE:  c.goggle = (c.goggle + dir + 3) % 3; break;
     default: break;
     }
     // Rounded to the step so the file reads cleanly.
@@ -5580,7 +5848,7 @@ static void HandleCamKeys() {
     const ULONGLONG now = GetTickCount64();
     if (dir == 0) heldDir = 0;
     else if (dir != heldDir) { heldDir = dir; nextRep = now + 400; CamStep(g_camCursor, dir); }
-    else if (now >= nextRep && g_camCursor != CR_ON && g_camCursor != CR_OT && g_camCursor != CR_LOOK &&
+    else if (now >= nextRep && g_camCursor != CR_ON && g_camCursor != CR_OT && g_camCursor != CR_GOGGLE && g_camCursor != CR_LOOK &&
              g_camCursor != CR_PRESET) { nextRep = now + 60; CamStep(g_camCursor, dir); }
     if (edge(VK_ESCAPE, pX)) CloseCam();
 }
@@ -5605,10 +5873,12 @@ static int CamLines(char (*out)[160], int max) {
     sprintf_s(v[CR_LOOK], "%s", looks[c.look]);
     sprintf_s(v[CR_LOOKDEG], "%.0f deg", c.lookdeg);
     sprintf_s(v[CR_OT], c.opentrack ? "on (freetrack 2.0, or UDP 127.0.0.1:%d)" : "off", c.otport);
+    static const char* const goggles[] = {"off", "goggles", "visor"};
+    sprintf_s(v[CR_GOGGLE], "%s", goggles[c.goggle]);
     static const char* const names[CR_COUNT] = {
         "Dynamic camera", "Preset", "Forward / back", "Up / down", "Left / right", "Pitch", "FOV",
         "Look into turns", "Tilt with the bike", "Smoothing", "G-forces and bumps", "Look with",
-        "Look range", "OpenTrack"};
+        "Look range", "OpenTrack", "Goggle / visor"};
     for (int i = 0; i < CR_COUNT && k < max - 1; ++i)
         sprintf_s(out[k++], 160, "%s %-19s < %s >", i == g_camCursor ? ">" : " ", names[i], v[i]);
     sprintf_s(out[k++], 160, "  Up/Down row   Left/Right change   Esc close");
@@ -5673,6 +5943,7 @@ static const MenuItem kMenu[] = {
     { 'P', "Pet",                           false, 18 },
     { 'V', "Video screen",                  false, 19 },
     { 'C', "Camera",                        false, 20 },
+    { 'R', "Roost and dust",                 false, 21 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
     // Track list, Direct connect. Re-add a row here to expose one again.
 };
@@ -5699,6 +5970,8 @@ static void MenuRowText(int i, char* out, size_t n) {
                   g_scr.bike ? "on the bike" : "in the view");
     } else if (kMenu[i].action == 20) {              // the camera row shows on / off
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_camCfg.on ? "on" : "off");
+    } else if (kMenu[i].action == 21) {
+        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_roostCfg.on ? "on" : "off");
     } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
         sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
     } else
@@ -6967,6 +7240,9 @@ void MenuAction(int d) {   // d = the row's action, not its key
     case 9: g_menuOpen.store(false); RebuildRiders(); break;   // EXPERIMENTAL
     case 10: g_menuOpen.store(false); ClearClean(); OpenChange(); break;   // change bike / gear
     case 20: g_menuOpen.store(false); ClearClean(); OpenCam(); break;      // the dynamic camera
+    case 21: g_roostCfg.on = !g_roostCfg.on; SaveOverlaySettings();
+             SetStatus(g_roostCfg.on ? "roost and dust: on" : "roost and dust: off", 1500);
+             Log("[roost] %s", g_roostCfg.on ? "on" : "off"); g_menuOpen.store(false); break;
     // Menu stays open: the next key pressed is the new menu key (Tick), Esc cancels.
     // Pip's move mode: the menu closes so Pip and the hint over it are in plain view.
     case 18: g_menuOpen.store(false);

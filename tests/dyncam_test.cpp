@@ -27,7 +27,7 @@ static void Cfg_() {
     Config d;
     CHECK(CfgLines(d).empty(), "stock writes nothing");
     Config c;
-    c.on = true; c.z = 0.05f; c.pitch = -4; c.fov = 75; c.look = LOOK_STICK; c.opentrack = true; c.otport = 5555;
+    c.on = true; c.z = 0.05f; c.pitch = -4; c.fov = 75; c.look = LOOK_STICK; c.opentrack = true; c.otport = 5555; c.goggle = 2;
     ApplyPreset(c, PRESET_CINEMATIC);
     const std::string s = CfgLines(c);
     Config r;
@@ -47,6 +47,8 @@ static void Cfg_() {
     CHECK(ParseCfgLine("camfov=20\n", x) && x.fov == 40, "fov floor");
     CHECK(ParseCfgLine("camfov=0\n", x) && x.fov == 0, "fov off");
     CHECK(ParseCfgLine("camlook=7\n", x) && x.look == 0, "bad look off");
+    CHECK(ParseCfgLine("camgoggle=1\n", x) && x.goggle == 1, "goggle parses");
+    CHECK(ParseCfgLine("camgoggle=9\n", x) && x.goggle == 0, "bad goggle off");
     CHECK(ParseCfgLine("camsteer=nan\n", x) && std::isfinite(x.steer), "nan ignored");
     CHECK(!ParseCfgLine("camera=1\n", x), "not a key");
     CHECK(!ParseCfgLine("pet=1\n", x), "other keys pass");

@@ -63,12 +63,13 @@ struct Config {
     float motion    = 0.6f;      // 0..2 g-forces and bumps
     bool  opentrack = false;
     int   otport    = 4242;
+    int   goggle    = 0;        // 0 off, 1 goggles, 2 visor
     bool  debug     = false;     // camdebug=1: one log line a second
     bool operator==(const Config& o) const {
         return on == o.on && x == o.x && y == o.y && z == o.z && pitch == o.pitch && fov == o.fov &&
                steer == o.steer && lean == o.lean && look == o.look && lookdeg == o.lookdeg &&
                smooth == o.smooth && motion == o.motion && opentrack == o.opentrack &&
-               otport == o.otport && debug == o.debug;
+               otport == o.otport && goggle == o.goggle && debug == o.debug;
     }
     bool operator!=(const Config& o) const { return !(*this == o); }
 };
@@ -92,6 +93,7 @@ inline void Sanitize(Config& c) {
     c.smooth = Clamp(c.smooth, 0, 1);
     c.motion = Clamp(c.motion, 0, 2);
     c.otport = c.otport < 1024 || c.otport > 65535 ? 4242 : c.otport;
+    c.goggle = c.goggle < 0 || c.goggle > 2 ? 0 : c.goggle;
 }
 
 enum Preset { PRESET_SUBTLE = 0, PRESET_RACING = 1, PRESET_CINEMATIC = 2, PRESET_COUNT = 3, PRESET_CUSTOM = 3 };
@@ -143,6 +145,7 @@ inline bool ParseCfgLine(const char* line, Config& c) {
     else if (std::sscanf(line, "camlook=%d", &v) == 1) c.look = v;
     else if (std::sscanf(line, "camopentrack=%d", &v) == 1) c.opentrack = v == 1;
     else if (std::sscanf(line, "camotport=%d", &v) == 1) c.otport = v;
+    else if (std::sscanf(line, "camgoggle=%d", &v) == 1) c.goggle = v;
     else if (std::sscanf(line, "camdebug=%d", &v) == 1) c.debug = v == 1;
     else return false;
     Sanitize(c);
@@ -173,6 +176,7 @@ inline std::string CfgLines(const Config& c) {
     put("cammotion", c.motion, d.motion);
     if (c.opentrack) s += "camopentrack=1\n";
     if (c.otport != d.otport) { std::snprintf(b, sizeof(b), "camotport=%d\n", c.otport); s += b; }
+    if (c.goggle != d.goggle) { std::snprintf(b, sizeof(b), "camgoggle=%d\n", c.goggle); s += b; }
     if (c.debug) s += "camdebug=1\n";
     return s;
 }

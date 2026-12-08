@@ -17,6 +17,11 @@ A first-person camera that moves with you.
 - **OpenTrack head tracking.** Set OpenTrack's output to "freetrack 2.0 Enhanced" (or "UDP
   over network" to 127.0.0.1, port 4242), turn on the OpenTrack row, and your head moves the
   view, on top of all the settings above. Off until you turn it on.
+- **Roost, dust and crash dirt.** Rear-wheel slip throws clods and fine spray, wheels lift
+  dust, landings kick up dirt and crashes make a larger burst. Nearby riders on the radar
+  get it too. Nothing in the game's files changes. Turn it on with F8 > R.
+- **Goggle and visor overlays.** The Camera panel has a Goggle / visor row for a soft-edged
+  lens and nose opening, a lighter visor tint, or off.
 - Set it all in MXB App (Settings > Camera), or in game from the pause menu: F8 > C, then
   Up/Down to pick a row and Left/Right to change it. A change in the app shows in a running
   game within a second.

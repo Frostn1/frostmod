@@ -336,6 +336,8 @@ add_executable(floatscreen_test tests/floatscreen_test.cpp)
 add_test(NAME floatscreen COMMAND floatscreen_test)
 add_executable(dyncam_test tests/dyncam_test.cpp)
 add_test(NAME dyncam COMMAND dyncam_test)
+add_executable(roost_test tests/roost_test.cpp)
+add_test(NAME roost COMMAND roost_test)
 # --- a stack in the log when the game stops presenting frames (src/hangwatch.h) ---
 add_executable(hangwatch_test tests/hangwatch_test.cpp)
 add_test(NAME hangwatch COMMAND hangwatch_test)

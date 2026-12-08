@@ -158,6 +158,14 @@ private:
 };
 
 /// Bytes of a level of `w` x `h` as uncompressed 4-byte texels, and as `dxt`.
+/// texrespec: may this glTexImage2D become a same-size glTexSubImage2D? Only an upload that
+/// carries pixels. One without pixels asks for fresh storage (mxbikes.exe+0x2316D8 does that to a
+/// 256x128 texture every frame), and finding out whether it matches the bound level costs glGets
+/// that make NVIDIA's threaded optimization drain its queue, every frame, for nothing to copy.
+inline bool RespecCandidate(uint32_t target, int32_t border, int32_t level, bool pixels) {
+    return pixels && target == kTex2D && border == 0 && level >= 0 && level < 16;
+}
+
 inline uint64_t RawBytes(int32_t w, int32_t h) { return (uint64_t)w * (uint64_t)h * 4; }
 inline uint64_t DxtBytes(uint32_t dxt, int32_t w, int32_t h) {
     return (uint64_t)((w + 3) / 4) * (uint64_t)((h + 3) / 4) * (dxt == kDxt5 ? 16u : 8u);

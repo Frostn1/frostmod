@@ -114,6 +114,12 @@ int main() {
         CHECK(t.Find(9)->dxt == 0, "reverted");
         CHECK(t.Choose(9, Req(kRgba8, kRgba, 256, 256, 1)).ifmt == kRgba8, "lower level as given after revert");
     }
+    // texrespec: only uploads with pixels are matched against the bound level (that check drains
+    // NVIDIA's threaded queue); the game's per-frame no-pixel orphan goes straight to the driver.
+    CHECK(RespecCandidate(kTex2D, 0, 0, true), "level 0 with pixels");
+    CHECK(!RespecCandidate(kTex2D, 0, 0, false), "no pixels: not matched");
+    CHECK(!RespecCandidate(0x8513 /*cube map*/, 0, 0, true) && !RespecCandidate(kTex2D, 1, 0, true) &&
+          !RespecCandidate(kTex2D, 0, 16, true), "other targets, borders, levels");
     // Sizes.
     CHECK(RawBytes(1024, 1024) == 4u * 1024 * 1024, "raw");
     CHECK(DxtBytes(kDxt5, 1024, 1024) == 1024u * 1024, "DXT5 1 B/texel");

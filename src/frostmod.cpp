@@ -8235,8 +8235,8 @@ static void LtRenderTickBody() {
 // Same-size re-specification. mxbikes.exe+0x2316D8 re-specifies a few textures with glTexImage2D
 // every frame (in Sean's game a 1024x1024 and a 256x1024 one, ~890 MB/s), and each call makes the
 // driver throw the storage away and allocate it again. When the bound level already has that
-// size and internal format, the pixels go in with glTexSubImage2D instead; a call with no pixels
-// only asked for fresh, undefined storage, so the old storage is kept.
+// size and internal format, the pixels go in with glTexSubImage2D instead. Calls without pixels go
+// straight to the driver (texcompress::RespecCandidate says why).
 struct TrSpec { GLsizei w, h; GLint ifmt; };
 static std::mutex                            g_trMutex;
 static std::unordered_map<uint64_t, TrSpec> g_trSpecs;   // (name << 8 | level) -> last glTexImage2D
@@ -8277,15 +8277,13 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
             use = TcChoose(target, level, ifmt, w, h, border, format, type, px, _ReturnAddress(), &id);
         } catch (...) { use = ifmt; g_tcLive.store(false); Log("[texcompress] error - swapping off"); }
     }
-    const bool track = !face && use == ifmt && target == GL_TEXTURE_2D && border == 0 && level >= 0 && level < 16;
+    const bool track = !face && use == ifmt && texcompress::RespecCandidate(target, border, level, px != nullptr);
     GLuint bound = 0;
     if (track) {
         bool same = false;
         try { same = TrSameSpec(level, ifmt, w, h, &bound); } catch (...) {}
         if (same) {
-            GLint pbo = 0;
-            if (!px) glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
-            if (px || pbo) g_mdoTexSub2D(target, level, 0, 0, w, h, format, type, px);
+            g_mdoTexSub2D(target, level, 0, 0, w, h, format, type, px);
             g_trInPlace.fetch_add(1, std::memory_order_relaxed);
             g_trInPlaceBytes.fetch_add(memdiag::TransferBytes(format, type, w, h), std::memory_order_relaxed);
             static std::atomic<bool> told{false};
@@ -8297,9 +8295,9 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
                                        (LPCSTR)at, &m))
                     GetModuleFileNameA(m, mod, sizeof(mod));
                 const char* base = strrchr(mod, '\\');
-                Log("[texrespec] tex %u %dx%d level %d re-specified at the same size from %s+0x%llX (%s) - "
+                Log("[texrespec] tex %u %dx%d level %d re-specified at the same size from %s+0x%llX - "
                     "such uploads now update the texture in place", bound, w, h, level, base ? base + 1 : mod,
-                    (unsigned long long)((uintptr_t)at - (uintptr_t)m), (px || pbo) ? "with pixels" : "no pixels");
+                    (unsigned long long)((uintptr_t)at - (uintptr_t)m));
             }
             return;
         }

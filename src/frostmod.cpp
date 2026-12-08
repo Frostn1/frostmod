@@ -6666,6 +6666,10 @@ static bool LtOnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum 
     const bool candidate = level == 0 && px && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32;
     if (!candidate && g_ltCount.load(std::memory_order_relaxed) == 0 && !g_ltDebug.load(std::memory_order_relaxed))
         return false;
+    // Nor a level 0 with no pixels: it cannot be detected as a face, and the game makes one every
+    // frame (mxbikes.exe+0x2316D2, then fills it with glTexSubImage2D). Under NVIDIA threaded
+    // optimization the glGetIntegerv below waits for the driver thread to drain its whole queue.
+    if (level == 0 && !px && !g_ltDebug.load(std::memory_order_relaxed)) return false;
     GLint bound = 0;
     glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
     if (g_ltDebug.load(std::memory_order_relaxed) && level == 0) {

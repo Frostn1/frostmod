@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **NVIDIA threaded optimization for the game executable.** FrostMod now enables the NVIDIA
+  per-application OpenGL setting on a worker thread; it applies from the next game start and is
+  reversible with `nvthreadopt=0`. MX Bikes runs physics, logic and every GL call on one
+  thread; with this setting the driver moves GL submission to its own thread. Test rig
+  (Ryzen 7 9700X, RTX 5070, 2560x1440 4x MSAA, `core.ini [framerate] cap=0`, riding):
+  412 -> 658 fps, p99 frame 4.74 -> 2.78 ms. In a heavier menu scene: 253-347 -> 464-472 fps.
+  This changes only the current exe's NVIDIA profile (never the global one) and is skipped on
+  AMD/Intel systems. With the game's default frame cap (~178 fps) the gain shows mostly as
+  steadier frames on slower CPUs.
+
 ## 2026-12-05 - v0.65.0
 
 ### Added

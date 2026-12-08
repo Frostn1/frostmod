@@ -352,6 +352,8 @@ add_test(NAME texcompress COMMAND texcompress_test)
 # opcode hint and the report layout. Pure, so it runs anywhere.
 add_executable(nantrap_test tests/nantrap_test.cpp)
 add_test(NAME nantrap COMMAND nantrap_test)
+add_executable(nvthread_test tests/nvthread_test.cpp)
+add_test(NAME nvthread COMMAND nvthread_test)
 # And the live trap on a real 0/0: it fires, resumes with the stock NaN, restores MXCSR exactly,
 # disarms, leaves other threads' faults alone and writes the sidecar. Prints the per-step cost.
 if(WIN32)

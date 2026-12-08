@@ -74,6 +74,7 @@
 #include "gfxcfg.h"     // live bike gfx.cfg: the keys, their descriptor offsets, the parser
 #include "bikesync.h"   // per-rider visual bike models: pure ids, markers and remap rules
 #include "nantrap.h"     // nantrap=1: where the first physics NaN is made (diagnostic, off by default)
+#include "nvthread.h"    // per-exe NVIDIA threaded OpenGL optimization, applied off the game thread
 #include "tyrelog.h"     // nantrap=1: the last ~2 s of tyre state, dumped when the NaN shows up
 #include "tyrefallback.h" // a bike naming a tyre that isn't loaded: first loaded tyre, no crash
 #include "mapguard.h"     // the quad batch's glMapBuffer: a bad pointer gets our scratch, not a write
@@ -4763,6 +4764,27 @@ static std::atomic<bool>   g_scrUse{false};
 static std::atomic<bool>   g_tabOn{false};
 // The hang watchdog (src/hangwatch.h): on unless hangwatch=0.
 static std::atomic<bool> g_hwOn{true};
+static frostmod::nvthread::Cfg g_ntoCfg;
+static HANDLE g_nvThread = nullptr;
+
+static DWORD WINAPI NvThreadWorker(void*) {
+    char full[MAX_PATH] = {}, state[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, full, sizeof(full));
+    const char* exe = strrchr(full, '\\'); exe = exe ? exe + 1 : full;
+    strncpy_s(state, g_logPath, _TRUNCATE);
+    if (char* slash = strrchr(state, '\\')) slash[1] = 0; else state[0] = 0;
+    strncat_s(state, "frostmod_data", _TRUNCATE);
+    CreateDirectoryA(state, nullptr);
+    strncat_s(state, "\\nvthread.state", _TRUNCATE);
+    frostmod::nvthread::Apply(g_ntoCfg, exe, state, &Log);
+    return 0;
+}
+
+static void StartNvThread() {
+    if (g_nvThread) return;
+    g_nvThread = CreateThread(nullptr, 0, NvThreadWorker, nullptr, 0, nullptr);
+    if (!g_nvThread) Log("[nvthread] could not start worker (error %lu) - skipped", GetLastError());
+}
 
 static void OverlaySettingsPath(char* out, size_t n) {
     strncpy_s(out, n, g_logPath, _TRUNCATE);
@@ -4862,6 +4884,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     if (!g_ltOn.load()) fprintf(f, "laptimer=0\n");
     if (g_ntCfg.on) fprintf(f, "nantrap=1\n");
     if (g_ntCfg.max != 1) fprintf(f, "nantrapmax=%d\n", g_ntCfg.max);
+    frostmod::nvthread::WriteCfg(f, g_ntoCfg);
     if (!g_tlCfg.on) fprintf(f, "tyrelog=0\n");
     if (!guards::mapguard_on.load()) fprintf(f, "mapguard=0\n");
     if (guards::mapguard_test_every.load() > 0) fprintf(f, "mapguardtest=%d\n", guards::mapguard_test_every.load());
@@ -4919,6 +4942,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "laptimer=%d", &v) == 1) g_ltOn.store(v != 0);
         // Only kept for the next save: whether the trap went in was decided at load.
         else if (nantrap::ParseCfgLine(line, g_ntCfg)) {}
+        else if (frostmod::nvthread::ParseCfgLine(line, g_ntoCfg)) {}
         else if (tyrelog::ParseCfgLine(line, g_tlCfg)) {}
         else if (sscanf_s(line, "antifreeze=%d", &v) == 1) g_afOn.store(v != 0);
         // Only read at load: the patch goes in right after this, or not at all.
@@ -11175,6 +11199,7 @@ DWORD WINAPI Init(LPVOID) {
             Log("[session] block unavailable - MXB App cannot see this session");
         }
         LoadOverlaySettings();  // restore radar / outline toggles, range, overlay size
+        StartNvThread();        // NVIDIA DRS can take ~100 ms; never make the game thread wait
         // Shadows must exist before the game's first bike scan; when the feature is off this
         // same point removes only folders carrying our marker from an earlier launch.
         BikeSyncMaterialize();
@@ -11327,6 +11352,12 @@ static void TdStopThreads(bool canBlock) {
     MsgFeedStop(canBlock);   // no-op in the plugin copy, which never started one
     HangWatchStop(canBlock);
     MdStop(canBlock);
+    if (g_nvThread && canBlock) {
+        if (WaitForSingleObject(g_nvThread, 2000) != WAIT_OBJECT_0)
+            Log("[nvthread] worker still running during unload");
+        CloseHandle(g_nvThread);
+        g_nvThread = nullptr;
+    }
     // The model index checks g_unloading between files, so shutdown can join it promptly.
     if (g_rsIndexThread && canBlock) {
         if (WaitForSingleObject(g_rsIndexThread, 2000) != WAIT_OBJECT_0)

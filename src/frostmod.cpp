@@ -7107,15 +7107,25 @@ static sendto_t      g_origSendto      = nullptr;
 static recvfrom_t    g_origRecvfrom    = nullptr;
 static getaddrinfo_t g_origGetaddrinfo = nullptr;
 
-// AF_INET sockaddr parsed by hand, so we need no ws2_32 calls (no WSAStartup/link):
-//   +0 family(u16 host order)  +2 port(u16 big-endian)  +4 addr(4 bytes, net order)
-static bool CapIsMaster(const void* sa) {
+// The IPv4 address and host-order port of a sockaddr, parsed by hand so we need no ws2_32 calls:
+//   +0 family(u16 host order)  +2 port(u16 big-endian)  +4 addr (AF_INET, net order)
+// The game's socket is dual-stack: it sends to an IPv4 server as AF_INET6 ::ffff:a.b.c.d (addr at +20).
+static bool SockV4(const void* sa, uint32_t* ip, uint16_t* port) {
     if (!sa) return false;
     const unsigned char* p = (const unsigned char*)sa;
-    if ((uint16_t)(p[0] | (p[1] << 8)) != AF_INET) return false;
-    uint16_t port = (uint16_t)((p[2] << 8) | p[3]);
+    static const unsigned char kMapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+    const uint16_t family = (uint16_t)(p[0] | (p[1] << 8));
+    if (family == AF_INET) memcpy(ip, p + 4, 4);
+    else if (family == AF_INET6 && memcmp(p + 8, kMapped, 12) == 0) memcpy(ip, p + 20, 4);
+    else return false;
+    *port = (uint16_t)((p[2] << 8) | p[3]);
+    return true;
+}
+
+static bool CapIsMaster(const void* sa) {
+    uint32_t ip; uint16_t port;
+    if (!SockV4(sa, &ip, &port)) return false;
     if (port == kMasterPort) return true;
-    uint32_t ip; memcpy(&ip, p + 4, 4);
     uint32_t m = g_capMasterIp.load();
     return m && ip == m;
 }
@@ -7123,9 +7133,10 @@ static bool CapIsMaster(const void* sa) {
 static void CapLog(const char* dir, const void* sa, const char* buf, int len) {
     if (g_capLeft.load() <= 0) return;
     g_capLeft.fetch_sub(1);
-    const unsigned char* p = (const unsigned char*)sa;
-    uint16_t port = (uint16_t)((p[2] << 8) | p[3]);
-    Log("[cap] %s %u.%u.%u.%u:%u  len=%d", dir, p[4], p[5], p[6], p[7], port, len);
+    uint32_t ip; uint16_t port;
+    if (!SockV4(sa, &ip, &port)) return;
+    const unsigned char* a = (const unsigned char*)&ip;
+    Log("[cap] %s %u.%u.%u.%u:%u  len=%d", dir, a[0], a[1], a[2], a[3], port, len);
     int n = len; if (n < 0) n = 0; if (n > 512) n = 512;   // clamp the dump
     if (n) { LogHexTag("[cap.hex]", buf, (size_t)n); LogPrintableRuns("[cap.str]", buf, (size_t)n); }
 }
@@ -7133,16 +7144,14 @@ static void CapLog(const char* dir, const void* sa, const char* buf, int len) {
 // Where the game is sending, which is the server the player joined. Only the destination
 // address is read - never the datagram - and only to know who to ask for announcements.
 static void MsgLatchServer(const sockaddr* to) {
-    if (!to) return;
-    const unsigned char* p = (const unsigned char*)to;
-    if ((uint16_t)(p[0] | (p[1] << 8)) != AF_INET) return;
+    uint32_t ip; uint16_t port;
+    if (!SockV4(to, &ip, &port) || !ip) return;
     if (CapIsMaster(to)) return;                 // the master server, not a game server
-    uint32_t ip = 0; memcpy(&ip, p + 4, 4);
-    if (!ip) return;
+    const unsigned char* p = (const unsigned char*)&ip;
     g_msgServerSeenMs.store(GetTickCount64(), std::memory_order_relaxed);
     if (g_msgServerIp.exchange(ip) != ip)
         Log("[servermsg] on %u.%u.%u.%u - will ask it for announcements",
-            p[4], p[5], p[6], p[7]);
+            p[0], p[1], p[2], p[3]);
 }
 
 int WSAAPI hkSendto(SOCKET s, const char* buf, int len, int flags, const sockaddr* to, int tolen) {
@@ -7171,10 +7180,10 @@ int WSAAPI hkGetaddrinfo(const char* node, const char* service, const addrinfo* 
         Log("[cap] getaddrinfo node='%s' service='%s' rc=%d", node, service ? service : "(null)", r);
         if (r == 0 && res) {
             for (addrinfo* ai = *res; ai; ai = ai->ai_next) {
-                if (ai->ai_family == AF_INET && ai->ai_addr && ai->ai_addrlen >= 8) {
-                    const unsigned char* p = (const unsigned char*)ai->ai_addr;
-                    Log("[cap]   resolved -> %u.%u.%u.%u", p[4], p[5], p[6], p[7]);
-                    uint32_t ip; memcpy(&ip, p + 4, 4);
+                uint32_t ip; uint16_t port;
+                if (SockV4(ai->ai_addr, &ip, &port)) {
+                    const unsigned char* p = (const unsigned char*)&ip;
+                    Log("[cap]   resolved -> %u.%u.%u.%u", p[0], p[1], p[2], p[3]);
                     uint32_t expected = 0;
                     g_capMasterIp.compare_exchange_strong(expected, ip);   // latch the first
                 }

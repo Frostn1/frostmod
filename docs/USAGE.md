@@ -85,6 +85,57 @@ F-key per feature.
 | `9` | Hide overlay — everything FrostMod draws, for recording (see below) |
 | `0` | Rebuild riders (load new gear models) |
 | `K` | Change menu key (see below) |
+| `C` | Camera — the dynamic first-person camera: position, FOV, movement, look and OpenTrack (see below) |
+| `R` | Roost and dust — toggle wheel roost, dust, landing and crash dirt (off by default) |
+
+Roost uses the live wheel and rider telemetry for your bike and nearby riders; it does not
+change track, bike or game files. Its `frostmod_radar.cfg` keys are `roost=`, `roostamt=`
+(clods and spray, 0..2), `roostdust=` (0..2), `roostcrash=`, `roostothers=`, `roostmax=`
+(500..6000 particles), `roostback=`/`roostdown=` (contact offsets, metres), and
+`roostdebug=`. Defaults are off, strengths 1, crash and other riders on, 2000 particles,
+0.72 m back and 0.2 m down.
+
+#### The dynamic first-person camera
+
+`F8` > **`C`** in the pause menu opens the camera panel. Up/Down picks a row, Left/Right changes
+it (hold to step faster), `Esc` closes it; the change shows straight away on the paused view.
+MXB App's Settings > Camera writes the same settings, and a running game picks them up within
+a second. It only changes the helmet view: Shift+C to another camera and the game's own is
+back.
+
+| Row | What it does |
+|-----|--------------|
+| Dynamic camera | On or off (off by default) |
+| Preset | Subtle, Racing or Cinematic: how much the view moves |
+| Forward / back, Up / down, Left / right | Where your eyes sit, in cm |
+| Pitch | Tilt the view up (+) or down (-) |
+| FOV | Vertical field of view; "the game's" leaves it alone |
+| Look into turns | The view turns with the steering |
+| Tilt with the bike | The view leans further with the bike |
+| Smoothing | How gently the view follows |
+| G-forces and bumps | The head dips under braking, rocks back on the gas, drops on landings |
+| Look with | Off, the right stick, or the mouse while the right button is held |
+| Look range | How far the look turns |
+| OpenTrack | Your head moves the view (see "Head tracking with OpenTrack" below) |
+| Goggle / visor | Off, a rounded goggle lens and foam edge, or a lightly tinted visor |
+
+In `frostmod_radar.cfg` these are `camon=`, `camx=`/`camy=`/`camz=` (metres), `campitch=`,
+`camfov=`, `camsteer=`, `camlean=`, `camsmooth=`, `cammotion=`, `camlook=` (0/1/2),
+`camlookdeg=`, `camopentrack=`, `camotport=` and `camgoggle=` (0 off, 1 goggle, 2 visor).
+
+#### Head tracking with OpenTrack
+
+1. Install [OpenTrack](https://github.com/opentrack/opentrack/releases) and set up your tracker
+   (webcam, phone, TrackIR-style clip) in it as usual.
+2. In OpenTrack set **Output** to **freetrack 2.0 Enhanced** and press Start. ("UDP over
+   network" to `127.0.0.1`, port `4242`, works too.)
+3. Turn on the dynamic camera and its **OpenTrack** row (F8 > C, or MXB App > Settings > Camera).
+
+The game itself loads OpenTrack's FreeTrack client, but its helmet view does not turn with it,
+so the camera does that. Your head pose is added on top of everything else: your eye position,
+pitch and FOV, the look into turns, the tilt, the g-force motion and the stick or mouse look all
+still apply. To flip an axis that turns the wrong way, use OpenTrack's own Options > Output
+(invert yaw/pitch/roll); to recentre, use OpenTrack's centre key.
 
 #### Changing the menu key
 

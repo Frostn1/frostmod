@@ -1,8 +1,30 @@
 # Changelog
 
-## Unreleased
+## 2026-12-07 - v0.66.0
+
+A first-person camera that moves with you.
 
 ### Added
+- **Dynamic first-person camera.** In the helmet view you can now move your eyes forward,
+  back, up, down and sideways, tilt the view up or down, and set your own field of view. The
+  view looks into turns as you steer and tilts with the bike, and your head moves with the
+  bike: it dips forward under braking, rocks back on the gas and drops on a landing or a big
+  bump. Three presets (Subtle, Racing, Cinematic) or your own mix, each with a strength
+  slider. Shift+C to a chase or TV view and the game's own camera is back; back to the helmet
+  and yours returns.
+- **Look around** with the right stick, or with the mouse while you hold the right button, in
+  any direction, up and down too.
+- **OpenTrack head tracking.** Set OpenTrack's output to "freetrack 2.0 Enhanced" (or "UDP
+  over network" to 127.0.0.1, port 4242), turn on the OpenTrack row, and your head moves the
+  view, on top of all the settings above. Off until you turn it on.
+- **Roost, dust and crash dirt.** Rear-wheel slip throws clods and fine spray, wheels lift
+  dust, landings kick up dirt and crashes make a larger burst. Nearby riders on the radar
+  get it too. Nothing in the game's files changes. Turn it on with F8 > R.
+- **Goggle and visor overlays.** The Camera panel has a Goggle / visor row for a soft-edged
+  lens and nose opening, a lighter visor tint, or off.
+- Set it all in MXB App (Settings > Camera), or in game from the pause menu: F8 > C, then
+  Up/Down to pick a row and Left/Right to change it. A change in the app shows in a running
+  game within a second.
 - **NVIDIA threaded optimization for the game executable.** FrostMod now enables the NVIDIA
   per-application OpenGL setting on a worker thread; it applies from the next game start and is
   reversible with `nvthreadopt=0`. MX Bikes runs physics, logic and every GL call on one

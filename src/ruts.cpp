@@ -28,12 +28,14 @@ constexpr int    kTilesPerFrame = 64;
 void (*g_log)(const char*) = nullptr;
 std::atomic<bool> g_run{false};
 std::atomic<int>  g_orient{0};
+std::atomic<bool> g_shown{true};       // false: the blank texture instead (Stock, same session)
+std::atomic<long long> g_uploadUs{0};  // the longest frame of uploads since the last log line
 std::thread       g_worker;
 std::vector<uint8_t> g_tex;            // kGrid^2 RGBA, written by the worker, read by uploads
 std::mutex        g_mx;
 std::vector<int>  g_pending;           // tile indices to upload, under g_mx
 std::vector<char> g_queued;            // per tile: already in g_pending, under g_mx
-GLuint            g_glTex = 0;
+GLuint            g_glTex = 0, g_blank = 0;
 
 void Log(const char* fmt, ...) {
     char b[400];
@@ -80,7 +82,7 @@ void Work() {
         return;
     }
     std::vector<int32_t> cur, prev;
-    std::vector<char>    moved(size_t(kGrid) * kGrid);
+    std::vector<char>    redo(size_t(kTiles) * kTiles);
     coachterrain::Header hd, seen;
     int orient = -1;
     auto told = std::chrono::steady_clock::time_point{};
@@ -93,47 +95,47 @@ void Work() {
             orient = o, seen = hd;
             const float m = vscale / (65535.0f * 65536.0f);
             const float dx = hd.size_x / float(kGrid - 1), dz = hd.size_z / float(kGrid - 1);
-            // A cell's encoding reads its neighbours: it is redone when any of the 3x3 moved.
-            for (int r = 0; r < kGrid; ++r)
-                for (int c = 0; c < kGrid; ++c) {
-                    const size_t i = size_t(r) * kGrid + c;
-                    moved[i] = all || cur[i] != prev[i];
+            // The texel tiles to redo: those over a cell tile that moved, grown by a cell (a cell's
+            // encoding reads its neighbours), or all of them.
+            std::fill(redo.begin(), redo.end(), char(all));
+            for (int ty = 0; ty < kTiles && !all; ++ty)
+                for (int tx = 0; tx < kTiles; ++tx) {
+                    const int c0 = tx * kTile, r0 = ty * kTile;
+                    const int c1 = (std::min)(c0 + kTile, kGrid) - 1, r1 = (std::min)(r0 + kTile, kGrid) - 1;
+                    bool moved = false;
+                    for (int r = r0; r <= r1 && !moved; ++r)
+                        moved = std::memcmp(&cur[size_t(r) * kGrid + c0], &prev[size_t(r) * kGrid + c0],
+                                            size_t(c1 - c0 + 1) * sizeof(int32_t)) != 0;
+                    if (!moved) continue;
+                    int ax, ay, bx, by;
+                    TexelFor(o, (std::max)(c0 - 1, 0), (std::max)(r0 - 1, 0), kGrid, ax, ay);
+                    TexelFor(o, (std::min)(c1 + 1, kGrid - 1), (std::min)(r1 + 1, kGrid - 1), kGrid, bx, by);
+                    for (int y = (std::min)(ay, by) / kTile; y <= (std::max)(ay, by) / kTile; ++y)
+                        for (int x = (std::min)(ax, bx) / kTile; x <= (std::max)(ax, bx) / kTile; ++x) redo[y * kTiles + x] = 1;
                 }
             int tiles = 0, nz = 0;
             float deepest = 0;
-            for (int ty = 0; ty < kTiles; ++ty)
-                for (int tx = 0; tx < kTiles; ++tx) {
-                    const int x0 = tx * kTile, y0 = ty * kTile;
-                    const int x1 = (std::min)(x0 + kTile, kGrid), y1 = (std::min)(y0 + kTile, kGrid);
-                    bool dirty = all;
-                    for (int y = y0; y < y1 && !dirty; ++y)
-                        for (int x = x0; x < x1 && !dirty; ++x) {
-                            int c, r;
-                            CellFor(o, x, y, kGrid, c, r);
-                            for (int k = -1; k <= 1 && !dirty; ++k)
-                                for (int j = -1; j <= 1 && !dirty; ++j) {
-                                    const int cc = std::clamp(c + j, 0, kGrid - 1), rr = std::clamp(r + k, 0, kGrid - 1);
-                                    dirty = moved[size_t(rr) * kGrid + cc] != 0;
-                                }
-                        }
-                    if (!dirty) continue;
-                    for (int y = y0; y < y1; ++y)
-                        for (int x = x0; x < x1; ++x) {
-                            int c, r;
-                            CellFor(o, x, y, kGrid, c, r);
-                            EncodeCell(cur.data(), kGrid, kGrid, c, r, m, dx, dz, 1.0f, &g_tex[(size_t(y) * kGrid + x) * 4]);
-                        }
-                    ++tiles;
-                    std::lock_guard<std::mutex> lk(g_mx);
-                    const int id = ty * kTiles + tx;
-                    if (!g_queued[id]) g_queued[id] = 1, g_pending.push_back(id);
-                }
+            for (int id = 0; id < kTiles * kTiles; ++id) {
+                if (!redo[id]) continue;
+                const int x0 = (id % kTiles) * kTile, y0 = (id / kTiles) * kTile;
+                const int x1 = (std::min)(x0 + kTile, kGrid), y1 = (std::min)(y0 + kTile, kGrid);
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x) {
+                        int c, r;
+                        CellFor(o, x, y, kGrid, c, r);
+                        EncodeCell(cur.data(), kGrid, kGrid, c, r, m, dx, dz, 1.0f, &g_tex[(size_t(y) * kGrid + x) * 4]);
+                    }
+                ++tiles;
+                std::lock_guard<std::mutex> lk(g_mx);
+                if (!g_queued[id]) g_queued[id] = 1, g_pending.push_back(id);
+            }
             if (tiles && t0 - told >= std::chrono::seconds(30)) {
                 for (int32_t v : cur) if (v) ++nz, deepest = (std::max)(deepest, float(v) * m);
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 Log("[ruts] layer %dx%d, %.1fx%.1f m at (%.1f, %.1f), vscale %.2f: %d cells dug, deepest %.3f m; "
-                    "%d tile(s) redone in %.1f ms (orient %d)",
-                    hd.cols, hd.rows, hd.size_x, hd.size_z, hd.origin_x, hd.origin_z, vscale, nz, deepest, tiles, ms, o);
+                    "%d tile(s) redone in %.1f ms (orient %d); uploads %.2f ms a frame at most",
+                    hd.cols, hd.rows, hd.size_x, hd.size_z, hd.origin_x, hd.origin_z, vscale, nz, deepest, tiles, ms, o,
+                    g_uploadUs.exchange(0) / 1000.0);
                 told = t0;
             }
             prev.swap(cur);
@@ -154,6 +156,7 @@ void Start(const Config& c, void (*log)(const char*)) {
 }
 
 void SetOrient(int orient) { g_orient.store(orient); }
+void SetShown(bool shown) { g_shown.store(shown); }
 
 void Stop(bool canBlock) {
     if (!g_run.exchange(false) || !g_worker.joinable()) return;
@@ -178,7 +181,12 @@ void RenderTick(void(__stdcall* activeTex)(unsigned)) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
         const std::vector<uint8_t> zero(size_t(kGrid) * kGrid * 4, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kGrid, kGrid, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero.data());
+        glGenTextures(1, &g_blank);
+        glBindTexture(GL_TEXTURE_2D, g_blank);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero.data());
     }
+    const auto t0 = std::chrono::steady_clock::now();
     glBindTexture(GL_TEXTURE_2D, g_glTex);
     std::vector<int> now;
     {
@@ -200,7 +208,10 @@ void RenderTick(void(__stdcall* activeTex)(unsigned)) {
         }
         glPopClientAttrib();
     }
+    if (!g_shown.load()) glBindTexture(GL_TEXTURE_2D, g_blank);
     activeTex(GLenum(prevUnit));
+    const long long us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    for (long long was = g_uploadUs.load(); us > was && !g_uploadUs.compare_exchange_weak(was, us);) {}
 }
 
 }  // namespace ruts

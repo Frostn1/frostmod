@@ -68,6 +68,9 @@ constexpr int   kGrid   = 2049;   // cells a side, as every track's .dfm has it
 constexpr float kRangeM = 0.5f;   // depth stored: +-0.5 m
 constexpr float kSlope  = 2.0f;   // slope stored: +-2 (63 degrees)
 
+// The sampler is declared last and named to sort last, so a driver that hands out locations in
+// either order puts it after every uniform the game already holds a location for (a late-start
+// relink refuses one that moves).
 // The game's main() renamed, and a main() that runs it and then reworks its colour. The
 // game's colour is un-fogged first so the sun term and the darkening act on the lit ground,
 // then fogged again exactly as the game does it.
@@ -76,8 +79,8 @@ inline bool Patch(std::string& src, bool debug) {
     const size_t at = src.find(kMain);
     if (at == std::string::npos || src.find(kMain, at + 1) != std::string::npos) return false;
     src.replace(at, std::strlen(kMain), "void rut_game_main(){");
-    src += "uniform sampler2D rut_layer;void main(){rut_game_main();"
-           "vec4 r=texture2D(rut_layer,gl_TexCoord[0].st*(2048.0/2049.0)+0.5/2049.0);"
+    src += "uniform sampler2D zrut_layer;void main(){rut_game_main();"
+           "vec4 r=texture2D(zrut_layer,gl_TexCoord[0].st*(2048.0/2049.0)+0.5/2049.0);"
            "if(r.a<0.004)return;";
     if (debug) {
         src += "float d=(r.b-0.5)*1.0;gl_FragColor.rgb=mix(gl_FragColor.rgb,d>0.0?vec3(1.0,0.0,0.0):vec3(0.0,1.0,0.0),"
@@ -131,10 +134,18 @@ inline void CellFor(int orient, int tc, int tr, int n, int& c, int& r) {
     if (orient & 2) r = n - 1 - r;
 }
 
+// Cell (c, r) -> texel, the inverse of CellFor.
+inline void TexelFor(int orient, int c, int r, int n, int& tc, int& tr) {
+    tc = orient & 1 ? n - 1 - c : c;
+    tr = orient & 2 ? n - 1 - r : r;
+    if (orient & 4) std::swap(tc, tr);
+}
+
 // In the game's process (ruts.cpp). Start reads the layer from a worker thread; RenderTick runs on
 // the render thread with the context current, and before any patched program draws.
 void Start(const Config& c, void (*log)(const char*));
 void SetOrient(int orient);
+void SetShown(bool shown);   // ruts=0 on disk mid-session: the game's own ground, for an A/B
 void Stop(bool canBlock);
 void RenderTick(void(__stdcall* activeTex)(unsigned));
 

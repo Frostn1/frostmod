@@ -34,6 +34,12 @@ static void Orientation() {
     CellFor(0, 1, 2, 10, c, r); CHECK(c == 1 && r == 2, "identity");
     CellFor(3, 1, 2, 10, c, r); CHECK(c == 8 && r == 7, "both mirrored");
     CellFor(4, 1, 2, 10, c, r); CHECK(c == 2 && r == 1, "swapped");
+    for (int o = 0; o < 8; ++o) {
+        int tc, tr;
+        CellFor(o, 1, 2, 10, c, r);
+        TexelFor(o, c, r, 10, tc, tr);
+        CHECK(tc == 1 && tr == 2, "TexelFor does not undo CellFor for orient %d", o);
+    }
 }
 
 int main() {

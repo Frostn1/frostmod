@@ -5713,6 +5713,8 @@ static void CamReloadFromFile() {
         roost::ParseCfgLine(line, r);
     }
     if (u.orient != g_rutsCfg.orient) { Log("[ruts] orient %d", u.orient); g_rutsCfg.orient = u.orient; ruts::SetOrient(u.orient); }
+    static bool shown = true;
+    if (g_rutsCfg.on && u.on != shown) { shown = u.on; Log("[ruts] %s", shown ? "shown" : "hidden (the game's own ground)"); ruts::SetShown(shown); }
     fclose(f);
     if (c != g_camCfg) {
         Log("[cam] settings changed on disk (MXB App): %s", c.on ? "on" : "off");
@@ -8933,7 +8935,7 @@ static void Scan() {
 // The rut layer's sampler on its unit (a new uniform: the game never sets it), and the texture
 // there before the program first draws. Context current.
 static void RutSampler(GLuint p) {
-    const GLint at = g_gl.uLoc(p, "rut_layer");
+    const GLint at = g_gl.uLoc(p, "zrut_layer");
     if (at < 0) return;
     ruts::RenderTick(g_activeTex);
     const GLuint prev = g_gl.handle(shaderswitch::kProgramObject);
@@ -9028,7 +9030,7 @@ static void SetLive(bool on, bool quiet = false) {
     if (g_rutsCfg.on) {
         int rut = 0, refused = 0;
         for (GLuint p : ps) { const int r = Rut(p); rut += r > 0; refused += r < 0; }
-        if (rut || refused) Log("[ruts] %d terrain program(s) took the rut lines, %d refused", rut, refused);
+        Log("[ruts] %d terrain program(s) took the rut lines, %d refused", rut, refused);
     }
     DrainErrors();
     if (!quiet || sw || bad)

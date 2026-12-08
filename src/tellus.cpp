@@ -523,7 +523,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     g_run.store(true);
     g_worker = std::thread(Work);
     Log("on%s", g_cfg.debug ? " (debug: dug ground red, raised green)" : "");
-    return 3;   // the slowest telemetry rate: Tellus reads none, but a plugin that asks for none is not kept by every build
+    return 3;   // a telemetry rate, as FrostMod's plugins return; Tellus reads none
 }
 
 __declspec(dllexport) void RunTelemetry(void*, int, float, float) {}

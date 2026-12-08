@@ -55,7 +55,8 @@ frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
 frostmod_version_rc(ANIMATE_DLL_RC VFT_DLL "animate.dlo" "Animate - live screens on MX Bikes models")
-frostmod_version_rc(TELLUS_DLL_RC VFT_DLL "tellus.dlo" "Tellus - the game's own ruts, lit and coloured, for MX Bikes")
+frostmod_version_rc(TELLUS_DLL_RC VFT_DLL "tellus64.dlo" "Tellus - the game's own ruts, lit and coloured, for MX Bikes"
+                    "200 RCDATA \"${CMAKE_SOURCE_DIR}/src/font/coach.fnt\"\n")
 frostmod_version_rc(FROSTSERVER_EXE_RC VFT_APP "frostserver.exe" "FrostServer standalone - map/link API for MX Bikes")
 frostmod_version_rc(SETUPFIX_DLL_RC VFT_DLL "dinput8.dll" "FrostServer setup fix - beta21f Cheat - Bike Setup fix for MX Bikes dedicated servers")
 # mxbcoach.dlo's spoken cues: one clip per spoken cue kind, in each voice the rider can pick.
@@ -216,7 +217,7 @@ target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 
 # --- tellus (the game's own ruts, lit and coloured) ---------------------------------
-# tellus.dlo goes into <MX Bikes>\plugins\ (src/tellus.h). One file, like animate.dlo.
+# tellus64.dlo goes into <MX Bikes>\plugins\ (src/tellus.h). One file, like animate.dlo.
 add_library(tellus SHARED src/tellus.cpp src/coachterrain.cpp
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
@@ -224,7 +225,7 @@ add_library(tellus SHARED src/tellus.cpp src/coachterrain.cpp
 set_property(TARGET tellus PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_link_libraries(tellus PRIVATE opengl32)
 target_include_directories(tellus PRIVATE "${minhook_SOURCE_DIR}/include")
-set_target_properties(tellus PROPERTIES OUTPUT_NAME "tellus" PREFIX "")
+set_target_properties(tellus PROPERTIES OUTPUT_NAME "tellus64" PREFIX "" SUFFIX ".dlo")
 
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see

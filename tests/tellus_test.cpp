@@ -45,7 +45,12 @@ static void Orientation() {
 static void Ini() {
     const Config c = ParseIni("; comment\r\nshow=0\r\norient=5\r\n");
     CHECK(!c.show && c.orient == 5 && !c.debug, "tellus.ini not read (show %d orient %d)", c.show, c.orient);
-    CHECK(ParseIni("").show, "no ini hides the ruts");
+    CHECK(ParseIni("").show && ParseIni("").keep, "no ini changes the game");
+    const std::string prof = "[x]\r\ntesting_deformation_scale=0.080000\r\nshow_HUD=0\r\n";
+    CHECK(SetLine(prof, "testing_deformation_scale", "1.500000") == "[x]\r\ntesting_deformation_scale=1.500000\r\nshow_HUD=0\r\n",
+          "profile line not replaced in place");
+    CHECK(SetLine("show=1\n", "keep", "0") == "show=1\nkeep=0\n", "missing key not added");
+    CHECK(LineValue(prof, "show_HUD") == "0" && DepthIndex(1.4f) == 4, "profile value or depth step wrong");
 }
 
 int main() {

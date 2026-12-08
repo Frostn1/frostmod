@@ -295,13 +295,167 @@ FILETIME IniTime() {
     return fa.ftLastWriteTime;
 }
 
-// The A/B and the alignment check: show= and orient= take effect within a second.
+// The A/B and the alignment check: show= and orient= take effect within a second, whether the
+// menu or a hand edit changed the file.
 void ReadIni() {
     const Config c = ParseIni(ReadFile(g_dir + "tellus.ini"));
     if (c.show != g_shown.load()) Log(c.show ? "shown" : "hidden (the game's own ground)");
     if (c.orient != g_orient.load()) Log("orient %d", c.orient);
     g_shown.store(c.show);
     g_orient.store(c.orient);
+    g_cfg.show = c.show, g_cfg.keep = c.keep, g_cfg.orient = c.orient;
+}
+
+void WriteFile(const std::string& path, const std::string& text) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "wb") || !f) return Log("could not write %s", path.c_str());
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+}
+
+// ---- the profile: rut depth and the saved ruts ---------------------------------------------------
+std::string g_save;   // the game's save folder, trailing backslash
+
+std::string ProfileDir() {
+    const std::string p = LineValue(ReadFile(g_save + "global.ini"), "lastprofile");
+    return p.empty() ? "" : g_save + "profiles\\" + p + "\\";
+}
+
+float ProfileDepth() {
+    const std::string v = LineValue(ReadFile(ProfileDir() + "profile.ini"), "testing_deformation_scale");
+    return v.empty() ? kDepths[0] : float(std::atof(v.c_str()));
+}
+
+// The game reads testing_deformation_scale when a Testing session starts, so a new depth digs
+// from the next session on.
+void SetProfileDepth(float scale) {
+    const std::string path = ProfileDir() + "profile.ini", text = ReadFile(path);
+    if (text.empty()) return Log("rut depth: no profile.ini to write");
+    char v[32];
+    sprintf_s(v, "%.6f", scale);
+    WriteFile(path, SetLine(text, "testing_deformation_scale", v));
+    Log("rut depth %.2f written to %s", scale, path.c_str());
+}
+
+// keep=0: the ruts the game saved for each track (tracks\<track>\testing.dfm) are removed, so
+// the next session starts on a fresh track. Run at game start and after each event, when the
+// game has just written them.
+void ClearSavedRuts() {
+    if (g_cfg.keep) return;
+    const std::string dir = ProfileDir() + "tracks\\";
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((dir + "*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        const std::string f = dir + fd.cFileName + "\\testing.dfm";
+        if (DeleteFileA(f.c_str())) Log("fresh track: removed the saved ruts of %s", fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+
+// ---- the menu: F6 on track ------------------------------------------------------------------------
+struct SPluginQuad_t {
+    float         m_aafPos[4][2];   // corners, 0..1, counter-clockwise from top-left
+    int           m_iSprite;        // 0 = solid m_ulColor
+    unsigned long m_ulColor;        // ABGR
+};
+struct SPluginString_t {
+    char          m_szString[100];
+    float         m_afPos[2];
+    int           m_iFont;          // 1-based, into the fonts DrawInit handed over
+    float         m_fSize;
+    int           m_iJustify;       // 0 left, 1 centre, 2 right
+    unsigned long m_ulColor;        // ABGR
+};
+SPluginQuad_t   g_quads[8];
+SPluginString_t g_strs[12];
+int             g_nQuads = 0, g_nStrs = 0;
+char            g_fontName[64] = {0};
+
+std::atomic<bool> g_menu{false};
+std::atomic<int>  g_row{0};
+std::atomic<int>  g_depth{0};       // index into kDepths, as the profile says
+constexpr int     kRows = 3;
+
+void Quad(float x0, float y0, float x1, float y1, unsigned long abgr) {
+    if (g_nQuads >= int(sizeof(g_quads) / sizeof(g_quads[0]))) return;
+    SPluginQuad_t& q = g_quads[g_nQuads++];
+    const float c[4][2] = {{x0, y0}, {x0, y1}, {x1, y1}, {x1, y0}};
+    std::memcpy(q.m_aafPos, c, sizeof(c));
+    q.m_iSprite = 0;
+    q.m_ulColor = abgr;
+}
+
+void Text(float x, float y, const char* t, unsigned long abgr, float size, int justify = 0) {
+    if (g_nStrs >= int(sizeof(g_strs) / sizeof(g_strs[0]))) return;
+    SPluginString_t& s = g_strs[g_nStrs++];
+    strncpy_s(s.m_szString, t, _TRUNCATE);
+    s.m_afPos[0] = x, s.m_afPos[1] = y;
+    s.m_iFont = 1, s.m_fSize = size, s.m_iJustify = justify, s.m_ulColor = abgr;
+}
+
+void BuildMenu() {
+    g_nQuads = g_nStrs = 0;
+    if (!g_menu.load() || !g_fontName[0]) return;
+    constexpr unsigned long kWhite = 0xF2FFFFFF, kDim = 0xB3FFFFFF, kPanel = 0xD9141414, kPick = 0xFF2F6FD9;
+    const float x0 = 0.03f, x1 = 0.40f, y0 = 0.08f, row = 0.042f;
+    Quad(x0, y0, x1, y0 + 0.07f + kRows * row + 0.05f, kPanel);
+    Text(x0 + 0.015f, y0 + 0.015f, "Tellus", kWhite, 0.030f);
+    char depth[40];
+    sprintf_s(depth, "%.2fx", kDepths[g_depth.load()]);
+    const char* names[kRows] = {"Rut shading", "Rut depth (next session)", "Keep ruts between sessions"};
+    const char* values[kRows] = {g_cfg.show ? "On" : "Off", depth, g_cfg.keep ? "On" : "Off"};
+    for (int i = 0; i < kRows; ++i) {
+        const float y = y0 + 0.065f + i * row;
+        if (i == g_row.load()) Quad(x0, y - 0.004f, x0 + 0.004f, y + row - 0.008f, kPick);
+        Text(x0 + 0.015f, y, names[i], i == g_row.load() ? kWhite : kDim, 0.022f);
+        Text(x1 - 0.015f, y, values[i], kWhite, 0.022f, 2);
+    }
+    Text(x0 + 0.015f, y0 + 0.07f + kRows * row + 0.012f, "Up/Down pick   Left/Right change   F6 close", kDim, 0.018f);
+}
+
+// Render thread: the keys, while the game has the keyboard.
+void MenuKeys() {
+    static bool was[5] = {};
+    const int vk[5] = {VK_F6, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
+    bool hit[5];
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    for (int i = 0; i < 5; ++i) {
+        const bool down = pid == GetCurrentProcessId() && (GetAsyncKeyState(vk[i]) & 0x8000) != 0;
+        hit[i] = down && !was[i];
+        was[i] = down;
+    }
+    if (hit[0]) {
+        const bool open = !g_menu.load();
+        if (open) g_depth.store(DepthIndex(ProfileDepth()));
+        g_menu.store(open);
+    }
+    if (!g_menu.load()) return;
+    if (hit[1]) g_row.store((g_row.load() + kRows - 1) % kRows);
+    if (hit[2]) g_row.store((g_row.load() + 1) % kRows);
+    const int step = hit[4] ? 1 : hit[3] ? -1 : 0;
+    if (!step) return;
+    std::string ini = ReadFile(g_dir + "tellus.ini");
+    switch (g_row.load()) {
+    case 0:
+        g_cfg.show = !g_cfg.show;
+        g_shown.store(g_cfg.show);
+        Log(g_cfg.show ? "shown" : "hidden (the game's own ground)");
+        WriteFile(g_dir + "tellus.ini", SetLine(ini, "show", g_cfg.show ? "1" : "0"));
+        break;
+    case 1: {
+        const int d = std::clamp(g_depth.load() + step, 0, kDepthCount - 1);
+        g_depth.store(d);
+        SetProfileDepth(kDepths[d]);
+        break;
+    }
+    default:
+        g_cfg.keep = !g_cfg.keep;
+        Log(g_cfg.keep ? "ruts kept between sessions" : "fresh track each session");
+        WriteFile(g_dir + "tellus.ini", SetLine(ini, "keep", g_cfg.keep ? "1" : "0"));
+    }
 }
 
 using SwapFn = BOOL(WINAPI*)(HDC);
@@ -317,6 +471,7 @@ BOOL WINAPI hkSwap(HDC dc) {
     if (gl) {
         RenderTick(g_activeTex);   // before Adopt: the texture is on kUnit when a program first draws
         if (g_rescan.exchange(false)) Adopt();
+        MenuKeys();
         static ULONGLONG next = 0;
         static FILETIME seen{};
         if (GetTickCount64() >= next) {
@@ -337,7 +492,7 @@ __declspec(dllexport) char* GetModID() { return (char*)GAME_MXB.plugin_id; }
 __declspec(dllexport) int GetModDataVersion() { return GAME_MXB.plugin_data_version; }
 __declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion; }
 
-__declspec(dllexport) int Startup(char*) {
+__declspec(dllexport) int Startup(char* savePath) {
     using namespace tellus;
     HMODULE self = nullptr;
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -348,7 +503,10 @@ __declspec(dllexport) int Startup(char*) {
     g_dir.resize(g_dir.find_last_of('\\') + 1);
     g_log = _fsopen((g_dir + "tellus.log").c_str(), "w", _SH_DENYWR);   // readable while the game runs
     Log("Tellus v" FROSTMOD_VERSION " (%s)", p);
+    g_save = savePath ? savePath : "";
+    if (!g_save.empty() && g_save.back() != '\\') g_save += '\\';
     g_cfg = ParseIni(ReadFile(g_dir + "tellus.ini"));
+    ClearSavedRuts();
     g_shown.store(g_cfg.show);
     g_orient.store(g_cfg.orient);
     HMODULE gl = GetModuleHandleA("opengl32.dll");
@@ -358,15 +516,17 @@ __declspec(dllexport) int Startup(char*) {
     if (!swap || (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) ||
         MH_CreateHook(swap, (void*)&hkSwap, (void**)&g_oSwap) != MH_OK || MH_EnableHook(swap) != MH_OK) {
         Log("off: wglSwapBuffers could not be hooked");
-        return -1;
+        return 3;
     }
     g_tex.assign(size_t(kGrid) * kGrid * 4, 0);
     g_queued.assign(size_t(kTiles) * kTiles, 0);
     g_run.store(true);
     g_worker = std::thread(Work);
     Log("on%s", g_cfg.debug ? " (debug: dug ground red, raised green)" : "");
-    return -1;   // no telemetry wanted
+    return 3;   // the slowest telemetry rate: Tellus reads none, but a plugin that asks for none is not kept by every build
 }
+
+__declspec(dllexport) void RunTelemetry(void*, int, float, float) {}
 
 __declspec(dllexport) void Shutdown() {
     using namespace tellus;
@@ -379,5 +539,40 @@ __declspec(dllexport) void Shutdown() {
 
 // A new event may load another track: its terrain programs are looked for again.
 __declspec(dllexport) void EventInit(void*, int) { tellus::g_rescan.store(true); }
+
+// The game saves the track's ruts as the event closes; with keep=0 they go, off the game's thread,
+// for the next few seconds while it writes.
+__declspec(dllexport) void EventDeinit() {
+    std::thread([] {
+        for (int i = 0; i < 10; ++i) tellus::ClearSavedRuts(), std::this_thread::sleep_for(std::chrono::seconds(1));
+    }).detach();
+}
+
+// The menu's font: the one FrostMod and MXB Coach draw with, embedded, written beside the plugin
+// here, the one moment it is sure to be on disk before the game reads it.
+__declspec(dllexport) int DrawInit(int* numSprites, char** spriteNames, int* numFonts, char** fontNames) {
+    using namespace tellus;
+    *numSprites = 0, *spriteNames = nullptr, *numFonts = 0, *fontNames = nullptr;
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       (LPCSTR)&DrawInit, &self);
+    HRSRC res = FindResourceA(self, MAKEINTRESOURCEA(200), MAKEINTRESOURCEA(10));
+    HGLOBAL data = res ? LoadResource(self, res) : nullptr;
+    const void* p = data ? LockResource(data) : nullptr;
+    const DWORD n = res ? SizeofResource(self, res) : 0;
+    if (!p || !n) return Log("menu: no embedded font"), -1;
+    CreateDirectoryA((g_dir + "tellus_data").c_str(), nullptr);
+    WriteFile(g_dir + "tellus_data\\tellus.fnt", std::string(static_cast<const char*>(p), n));
+    strcpy_s(g_fontName, "tellus_data\\tellus.fnt");
+    *numFonts = 1, *fontNames = g_fontName;
+    return 0;
+}
+
+// On track, spectating or in a replay: the menu, while F6 has it open.
+__declspec(dllexport) void Draw(int, int* numQuads, void** quads, int* numStrings, void** strings) {
+    using namespace tellus;
+    BuildMenu();
+    *numQuads = g_nQuads, *quads = g_quads, *numStrings = g_nStrs, *strings = g_strs;
+}
 
 }  // extern "C"

@@ -17,33 +17,75 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
 namespace tellus {
 
-// tellus.ini beside the plugin, re-read while the game runs.
+// The value of `key=` on a line of its own in `text`, or "".
+inline std::string LineValue(const std::string& text, const char* key) {
+    const std::string k = std::string(key) + "=";
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        if (text.compare(at, k.size(), k) == 0) {
+            std::string v = text.substr(at + k.size(), end - at - k.size());
+            while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
+            return v;
+        }
+        at = end + 1;
+    }
+    return "";
+}
+
+// `text` with `key=value`: the line replaced where it is, else added at the end. Every other line
+// stays as it was, so a hand-edited file or the game's own profile.ini keeps its order.
+inline std::string SetLine(const std::string& text, const char* key, const std::string& value) {
+    const std::string k = std::string(key) + "=";
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        if (text.compare(at, k.size(), k) == 0) {
+            const size_t stop = end > at && text[end - 1] == '\r' ? end - 1 : end;
+            return text.substr(0, at) + k + value + text.substr(stop);
+        }
+        at = end + 1;
+    }
+    const bool crlf = text.find("\r\n") != std::string::npos;
+    std::string out = text;
+    if (!out.empty() && out.back() != '\n') out += crlf ? "\r\n" : "\n";
+    return out + k + value + (crlf ? "\r\n" : "\n");
+}
+
+// tellus.ini beside the plugin, re-read while the game runs; the menu (F6) writes it.
 struct Config {
     bool show = true;     // show=0: the game's own ground, for an A/B in one session
+    bool keep = true;     // keep=0: every session starts on a fresh track (the saved ruts removed)
     bool debug = false;   // debug=1: dug ground red, raised green (read at game start only)
     int  orient = 0;      // orient=0..7: bit 0 mirror columns, bit 1 mirror rows, bit 2 swap
 };
 
 inline Config ParseIni(const std::string& text) {
     Config c;
-    size_t at = 0;
-    while (at < text.size()) {
-        size_t end = text.find('\n', at);
-        if (end == std::string::npos) end = text.size();
-        const std::string line = text.substr(at, end - at);
-        at = end + 1;
-        int v;
-        if (std::sscanf(line.c_str(), "show=%d", &v) == 1) c.show = v != 0;
-        else if (std::sscanf(line.c_str(), "debug=%d", &v) == 1) c.debug = v == 1;
-        else if (std::sscanf(line.c_str(), "orient=%d", &v) == 1) c.orient = v & 7;
-    }
+    const std::string show = LineValue(text, "show"), keep = LineValue(text, "keep");
+    c.show = show != "0";
+    c.keep = keep != "0";
+    c.debug = LineValue(text, "debug") == "1";
+    c.orient = std::atoi(LineValue(text, "orient").c_str()) & 7;
     return c;
+}
+
+// Rut depth is the game's own Testing deformation (testing_deformation_scale in the profile):
+// how hard the wheels dig. 0.08 is the game's default.
+constexpr float kDepths[] = {0.08f, 0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f};
+constexpr int   kDepthCount = int(sizeof(kDepths) / sizeof(kDepths[0]));
+inline int DepthIndex(float scale) {
+    int best = 0;
+    for (int i = 1; i < kDepthCount; ++i)
+        if (std::fabs(kDepths[i] - scale) < std::fabs(kDepths[best] - scale)) best = i;
+    return best;
 }
 
 // The game's terrain fragment shaders (the ones that sample the whole-terrain `mask` at

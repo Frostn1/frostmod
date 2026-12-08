@@ -39,8 +39,9 @@ struct Config {
     int max = 2000;
     float back = 0.72f, down = 0.2f;
     bool debug = false;   // roostdebug=1: one log line a second
+    bool heat = true;     // exhaust heat shimmer
     bool operator==(const Config& o) const {
-        return on == o.on && amt == o.amt && dust == o.dust && crash == o.crash && others == o.others &&
+        return on == o.on && heat == o.heat && amt == o.amt && dust == o.dust && crash == o.crash && others == o.others &&
                max == o.max && back == o.back && down == o.down && debug == o.debug;
     }
 };
@@ -62,6 +63,7 @@ inline bool ParseCfgLine(const char* line, Config& c) {
     else if (std::sscanf(line, "roostcrash=%d", &v) == 1) c.crash = v == 1;
     else if (std::sscanf(line, "roostothers=%d", &v) == 1) c.others = v == 1;
     else if (std::sscanf(line, "roostdebug=%d", &v) == 1) c.debug = v == 1;
+    else if (std::sscanf(line, "roostheat=%d", &v) == 1) c.heat = v == 1;
     else if (std::sscanf(line, "roost=%d", &v) == 1) c.on = v == 1;
     else return false;
     Sanitize(c);
@@ -82,6 +84,7 @@ inline std::string CfgLines(const Config& c) {
     if (c.max != d.max) { std::snprintf(b, sizeof(b), "roostmax=%d\n", c.max); s += b; }
     put("roostback", c.back, d.back); put("roostdown", c.down, d.down);
     if (c.debug) s += "roostdebug=1\n";
+    if (!c.heat) s += "roostheat=0\n";
     return s;
 }
 
@@ -165,6 +168,13 @@ class Sim {
         }
         for (int i = 0; i < dust; ++i) Spawn(DUST, pos, base * .25f + RandomUnit() * Range(.2f, 1.2f), ground, KindColour(c, DUST), largeDust ? .8f : 0);
     }
+    void WheelDust(Vec3 contact, Vec3 velocity, float speed, float dt, int wheel, Colour c) {
+        dustCarry_[wheel] += cfg_.dust * 14 * Clamp(speed / 14, 0, 1.2f) * dt;
+        const int n = int(dustCarry_[wheel]); dustCarry_[wheel] -= n;
+        for (int i = 0; i < n; ++i) Spawn(DUST, contact, velocity * .25f + RandomUnit() * .5f + Vec3{0, Range(.3f, .9f), 0}, contact.y, KindColour(c, DUST));
+    }
+
+public:
     Vec3 Forward(const Bike& b) {
         Vec3 v = b.velocity; v.y = 0;
         if (Length(v) > 2) {
@@ -183,13 +193,6 @@ class Sim {
         if (forwardNegative_) f = f * -1; f.y = 0;
         return Normal(f);
     }
-    void WheelDust(Vec3 contact, Vec3 velocity, float speed, float dt, int wheel, Colour c) {
-        dustCarry_[wheel] += cfg_.dust * 14 * Clamp(speed / 14, 0, 1.2f) * dt;
-        const int n = int(dustCarry_[wheel]); dustCarry_[wheel] -= n;
-        for (int i = 0; i < n; ++i) Spawn(DUST, contact, velocity * .25f + RandomUnit() * .5f + Vec3{0, Range(.3f, .9f), 0}, contact.y, KindColour(c, DUST));
-    }
-
-public:
     explicit Sim(unsigned seed = 1, Config cfg = {}) : cfg_(cfg), rng_(seed ? seed : 1) { Sanitize(cfg_); pool_.resize(cfg_.max); dustOrder_.reserve(cfg_.max); }
     void SetConfig(Config c) {
         Sanitize(c); cfg_ = c;

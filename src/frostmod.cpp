@@ -5258,6 +5258,62 @@ static void DrawGoggle(int mode, int w, int h) {
     glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glPopAttrib(); if (activeTexture) activeTexture((GLenum)oldActive); if (useProgram) useProgram((GLuint)program);
 }
 
+// Exhaust heat: the frame round the pipe and the plume rising off it is copied and drawn back
+// through a grid whose texture coordinates wobble. The wobble is zero at the patch's edge, so the
+// patch never shows a seam.
+static GLuint heatTex = 0;
+static int heatTexW = 0, heatTexH = 0;
+static float heatClock = 0;
+static void DrawHeat(const coachline::Mat4& v, int vp[4], float t) {
+    const roost::Vec3 up{0, 1, 0}, fwd = sim.Forward(bike), side = roost::Normal(roost::Cross(up, fwd), {1, 0, 0});
+    const roost::Vec3 tip = bike.pos - fwd * .78f + side * .16f + up * .2f, end = tip - fwd * .35f + up * .45f;
+    GLfloat p[16]; glGetFloatv(GL_PROJECTION_MATRIX, p);
+    auto project = [&](roost::Vec3 w, float& x, float& y, float& eyeZ) {
+        float e[4], c[4]; const float wv[4] = {w.x, w.y, w.z, 1};
+        for (int r = 0; r < 4; ++r) e[r] = v.m[r]*wv[0] + v.m[4+r]*wv[1] + v.m[8+r]*wv[2] + v.m[12+r];
+        for (int r = 0; r < 4; ++r) c[r] = p[r]*e[0] + p[4+r]*e[1] + p[8+r]*e[2] + p[12+r]*e[3];
+        if (c[3] < .1f) return false;
+        x = vp[0] + (c[0]/c[3]*.5f + .5f) * vp[2]; y = vp[1] + (c[1]/c[3]*.5f + .5f) * vp[3]; eyeZ = std::fabs(e[2]); return true;
+    };
+    float x0, y0, z0, x1, y1, z1;
+    if (!project(tip, x0, y0, z0) || !project(end, x1, y1, z1)) return;
+    const float r = .22f * p[5] * vp[3] * .5f / z0;   // 0.22 m at the pipe, in pixels
+    if (r < 6 || r > 400) return;
+    const int bx0 = (std::max)(vp[0], int((std::min)(x0, x1) - r)), by0 = (std::max)(vp[1], int((std::min)(y0, y1) - r));
+    const int bx1 = (std::min)(vp[0] + vp[2], int((std::max)(x0, x1) + r) + 1), by1 = (std::min)(vp[1] + vp[3], int((std::max)(y0, y1) + r) + 1);
+    const int w = bx1 - bx0, h = by1 - by0;
+    if (w < 8 || h < 8) return;
+    GLint oldActive = 0, oldTexture = 0, program = 0; glGetIntegerv(0x84E0, &oldActive); glGetIntegerv(0x8B8D, &program);
+    if (activeTexture) activeTexture(0x84C0); glGetIntegerv(0x8069, &oldTexture);
+    if (!heatTex) glGenTextures(1, &heatTex);
+    glBindTexture(GL_TEXTURE_2D, heatTex);
+    if (w > heatTexW || h > heatTexH) {
+        heatTexW = (std::max)(w, heatTexW); heatTexH = (std::max)(h, heatTexH);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, heatTexW, heatTexH, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, bx0, by0, w, h);
+    const float amp = r * .05f * (.35f + .65f * bike.throttle), sx = x1 - x0, sy = y1 - y0, len2 = sx * sx + sy * sy + 1e-3f;
+    glPushAttrib(GL_ALL_ATTRIB_BITS); if (useProgram) useProgram(0);
+    glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_BLEND); glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_CULL_FACE); glDisable(GL_ALPHA_TEST);
+    glEnable(GL_TEXTURE_2D); glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(vp[0], vp[0] + vp[2], vp[1], vp[1] + vp[3], -1, 1);
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    const int n = 14;
+    auto vertex = [&](int i, int j) {
+        const float px = bx0 + w * float(i) / n, py = by0 + h * float(j) / n;
+        const float s = roost::Clamp(((px - x0) * sx + (py - y0) * sy) / len2, 0, 1), dx = px - (x0 + sx * s), dy = py - (y0 + sy * s);
+        const float e = std::pow(roost::Clamp(1 - std::sqrt(dx * dx + dy * dy) / r, 0, 1), 2) * (1 - .5f * s);
+        const float ox = amp * e * std::sin(py * .35f + px * .05f + t * 9), oy = amp * e * .6f * std::cos(px * .3f - t * 7);
+        glTexCoord2f((px - bx0 + ox) / heatTexW, (py - by0 + oy) / heatTexH); glVertex2f(px, py);
+    };
+    glBegin(GL_QUADS);
+    for (int i = 0; i < n; ++i) for (int j = 0; j < n; ++j) { vertex(i, j); vertex(i + 1, j); vertex(i + 1, j + 1); vertex(i, j + 1); }
+    glEnd();
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glPopAttrib();
+    glBindTexture(GL_TEXTURE_2D, (GLuint)oldTexture); if (activeTexture) activeTexture((GLenum)oldActive); if (useProgram) useProgram((GLuint)program);
+}
+
 // The ground just behind the rear wheel, read back a frame late (never a stall), tints the dirt.
 // A read whose depth is well nearer than that ground point saw the bike, the rider or a wall: skipped.
 static float groundEyeZ[2];
@@ -5324,7 +5380,8 @@ void Seam(int vp[4]) {
         glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity(); glMultMatrixf(view.view.m);
         if(query[queryWrite]) beginQuery(0x88BF /*TIME_ELAPSED*/,query[queryWrite]); DrawVertices(); if(query[queryWrite]) endQuery(0x88BF); glPopMatrix();
         if(query[1-queryWrite]) { GLuint ready=0; getQuery(query[1-queryWrite],0x8867 /*RESULT_AVAILABLE*/,&ready); if(ready){GLuint ns=0;getQuery(query[1-queryWrite],0x8866 /*RESULT*/,&ns);gpuSum+=ns/1e6;} } queryWrite=1-queryWrite;
-        ReadGround(view.view,vp,dt); }
+        ReadGround(view.view,vp,dt);
+        if (g_roostCfg.heat && haveBike) DrawHeat(view.view,vp,heatClock+=dt); }
     }
     if (g_camCfg.on && g_camCfg.goggle && camfp::fp) DrawGoggle(g_camCfg.goggle,vp[2],vp[3]);
     LARGE_INTEGER end; QueryPerformanceCounter(&end); cpuSum += double(end.QuadPart-q.QuadPart)*1000/f.QuadPart; ++perfFrames;

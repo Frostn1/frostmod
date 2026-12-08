@@ -127,7 +127,7 @@ target_include_directories(thorvg PUBLIC "${thorvg_SOURCE_DIR}/inc" "${thorvg_SO
     "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw")
 
 # --- the mod DLL ---------------------------------------------------------------
-add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
+add_library(frostmod SHARED src/frostmod.cpp src/ruts.cpp src/coachterrain.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
 target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxguid)
 # Be explicit about MinHook's headers in case the target doesn't export them.
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
@@ -338,6 +338,8 @@ add_executable(dyncam_test tests/dyncam_test.cpp)
 add_test(NAME dyncam COMMAND dyncam_test)
 add_executable(roost_test tests/roost_test.cpp)
 add_test(NAME roost COMMAND roost_test)
+add_executable(ruts_test tests/ruts_test.cpp)
+add_test(NAME ruts COMMAND ruts_test)
 # --- a stack in the log when the game stops presenting frames (src/hangwatch.h) ---
 add_executable(hangwatch_test tests/hangwatch_test.cpp)
 add_test(NAME hangwatch COMMAND hangwatch_test)

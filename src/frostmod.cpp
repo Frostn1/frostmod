@@ -87,6 +87,7 @@
 #include "hotkey.h"       // menukey=: the key that opens the FrostMod menu (F8 by default)
 #include "ridersync.h"    // content-addressed rider, helmet and boots model sync
 #include "shaderup.h"     // shaders=1: upgraded material shading in the game's own GLSL (off by default)
+#include "ruts.h"         // ruts=1: the game's rut layer lit and coloured in its terrain shaders
 #include "shaderswitch.h" // shaders=1: the live A/B relink that keeps the game's uniform locations
 #include <intrin.h>     // _ReturnAddress (texcompress: uploads from the game only)
 #include <psapi.h>      // GetProcessMemoryInfo (memdiag)
@@ -4833,6 +4834,8 @@ static shaderup::Config  g_suCfg;
 // MXB App changes the file; F8 > C changes it live. Render thread after load.
 static dyncam::Config    g_camCfg;
 static roost::Config     g_roostCfg;
+// ruts=1 (src/ruts.h): read at load; rutsorient= is re-read with the camera settings.
+static ruts::Config      g_rutsCfg;
 // shaderkey=: the live A/B key (upgraded <-> the game's own shading). Ctrl+Shift+S unless set.
 static frostmod::hotkey::Hotkey SuDefaultKey() {
     frostmod::hotkey::Hotkey k; k.vk = 'S'; k.ctrl = true; k.shift = true; return k;
@@ -4981,6 +4984,7 @@ static void LoadOverlaySettings() {
         // shaders=, shaderbump=, ..., grade=. Read here once; whether the hooks go in is
         // decided right after this, at load.
         else if (shaderup::ParseCfgLine(line, g_suCfg)) {}
+        else if (ruts::ParseCfgLine(line, g_rutsCfg)) {}
         // The A/B key. One that cannot be parsed, or may not be bound, keeps Ctrl+Shift+S.
         else if (strncmp(line, "shaderkey=", 10) == 0) {
             char* val = line + 10;
@@ -5699,13 +5703,16 @@ static void CamReloadFromFile() {
     FILE* f = nullptr; if (fopen_s(&f, p, "r") || !f) return;
     dyncam::Config c;
     roost::Config r;
+    ruts::Config u = g_rutsCfg;
     c.debug = g_camCfg.debug;
     r.debug = g_roostCfg.debug;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         if (dyncam::ParseCfgLine(line, c)) continue;
+        if (ruts::ParseCfgLine(line, u)) continue;
         roost::ParseCfgLine(line, r);
     }
+    if (u.orient != g_rutsCfg.orient) { Log("[ruts] orient %d", u.orient); g_rutsCfg.orient = u.orient; ruts::SetOrient(u.orient); }
     fclose(f);
     if (c != g_camCfg) {
         Log("[cam] settings changed on disk (MXB App): %s", c.on ? "on" : "off");
@@ -8698,6 +8705,7 @@ struct Shader {
     std::string            orig;              // the game's own text
     const shaderup::Known* known = nullptr;   // its table row, if any
     bool                   upgraded = false;  // what the driver holds now
+    bool                   rutted = false;    // ruts=1: a terrain shader, the rut lines appended
 };
 struct Program {
     std::vector<shaderup::Loc> game;          // the locations the game asked for and kept
@@ -8760,10 +8768,12 @@ static void APIENTRY hkSource(GLuint sh, GLsizei count, const char* const* str, 
     const shaderup::Known* k = shaderup::Find(shaderup::Hash(src), src.size());
     shaderup::Result r;
     if (k && g_live.load()) r = shaderup::Upgrade(src, *k, g_suCfg);
+    std::string rutted = r.ok ? r.out : src;
+    const bool rut = g_rutsCfg.on && ruts::IsTerrain(shaderup::Hash(src), src.size()) && ruts::Patch(rutted, g_rutsCfg.debug);
     {
         std::lock_guard<std::mutex> lk(g_mx);
         Shader& s = g_shaders[sh];
-        s.orig = src; s.known = k; s.upgraded = r.ok;
+        s.orig = src; s.known = k; s.upgraded = r.ok; s.rutted = rut;
         // A material shader we do not know: say so once, so a new game build shows in the log.
         if (!k && src.find("gl_FrontMaterial.shininess") != std::string::npos && src.find("fm_spec(") == std::string::npos &&
             g_unknownLogged.insert(shaderup::Hash(src)).second)
@@ -8776,7 +8786,10 @@ static void APIENTRY hkSource(GLuint sh, GLsizei count, const char* const* str, 
     if (r.ok) {
         g_swapped.fetch_add(1);
         Log("[shaders] shader %u: %s (%016llx) upgraded", sh, k->label, (unsigned long long)k->hash);
-        const char* p = r.out.c_str();
+    }
+    if (rut) Log("[ruts] shader %u: terrain (%016llx) takes the rut lines", sh, (unsigned long long)shaderup::Hash(src));
+    if (r.ok || rut) {
+        const char* p = rutted.c_str();
         g_oSource(sh, 1, &p, nullptr);
         return;
     }
@@ -8790,7 +8803,7 @@ static void APIENTRY hkCompile(GLuint sh) {
     {
         std::lock_guard<std::mutex> lk(g_mx);
         auto it = g_shaders.find(sh);
-        if (it == g_shaders.end() || !it->second.upgraded) return;
+        if (it == g_shaders.end() || !(it->second.upgraded || it->second.rutted)) return;
         orig = it->second.orig;
     }
     if (!Resolve() || shaderswitch::Status(g_gl, sh, shaderswitch::kCompileStatus)) return;
@@ -8799,9 +8812,11 @@ static void APIENTRY hkCompile(GLuint sh) {
     shaderswitch::SetSource(g_gl, sh, orig);
     g_oCompile(sh);
     std::lock_guard<std::mutex> lk(g_mx);
-    g_shaders[sh].upgraded = false;
+    g_shaders[sh].upgraded = g_shaders[sh].rutted = false;
     g_fallbacks.fetch_add(1);
 }
+
+static void RutSampler(GLuint p);
 
 static void APIENTRY hkLink(GLuint p) {
     g_oLink(p);
@@ -8812,9 +8827,9 @@ static void APIENTRY hkLink(GLuint p) {
             std::lock_guard<std::mutex> lk(g_mx);
             for (GLuint sh : shaderswitch::Attached(g_gl, p)) {
                 auto it = g_shaders.find(sh);
-                if (it != g_shaders.end() && it->second.upgraded) {
+                if (it != g_shaders.end() && (it->second.upgraded || it->second.rutted)) {
                     back.push_back({sh, it->second.orig});
-                    it->second.upgraded = false;
+                    it->second.upgraded = it->second.rutted = false;
                 }
             }
         }
@@ -8826,6 +8841,15 @@ static void APIENTRY hkLink(GLuint p) {
         g_fallbacks.fetch_add((int)back.size());
         if (!shaderswitch::Status(g_gl, p, shaderswitch::kLinkStatus)) return;
     }
+    bool rutted = false;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (GLuint sh : shaderswitch::Attached(g_gl, p)) {
+            auto it = g_shaders.find(sh);
+            rutted = rutted || (it != g_shaders.end() && it->second.rutted);
+        }
+    }
+    if (rutted) RutSampler(p);
     auto locs = shaderswitch::Locations(g_gl, p);
     std::lock_guard<std::mutex> lk(g_mx);
     g_programs[p].game = std::move(locs);
@@ -8906,6 +8930,54 @@ static void Scan() {
     Log("[shaders] %d program(s) live, %d shader source(s) the hooks had not seen adopted", programs, adopted);
 }
 
+// The rut layer's sampler on its unit (a new uniform: the game never sets it), and the texture
+// there before the program first draws. Context current.
+static void RutSampler(GLuint p) {
+    const GLint at = g_gl.uLoc(p, "rut_layer");
+    if (at < 0) return;
+    ruts::RenderTick(g_activeTex);
+    const GLuint prev = g_gl.handle(shaderswitch::kProgramObject);
+    g_gl.use(p);
+    g_u1i(at, ruts::kUnit);
+    g_gl.use(prev);
+}
+
+// ruts=1 after a late start: a terrain program the game linked before the hooks gets the rut
+// lines by the same relink the A/B switch uses. -1 refused, 0 nothing to do, 1 done.
+static int Rut(GLuint p) {
+    if (!shaderswitch::IsProgram(g_gl, p)) return 0;
+    std::vector<shaderswitch::Change> ch;
+    std::vector<shaderup::Loc> game;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        auto pit = g_programs.find(p);
+        if (pit == g_programs.end()) return 0;
+        game = pit->second.game;
+        for (GLuint sh : shaderswitch::Attached(g_gl, p)) {
+            auto it = g_shaders.find(sh);
+            if (it == g_shaders.end() || it->second.rutted) continue;
+            const Shader& s = it->second;
+            if (!ruts::IsTerrain(shaderup::Hash(s.orig), s.orig.size())) continue;
+            std::string now = s.orig;
+            if (s.upgraded) { auto r = shaderup::Upgrade(s.orig, *s.known, g_suCfg); if (r.ok) now = r.out; }
+            std::string to = now;
+            if (ruts::Patch(to, g_rutsCfg.debug)) ch.push_back({sh, to, now});
+        }
+    }
+    if (ch.empty()) return 0;
+    std::string why;
+    const auto out = shaderswitch::Relink(g_gl, p, ch, game, &why);
+    if (out != shaderswitch::Outcome::Switched) {
+        Log("[ruts] program %u could not take the rut lines (%s); %s", p, why.c_str(),
+            out == shaderswitch::Outcome::Refused ? "left as it was" : "AND DID NOT GO BACK CLEANLY - restart the game");
+        return -1;
+    }
+    RutSampler(p);
+    std::lock_guard<std::mutex> lk(g_mx);
+    for (const auto& c : ch) g_shaders[c.shader].rutted = true;
+    return 1;
+}
+
 // Switch one program's upgradable shaders to `on`. -1 refused (left as it was), 0 nothing to
 // do, 1 switched.
 static int Switch(GLuint p, bool on) {
@@ -8922,8 +8994,10 @@ static int Switch(GLuint p, bool on) {
             if (it == g_shaders.end() || !it->second.known || it->second.upgraded == on) continue;
             const Shader& s = it->second;
             auto r = shaderup::Upgrade(s.orig, *s.known, g_suCfg);
-            if (on && r.ok) ch.push_back({sh, r.out, s.orig});
-            else if (!on) ch.push_back({sh, s.orig, r.ok ? r.out : s.orig});
+            std::string mine = s.orig, up = r.ok ? r.out : s.orig;
+            if (s.rutted) ruts::Patch(mine, g_rutsCfg.debug), ruts::Patch(up, g_rutsCfg.debug);
+            if (on && r.ok) ch.push_back({sh, up, mine});
+            else if (!on) ch.push_back({sh, mine, up});
         }
     }
     if (ch.empty()) return 0;
@@ -8951,6 +9025,11 @@ static void SetLive(bool on, bool quiet = false) {
     { std::lock_guard<std::mutex> lk(g_mx); for (auto& kv : g_programs) ps.push_back(kv.first); }
     int sw = 0, bad = 0;
     for (GLuint p : ps) { const int r = Switch(p, on); sw += r > 0; bad += r < 0; }
+    if (g_rutsCfg.on) {
+        int rut = 0, refused = 0;
+        for (GLuint p : ps) { const int r = Rut(p); rut += r > 0; refused += r < 0; }
+        if (rut || refused) Log("[ruts] %d terrain program(s) took the rut lines, %d refused", rut, refused);
+    }
     DrainErrors();
     if (!quiet || sw || bad)
         Log("[shaders] %s: %d program(s) switched, %d left as they were",
@@ -9043,9 +9122,10 @@ static void GradePass() {
 // At load, right after the settings are read: with shaders=1 the hook on wglGetProcAddress goes
 // in before the game makes its context. With shaders=0 nothing is hooked at all.
 static void SuInstall() {
-    if (!g_suCfg.on) { Log("[shaders] off (shaders=1 in frostmod_radar.cfg, or F8 > S, turns it on)"); return; }
+    if (g_rutsCfg.on) ruts::Start(g_rutsCfg, [](const char* m) { Log("%s", m); });
+    if (!g_suCfg.on && !g_rutsCfg.on) { Log("[shaders] off (shaders=1 in frostmod_radar.cfg, or F8 > S, turns it on)"); return; }
     su::g_want.store(true);
-    su::g_live.store(true);
+    su::g_live.store(g_suCfg.on);
     HMODULE gl = GetModuleHandleA("opengl32.dll");
     void* gp = gl ? (void*)GetProcAddress(gl, "wglGetProcAddress") : nullptr;
     if (!gp || !InstallHook(gp, (void*)&su::hkGetProc, (void**)&su::g_oGetProc, "shaders opengl32!wglGetProcAddress"))
@@ -9073,6 +9153,7 @@ void SuMenuToggle() {
 // Every frame, render thread: the first-frame catch-up and the A/B key.
 static void SuRenderTick() {
     if (!su::g_want.load() || g_unloading.load()) return;
+    if (g_rutsCfg.on && su::Resolve()) ruts::RenderTick(su::g_activeTex);
     static bool first = true;
     if (first) {
         first = false;
@@ -12220,6 +12301,7 @@ static void TdStopThreads(bool canBlock) {
     MsgFeedStop(canBlock);   // no-op in the plugin copy, which never started one
     HangWatchStop(canBlock);
     MdStop(canBlock);
+    ruts::Stop(canBlock);   // a pass checks every 100 ms whether to go on
     if (g_nvThread && canBlock) {
         if (WaitForSingleObject(g_nvThread, 2000) != WAIT_OBJECT_0)
             Log("[nvthread] worker still running during unload");

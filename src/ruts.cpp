@@ -1,0 +1,206 @@
+// ruts.h's in-process part: copying the game's rut layer into the texture the terrain shaders
+// read. A worker thread reads the layer once a second and re-encodes only the 64x64 tiles that
+// moved; the render thread uploads at most kTilesPerFrame of them a frame.
+
+#include "ruts.h"
+
+#include "coachterrain.h"
+#include "offsets.h"
+
+#include <windows.h>
+#include <GL/gl.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <chrono>
+#include <mutex>
+#include <thread>
+
+namespace ruts {
+namespace {
+
+constexpr size_t kOffLayer   = 0x7A8;  // qword: int32 per cell, 16.16 fixed, positive = dug
+constexpr size_t kOffVScale  = 0x760;  // float: metres the full uint16 height range spans
+constexpr int    kTile       = 64;
+constexpr int    kTiles      = (kGrid + kTile - 1) / kTile;
+constexpr int    kTilesPerFrame = 64;
+
+void (*g_log)(const char*) = nullptr;
+std::atomic<bool> g_run{false};
+std::atomic<int>  g_orient{0};
+std::thread       g_worker;
+std::vector<uint8_t> g_tex;            // kGrid^2 RGBA, written by the worker, read by uploads
+std::mutex        g_mx;
+std::vector<int>  g_pending;           // tile indices to upload, under g_mx
+std::vector<char> g_queued;            // per tile: already in g_pending, under g_mx
+GLuint            g_glTex = 0;
+
+void Log(const char* fmt, ...) {
+    char b[400];
+    va_list a;
+    va_start(a, fmt);
+    std::vsnprintf(b, sizeof(b), fmt, a);
+    va_end(a);
+    if (g_log) g_log(b);
+}
+
+bool CopyGuarded(void* dst, const void* src, size_t n) {
+    __try {
+        std::memcpy(dst, src, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The slot whose heightfield is loaded, its layer copied into `out`. False when there is none.
+bool ReadLayer(const coachterrain::game::Terrain& t, std::vector<int32_t>& out, coachterrain::Header& hd,
+               float& vscale) {
+    for (int i = 0; i < mxb::TRACK_SLOT_COUNT; ++i) {
+        const uint8_t* slot = coachterrain::game::Slot(t, i);
+        coachterrain::Header h;
+        h = coachterrain::ReadHeader(slot);
+        if (!coachterrain::Plausible(h) || h.cols != kGrid || h.rows != kGrid) continue;
+        const int32_t* layer = nullptr;
+        if (!CopyGuarded(&layer, slot + kOffLayer, sizeof(layer)) || !layer) continue;
+        if (!CopyGuarded(&vscale, slot + kOffVScale, sizeof(vscale)) || !(vscale > 0) || !std::isfinite(vscale)) continue;
+        out.resize(size_t(kGrid) * kGrid);
+        if (!CopyGuarded(out.data(), layer, out.size() * sizeof(int32_t))) return false;
+        hd = h;
+        return true;
+    }
+    return false;
+}
+
+void Work() {
+    coachterrain::game::Terrain t;
+    std::string why;
+    if (!coachterrain::game::Locate(t, why)) {
+        Log("[ruts] off: %s", why.c_str());
+        return;
+    }
+    std::vector<int32_t> cur, prev;
+    std::vector<char>    moved(size_t(kGrid) * kGrid);
+    coachterrain::Header hd, seen;
+    int orient = -1;
+    auto told = std::chrono::steady_clock::time_point{};
+    while (g_run.load()) {
+        float vscale = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (ReadLayer(t, cur, hd, vscale)) {
+            const int o = g_orient.load();
+            const bool all = prev.size() != cur.size() || o != orient || hd != seen;
+            orient = o, seen = hd;
+            const float m = vscale / (65535.0f * 65536.0f);
+            const float dx = hd.size_x / float(kGrid - 1), dz = hd.size_z / float(kGrid - 1);
+            // A cell's encoding reads its neighbours: it is redone when any of the 3x3 moved.
+            for (int r = 0; r < kGrid; ++r)
+                for (int c = 0; c < kGrid; ++c) {
+                    const size_t i = size_t(r) * kGrid + c;
+                    moved[i] = all || cur[i] != prev[i];
+                }
+            int tiles = 0, nz = 0;
+            float deepest = 0;
+            for (int ty = 0; ty < kTiles; ++ty)
+                for (int tx = 0; tx < kTiles; ++tx) {
+                    const int x0 = tx * kTile, y0 = ty * kTile;
+                    const int x1 = (std::min)(x0 + kTile, kGrid), y1 = (std::min)(y0 + kTile, kGrid);
+                    bool dirty = all;
+                    for (int y = y0; y < y1 && !dirty; ++y)
+                        for (int x = x0; x < x1 && !dirty; ++x) {
+                            int c, r;
+                            CellFor(o, x, y, kGrid, c, r);
+                            for (int k = -1; k <= 1 && !dirty; ++k)
+                                for (int j = -1; j <= 1 && !dirty; ++j) {
+                                    const int cc = std::clamp(c + j, 0, kGrid - 1), rr = std::clamp(r + k, 0, kGrid - 1);
+                                    dirty = moved[size_t(rr) * kGrid + cc] != 0;
+                                }
+                        }
+                    if (!dirty) continue;
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) {
+                            int c, r;
+                            CellFor(o, x, y, kGrid, c, r);
+                            EncodeCell(cur.data(), kGrid, kGrid, c, r, m, dx, dz, 1.0f, &g_tex[(size_t(y) * kGrid + x) * 4]);
+                        }
+                    ++tiles;
+                    std::lock_guard<std::mutex> lk(g_mx);
+                    const int id = ty * kTiles + tx;
+                    if (!g_queued[id]) g_queued[id] = 1, g_pending.push_back(id);
+                }
+            if (tiles && t0 - told >= std::chrono::seconds(30)) {
+                for (int32_t v : cur) if (v) ++nz, deepest = (std::max)(deepest, float(v) * m);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                Log("[ruts] layer %dx%d, %.1fx%.1f m at (%.1f, %.1f), vscale %.2f: %d cells dug, deepest %.3f m; "
+                    "%d tile(s) redone in %.1f ms (orient %d)",
+                    hd.cols, hd.rows, hd.size_x, hd.size_z, hd.origin_x, hd.origin_z, vscale, nz, deepest, tiles, ms, o);
+                told = t0;
+            }
+            prev.swap(cur);
+        }
+        for (int i = 0; i < 10 && g_run.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+}  // namespace
+
+void Start(const Config& c, void (*log)(const char*)) {
+    g_log = log;
+    g_orient.store(c.orient);
+    if (!c.on || g_run.exchange(true)) return;
+    g_tex.assign(size_t(kGrid) * kGrid * 4, 0);
+    g_queued.assign(size_t(kTiles) * kTiles, 0);
+    g_worker = std::thread(Work);
+}
+
+void SetOrient(int orient) { g_orient.store(orient); }
+
+void Stop(bool canBlock) {
+    if (!g_run.exchange(false) || !g_worker.joinable()) return;
+    if (canBlock) g_worker.join();
+    else g_worker.detach();
+}
+
+// Render thread, context current: the texture made (all zeros: worn nowhere, so the shader
+// leaves every pixel alone until the first copy lands), the waiting tiles uploaded, and the
+// texture put on kUnit. The game's active unit and unpack state are put back.
+void RenderTick(void(__stdcall* activeTex)(unsigned)) {
+    if (!g_run.load() || !activeTex) return;
+    GLint prevUnit = 0;
+    glGetIntegerv(0x84E0 /* GL_ACTIVE_TEXTURE */, &prevUnit);
+    activeTex(0x84C0 /* GL_TEXTURE0 */ + kUnit);
+    if (!g_glTex) {
+        glGenTextures(1, &g_glTex);
+        glBindTexture(GL_TEXTURE_2D, g_glTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE */);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+        const std::vector<uint8_t> zero(size_t(kGrid) * kGrid * 4, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kGrid, kGrid, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero.data());
+    }
+    glBindTexture(GL_TEXTURE_2D, g_glTex);
+    std::vector<int> now;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        const size_t n = (std::min)(g_pending.size(), size_t(kTilesPerFrame));
+        now.assign(g_pending.begin(), g_pending.begin() + n);
+        g_pending.erase(g_pending.begin(), g_pending.begin() + n);
+        for (int id : now) g_queued[id] = 0;
+    }
+    if (!now.empty()) {
+        glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, kGrid);
+        for (int id : now) {
+            const int x0 = (id % kTiles) * kTile, y0 = (id / kTiles) * kTile;
+            const int w = (std::min)(kTile, kGrid - x0), h = (std::min)(kTile, kGrid - y0);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, w, h, GL_RGBA, GL_UNSIGNED_BYTE,
+                            &g_tex[(size_t(y0) * kGrid + x0) * 4]);
+        }
+        glPopClientAttrib();
+    }
+    activeTex(GLenum(prevUnit));
+}
+
+}  // namespace ruts

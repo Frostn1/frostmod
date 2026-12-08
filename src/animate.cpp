@@ -73,6 +73,7 @@ std::mutex          g_mu;
 laptimer::Laps      g_laps;
 animate::Average g_avg;
 animate::Values g_tele;           // rpm, gear, speed, redline, shift
+constexpr float kLandMps = 2.5f;   // suspension speed that counts as a hard landing (@land); tuned in game
 animate::Config g_cfg;
 std::string         g_bike;           // the bike's folder name, from EventInit
 std::string         g_pbKey;         // track|bike, once EventInit has named them
@@ -950,6 +951,10 @@ void Frame() {
     static double shiftAt = -1e9;
     if (v.gear != lastGear) lastGear = v.gear, shiftAt = v.t;
     v.shiftAt = shiftAt;
+    static int lastLandings = 0;
+    static double landAt = -1e9;
+    if (v.landings != lastLandings) lastLandings = v.landings, landAt = v.t;
+    v.landAt = landAt;
     {   // the rpm lights' chase runs on at 3 to 30 bulbs a second with the revs
         static uint64_t last = now;
         static double chase = 0;
@@ -1015,7 +1020,13 @@ void Frame() {
             const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
             if (ms < a.lottieAt) continue;
             a.lottieAt = ms + 12;
-            lottie::Advance(*a.lottie, a.lottieDt, (std::max)(0.0, double(v.speed)) * 3.6, v.redline > 0 ? double(v.rpm) / v.redline : 0.0);
+            lottie::Drives d;
+            d.speedKmh = (std::max)(0.0, double(v.speed)) * 3.6;
+            d.rpm = v.redline > 0 ? double(v.rpm) / v.redline : 0.0;
+            d.throttle = v.throttle;
+            d.shift = v.t - v.shiftAt < 0.5 ? (v.t - v.shiftAt) / 0.5 : 0.0;
+            d.land = v.t - v.landAt < 0.8 ? (v.t - v.landAt) / 0.8 : 0.0;
+            lottie::Advance(*a.lottie, a.lottieDt, d);
             a.lottieDt = 0;
             if ((a.fresh = lottie::Take(*a.lottie))) ++a.freshAt;
             continue;
@@ -1244,6 +1255,20 @@ __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float 
     g_laps.on_sample(time, pos);
     QueryPerformanceCounter(&g_sampleAt);
     g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
+    // SPluginsBikeData_t past the prefix: m_afSuspVelocity[2] at 128 (m/s), m_fInputThrottle at 144 (dyncam.h reads
+    // its neighbours at the same offsets)
+    if (size >= 148) {
+        float susp[2], throttle;
+        std::memcpy(susp, (const char*)data + 128, 8);
+        std::memcpy(&throttle, (const char*)data + 144, 4);
+        g_tele.throttle = std::isfinite(throttle) ? std::clamp(throttle, 0.0f, 1.0f) : 0.0f;
+        static float lastLand = -1;
+        const float slam = (std::max)(std::fabs(susp[0]), std::fabs(susp[1]));
+        if (std::isfinite(slam) && slam > kLandMps && time - lastLand > 0.6f) {
+            lastLand = time, ++g_tele.landings;
+            Log("hard landing: suspension at %.1f m/s", slam);
+        }
+    }
 }
 
 __declspec(dllexport) void RunLap(void* data, int size) {

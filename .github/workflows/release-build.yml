@@ -4,7 +4,8 @@ name: Build Windows Release
 # frostserver.exe / frostserver.dll / frostserver.dlo (dedicated-server companion)
 # on a Windows runner. On a published GitHub Release it attaches the frostmod
 # files (the exact names frostmod.exe --update looks for on releases/latest) PLUS
-# a ready-to-run Release.zip, and the frostserver files PLUS a FrostServer.zip.
+# a ready-to-run Release.zip, the frostserver files PLUS a FrostServer.zip, and
+# animate.dlo (the name animate.dlo updates itself from; the tag is its version).
 # Can also be run manually (workflow_dispatch) to produce a build artifact only.
 #
 # Every shipped .exe/.dll/.dlo is Authenticode-signed with Azure Artifact Signing right after
@@ -95,15 +96,15 @@ jobs:
           ./scripts/sign-windows.ps1 `
             "$bin/frostmod.exe" "$bin/frostmod.dll" `
             "$bin/frostserver.exe" "$bin/frostserver.dll" `
-            "$bin/mxbcoach.dll" "$bin/frostmod_fixes.dll" "$bin/dinput8.dll"
-          foreach ($name in 'frostmod','frostserver','mxbcoach','frostmod_fixes') {
+            "$bin/mxbcoach.dll" "$bin/frostmod_fixes.dll" "$bin/animate.dll" "$bin/dinput8.dll"
+          foreach ($name in 'frostmod','frostserver','mxbcoach','frostmod_fixes','animate') {
             Copy-Item "$bin/$name.dll" "$bin/$name.dlo" -Force
           }
           # Every PE that ships must now verify.
           $signtool = $env:ARTIFACT_SIGNING_SIGNTOOL
           foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
-                         'mxbcoach.dlo','frostmod_fixes.dlo','dinput8.dll') {
+                         'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             $verification = & $signtool verify /pa /tw /v "$bin/$f" 2>&1
             if ($LASTEXITCODE -ne 0) { Write-Error "$bin/$f has no valid timestamped Authenticode signature"; exit 1 }
             $signature = Get-AuthenticodeSignature "$bin/$f"
@@ -126,7 +127,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
-                         'mxbcoach.dlo','frostmod_fixes.dlo','dinput8.dll') {
+                         'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             if (-not (Test-Path "$bin/$f")) { Write-Error "missing $bin/$f"; exit 1 }
             Copy-Item "$bin/$f" dist/
           }
@@ -367,7 +368,7 @@ jobs:
             dist/frostmod.exe dist/frostmod.dll dist/frostmod.dlo dist/Release.zip `
             dist/frostserver.exe dist/frostserver.dll dist/frostserver.dlo dist/FrostServer.zip `
             dist/dinput8.dll dist/FrostServerSetupFix.zip `
-            dist/mxbcoach.dlo dist/frostmod_fixes.dlo dist/FrostModFixes.zip dist/SHA256SUMS --clobber
+            dist/mxbcoach.dlo dist/frostmod_fixes.dlo dist/FrostModFixes.zip dist/animate.dlo dist/SHA256SUMS --clobber
 
       # Mirror the same release (same tag, title, notes, assets) to the public release-only
       # Frostn1/frostmod-releases, so this source repo can go private while every client keeps
@@ -398,7 +399,7 @@ jobs:
           }
           $assets = 'frostmod.exe','frostmod.dll','frostmod.dlo','Release.zip',
                     'frostserver.exe','frostserver.dll','frostserver.dlo','FrostServer.zip',
-                    'mxbcoach.dlo','frostmod_fixes.dlo','FrostModFixes.zip','SHA256SUMS' |
+                    'mxbcoach.dlo','frostmod_fixes.dlo','FrostModFixes.zip','animate.dlo','SHA256SUMS' |
                     ForEach-Object { "dist/$_" }
           gh release view $env:TAG --repo $env:MIRROR --json tagName 2>$null | Out-Null
           if ($LASTEXITCODE -ne 0) {

@@ -62,6 +62,13 @@ int main() {
               "a bad value keeps the default, the good line still counts");
         CHECK(bad == "preset=dash\n[channel9]\npreset=dahs\ncanvas=5x5\n", "every bad line named: %s", bad.c_str());
     }
+    // The rider's [plugin] section: update = off stops the self-update, and is no screen.
+    {
+        std::string bad;
+        CHECK(Parse("[channel6]\n", &bad).update, "updates are on by default");
+        const Config c = Parse("[plugin]\nupdate = off\nupdat = on\n[channel6]\n", &bad);
+        CHECK(!c.update && c.on[6] && bad == "updat = on\n", "update = off read, a typo named: %s", bad.c_str());
+    }
 
     // Liveries: rims and number read from the ini, at their template sizes.
     {

@@ -28,24 +28,31 @@
 #include "animate.h"
 #include "animate_lottie.h"
 #include "pluginsdk.h"
+#include "selfupdate.h"
+#include "version.h"
 
 namespace {
 
 using laptimer::Image;
 
+std::string g_self;   // this plugin's file
 std::string g_dir;    // the plugins folder, with a trailing backslash
 std::string g_save;   // the game's save folder (mods\ is under it), trailing backslash
 FILE*       g_log = nullptr;
+std::mutex  g_logMu;  // the update thread logs too, and may still be at it when Shutdown closes the log
 
 void Log(const char* fmt, ...) {
-    if (!g_log) return;
     SYSTEMTIME t;
     GetLocalTime(&t);
-    std::fprintf(g_log, "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
+    char line[4096];
+    const int n = sprintf_s(line, "[%02d:%02d:%02d] ", t.wHour, t.wMinute, t.wSecond);
     va_list a;
     va_start(a, fmt);
-    std::vfprintf(g_log, fmt, a);
+    _vsnprintf_s(line + n, sizeof(line) - n, _TRUNCATE, fmt, a);
     va_end(a);
+    std::lock_guard<std::mutex> lk(g_logMu);
+    if (!g_log) return;
+    std::fputs(line, g_log);
     std::fputc('\n', g_log);
     std::fflush(g_log);
 }
@@ -1129,6 +1136,38 @@ bool Hook() {
     return MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
 }
 
+// Riders have no MXB App to keep this file current, so it does it itself, off the game's threads: a
+// newer release's animate.dlo, signed by Creste LLC, takes this file's place and loads at the next
+// game start. The asset name is fixed; the file it replaces is whatever the rider called this one.
+DWORD WINAPI Update(LPVOID) {
+#ifdef ANIMATE_UPDATE_REPO   // test builds only (CMake ANIMATE_UPDATE_REPO): another repo's releases
+    const std::string body = selfupdate::HttpsGet(selfupdate::kApiHost, L"/repos/" ANIMATE_UPDATE_REPO L"/releases/latest");
+#else
+    const std::string body = selfupdate::LatestReleaseJson();
+#endif
+    const std::string tag = selfupdate::JsonString(body, "tag_name");
+    if (tag.empty()) return Log("update: no release info (offline?)"), 0;
+    if (selfupdate::VersionCompare(tag, FROSTMOD_VERSION) <= 0) return Log("update: up to date (latest release %s)", tag.c_str()), 0;
+    const std::string url = selfupdate::FindAssetUrl(body, "animate.dlo");
+    if (url.empty()) return Log("update: release %s has no animate.dlo", tag.c_str()), 0;
+    const std::string fresh = g_self + ".new";
+    Log("update: %s is out, downloading %s", tag.c_str(), url.c_str());
+    if (!selfupdate::DownloadToFile(url, fresh)) return Log("update: download failed (only https from GitHub's release hosts is fetched)"), 0;
+    wchar_t wfresh[MAX_PATH * 2] = {0};   // g_self is ANSI (GetModuleFileNameA)
+    MultiByteToWideChar(CP_ACP, 0, fresh.c_str(), -1, wfresh, MAX_PATH * 2 - 1);
+    if (!updatetrust::SignedBy(wfresh)) {
+        DeleteFileA(fresh.c_str());
+        return Log("update: the download is not signed by Creste LLC: deleted, nothing changed"), 0;
+    }
+    if (!selfupdate::Swap(g_self, fresh)) {
+        const DWORD err = GetLastError();
+        DeleteFileA(fresh.c_str());
+        return Log("update: could not put it in place of %s (error %lu), nothing changed", g_self.c_str(), err), 0;
+    }
+    Log("update: %s installed, it loads at the next game start", tag.c_str());
+    return 0;
+}
+
 }  // namespace
 
 extern "C" {
@@ -1143,7 +1182,7 @@ __declspec(dllexport) int Startup(char* savePath) {
                        (LPCSTR)&Startup, &self);   // pinned: the hooks point into this module
     char p[MAX_PATH] = {0};
     GetModuleFileNameA(self, p, MAX_PATH);
-    g_dir = p;
+    g_self = g_dir = p;
     g_dir.resize(g_dir.find_last_of('\\') + 1);
     g_save = savePath ? savePath : "";
     if (!g_save.empty() && g_save.back() != '\\') g_save += '\\';
@@ -1152,6 +1191,10 @@ __declspec(dllexport) int Startup(char* savePath) {
     char name[64];
     sprintf_s(name, "Local\\FrostModAnimate-%lu", GetCurrentProcessId());
     CreateMutexA(nullptr, FALSE, name);
+    Log("animate v" FROSTMOD_VERSION " (%s)", g_self.c_str());
+    if (DeleteFileA((g_self + ".old").c_str())) Log("update: removed the previous version");
+    if (!animate::Parse(ReadFile(g_dir + "animate.ini")).update) Log("update: off ([plugin] update = off in animate.ini)");
+    else if (HANDLE h = CreateThread(nullptr, 0, Update, nullptr, 0, nullptr)) CloseHandle(h);
     LoadPaints();
     Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
                : "off: the GL hooks did not go in");
@@ -1160,6 +1203,7 @@ __declspec(dllexport) int Startup(char* savePath) {
 
 __declspec(dllexport) void Shutdown() {
     MH_DisableHook(MH_ALL_HOOKS);
+    std::lock_guard<std::mutex> lk(g_logMu);
     if (g_log) std::fclose(g_log), g_log = nullptr;
 }
 

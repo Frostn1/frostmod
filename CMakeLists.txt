@@ -213,6 +213,12 @@ set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg)
 target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
+# animate.dlo updates itself from FrostMod's releases. Test builds only: another repo's releases,
+# cmake -DANIMATE_UPDATE_REPO=owner/name. URL and signature checks stay the same.
+set(ANIMATE_UPDATE_REPO "" CACHE STRING "test builds only: the GitHub repo animate.dlo updates from")
+if(ANIMATE_UPDATE_REPO)
+    target_compile_definitions(animate PRIVATE "ANIMATE_UPDATE_REPO=\"${ANIMATE_UPDATE_REPO}\"")
+endif()
 
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see
@@ -355,6 +361,9 @@ add_test(NAME nantrap COMMAND nantrap_test)
 # And the live trap on a real 0/0: it fires, resumes with the stock NaN, restores MXCSR exactly,
 # disarms, leaves other threads' faults alone and writes the sidecar. Prints the per-step cost.
 if(WIN32)
+    # animate.dlo and frostmod.exe --update swapping a new file in over a running one.
+    add_executable(selfupdate_test tests/selfupdate_test.cpp)
+    add_test(NAME selfupdate COMMAND selfupdate_test)
     add_executable(nantrap_harness tests/nantrap_harness.cpp src/nantrap.cpp src/crashreport.cpp)
     add_test(NAME nantrap_harness COMMAND nantrap_harness)
 endif()
@@ -625,7 +634,7 @@ endif()
 
 # put the exe and dll next to each other so frostmod.exe finds frostmod.dll by
 # default. frostmod.exe + frostmod.dll coexist fine (different extensions).
-set_target_properties(frostmod frostmod_app frostserver frostserver_app mxbcoach setupfix PROPERTIES
+set_target_properties(frostmod frostmod_app frostserver frostserver_app mxbcoach setupfix animate PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(FROSTMOD_FIXES)

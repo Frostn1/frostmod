@@ -419,6 +419,9 @@ void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, G
     if (target != GL_TEXTURE_2D) return;
     const bool candidate = level == 0 && px && type == GL_UNSIGNED_BYTE && w >= 64 && h >= 32;
     if (!candidate && g_faces.empty()) return;
+    // The game re-specs a texture with no pixels every frame (mxbikes.exe+0x2316D2) and fills it with
+    // glTexSubImage2D; under NVIDIA threaded optimization the glGetIntegerv below drains the driver queue.
+    if (level == 0 && !px) return;
     GLint bound = 0;
     glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
     if (bound == 0) return;

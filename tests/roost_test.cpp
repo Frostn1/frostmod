@@ -52,14 +52,26 @@ static void BuildSort() {
     size_t solids = (Kinds(s, CLOD) + Kinds(s, SPRAY)) * 4; float last = 1e30f;
     for (size_t i = solids; i < v.size(); i += 4) { float z = v[i].z + 20; float d = z*z; CHECK(d <= last + .01f, "dust not far to near"); last = d; }
 }
+static void Mud() {
+    Config dry, mud; dry.max = mud.max = 6000; mud.wet = 1; Bike b = BikeAt(); b.wheelRear = 18; b.throttle = 1;
+    Sim d(9, dry), m(9, mud);
+    for (int i = 0; i < 4; ++i) { d.EmitOwn(b, .25f); m.EmitOwn(b, .25f); }
+    CHECK(Kinds(d, DUST) > 0 && Kinds(m, DUST) == 0, "mud still dusts: %zu", Kinds(m, DUST));
+    float dc = 0, mc = 0;
+    for (auto& p : d.particles()) if (p.alive && p.kind == CLOD) { dc = p.colour.r; break; }
+    for (auto& p : m.particles()) if (p.alive && p.kind == CLOD) { mc = p.colour.r; break; }
+    CHECK(mc > 0 && mc < dc * .7f, "mud clods not darker: %g vs %g", mc, dc);
+    for (int i = 0; i < 300; ++i) m.Update(.01f);
+    for (auto& p : m.particles()) CHECK(!(p.alive && p.kind == CLOD && p.bounced), "mud clod bounced");
+}
 static void OtherAndCfg() {
     Config c; c.max = 6000; Sim s(6, c); s.EmitOther(7, {0,1,0}, false, 0); s.EmitOther(7, {0,1,2}, false, .1f);
     CHECK(Kinds(s, DUST) > 0, "other rider position delta made no dust"); size_t n = s.count();
     s.EmitOther(8, {0,1,0}, false, 0); s.EmitOther(8, {0,2,2}, false, .1f); s.EmitOther(8, {0,4,4}, false, .2f);
     CHECK(s.count() == n, "airborne other emitted: %zu -> %zu", n, s.count());
-    Config a; a.on=true; a.amt=.4f; a.dust=1.8f; a.crash=false; a.others=false; a.max=777; a.back=1.1f; a.down=.3f; a.debug=true;
+    Config a; a.on=true; a.amt=.4f; a.dust=1.8f; a.crash=false; a.others=false; a.max=777; a.back=1.1f; a.down=.3f; a.debug=true; a.wet=.6f;
     std::string text = CfgLines(a); Config out; size_t p=0;
     while (p < text.size()) { size_t e=text.find('\n',p); std::string line=text.substr(p,e-p+1); CHECK(ParseCfgLine(line.c_str(),out), "cfg line rejected"); p=e+1; }
     CHECK(out == a, "cfg round trip");
 }
-int main() { Telemetry(); Emission(); Edges(); PhysicsAndPool(); BuildSort(); OtherAndCfg(); if (failures) return 1; std::puts("roost: all passed"); }
+int main() { Telemetry(); Emission(); Edges(); PhysicsAndPool(); BuildSort(); Mud(); OtherAndCfg(); if (failures) return 1; std::puts("roost: all passed"); }

@@ -40,16 +40,17 @@ struct Config {
     float back = 0.72f, down = 0.2f;
     bool debug = false;   // roostdebug=1: one log line a second
     bool heat = true;     // exhaust heat shimmer
+    float wet = 0;        // 0 dry dirt .. 1 mud: no dust, darker heavier clods that stick
     bool operator==(const Config& o) const {
         return on == o.on && heat == o.heat && amt == o.amt && dust == o.dust && crash == o.crash && others == o.others &&
-               max == o.max && back == o.back && down == o.down && debug == o.debug;
+               max == o.max && back == o.back && down == o.down && debug == o.debug && wet == o.wet;
     }
 };
 
 inline void Sanitize(Config& c) {
     c.amt = Clamp(c.amt, 0, 2); c.dust = Clamp(c.dust, 0, 2);
     c.max = c.max < 500 ? 500 : c.max > 6000 ? 6000 : c.max;
-    c.back = Clamp(c.back, 0, 2); c.down = Clamp(c.down, 0, 2);
+    c.back = Clamp(c.back, 0, 2); c.down = Clamp(c.down, 0, 2); c.wet = Clamp(c.wet, 0, 1);
 }
 
 inline bool ParseCfgLine(const char* line, Config& c) {
@@ -64,6 +65,7 @@ inline bool ParseCfgLine(const char* line, Config& c) {
     else if (std::sscanf(line, "roostothers=%d", &v) == 1) c.others = v == 1;
     else if (std::sscanf(line, "roostdebug=%d", &v) == 1) c.debug = v == 1;
     else if (std::sscanf(line, "roostheat=%d", &v) == 1) c.heat = v == 1;
+    else if (std::sscanf(line, "roostwet=%f", &f) == 1) c.wet = f;
     else if (std::sscanf(line, "roost=%d", &v) == 1) c.on = v == 1;
     else return false;
     Sanitize(c);
@@ -85,6 +87,7 @@ inline std::string CfgLines(const Config& c) {
     put("roostback", c.back, d.back); put("roostdown", c.down, d.down);
     if (c.debug) s += "roostdebug=1\n";
     if (!c.heat) s += "roostheat=0\n";
+    put("roostwet", c.wet, d.wet);
     return s;
 }
 
@@ -138,6 +141,8 @@ class Sim {
     } others_[64];
     Emitted emitted_;
 
+    float Dust() const { return cfg_.dust * (1 - cfg_.wet); }
+
     float Rand() { rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5; return (rng_ & 0xffffff) / 16777216.0f; }
     float Range(float a, float b) { return a + (b - a) * Rand(); }
     Vec3 RandomUnit() {
@@ -152,13 +157,14 @@ class Sim {
         if (pool_.empty()) return;
         Particle& p = Slot(); p = Particle{}; p.kind = kind; p.pos = pos; p.vel = vel; p.ground = ground;
         p.colour = c; p.alive = true; p.born = ++serial_;
-        if (kind == CLOD) { p.size = size > 0 ? size : Range(.04f, .10f); p.life = 4; ++emitted_.clod; }
+        if (kind == CLOD) { p.size = (size > 0 ? size : Range(.04f, .10f)) * (1 + .6f * cfg_.wet); p.life = 4; ++emitted_.clod; }
         else if (kind == SPRAY) { p.size = size > 0 ? size : Range(.025f, .05f); p.life = Range(.5f, 1.1f); ++emitted_.spray; }
         else { p.size = size > 0 ? size : .3f; p.life = Range(1.8f, 3.5f); ++emitted_.dust; }
     }
     Colour KindColour(Colour c, Kind k) const {
-        if (k == CLOD) return {c.r * .75f, c.g * .75f, c.b * .75f};
-        if (k == SPRAY) return {c.r * .85f, c.g * .85f, c.b * .85f};
+        const float mud = 1 - .4f * cfg_.wet;
+        if (k == CLOD) return {c.r * .75f * mud, c.g * .75f * mud, c.b * .75f * mud};
+        if (k == SPRAY) return {c.r * .85f * mud, c.g * .85f * mud, c.b * .85f * mud};
         return {c.r * .65f + .75f * .35f, c.g * .65f + .75f * .35f, c.b * .65f + .75f * .35f};
     }
     void Burst(Vec3 pos, Vec3 base, float ground, Colour c, int solids, int dust, bool largeDust) {
@@ -169,7 +175,7 @@ class Sim {
         for (int i = 0; i < dust; ++i) Spawn(DUST, pos, base * .25f + RandomUnit() * Range(.2f, 1.2f), ground, KindColour(c, DUST), largeDust ? .8f : 0);
     }
     void WheelDust(Vec3 contact, Vec3 velocity, float speed, float dt, int wheel, Colour c) {
-        dustCarry_[wheel] += cfg_.dust * 14 * Clamp(speed / 14, 0, 1.2f) * dt;
+        dustCarry_[wheel] += Dust() * 14 * Clamp(speed / 14, 0, 1.2f) * dt;
         const int n = int(dustCarry_[wheel]); dustCarry_[wheel] -= n;
         for (int i = 0; i < n; ++i) Spawn(DUST, contact, velocity * .25f + RandomUnit() * .5f + Vec3{0, Range(.3f, .9f), 0}, contact.y, KindColour(c, DUST));
     }
@@ -217,11 +223,11 @@ public:
             ownCarry_ += cfg_.amt * (55 * Clamp(slip, 0, 12) + 30 * b.throttle * Clamp(speed / 12, 0, 1)) * dt;
             const int n = int(ownCarry_); ownCarry_ -= n; Vec3 side = Normal(Cross(up, fwd), {1, 0, 0});
             for (int i = 0; i < n; ++i) {
-                const Kind k = (serial_ & 1) ? CLOD : SPRAY; const float thrown = b.wheelRear * Range(.35f, .65f), climb = Range(35, 70) * kPi / 180, fan = Range(-14, 14) * kPi / 180;
+                const Kind k = (serial_ & 1) ? CLOD : SPRAY; const float thrown = b.wheelRear * Range(.35f, .65f) * (1 - .25f * cfg_.wet), climb = Range(35, 70) * kPi / 180, fan = Range(-14, 14) * kPi / 180;
                 const float back = thrown * std::cos(climb);   // a steep rooster tail stays in the chase camera's view
                 Vec3 vel = b.velocity - fwd * (back * std::cos(fan)) + up * (thrown * std::sin(climb)) + side * (back * std::sin(fan));
                 Spawn(k, contact[1] + side * Range(-.08f, .08f), vel, contact[1].y, KindColour(colour, k));
-                if (i % 2 == 0 && cfg_.dust > 0)   // the plume a spinning wheel leaves hanging behind it
+                if (i % 2 == 0 && Dust() > 0)   // the plume a spinning wheel leaves hanging behind it
                     Spawn(DUST, contact[1], b.velocity * .3f - fwd * Range(1, 3) + side * Range(-.8f, .8f) + up * Range(1, 2.5f), contact[1].y, KindColour(colour, DUST), Range(.4f, .8f));
             }
         }
@@ -230,14 +236,14 @@ public:
             else {
                 if (haveOwn_ && !touching_[w] && air_[w] >= .25f && std::fabs(w ? b.suspRear : b.suspFront) > 1.2f) {
                     for (int i = 0; i < int(30 * cfg_.amt); ++i) { Vec3 v = RandomUnit() * Range(1, 4); v.y = std::fabs(v.y) + Range(.5f, 2); Spawn(CLOD, contact[w], b.velocity * .25f + v, contact[w].y, KindColour(colour, CLOD)); }
-                    for (int i = 0; i < int(24 * cfg_.dust); ++i) Spawn(DUST, contact[w], b.velocity * .25f + RandomUnit(), contact[w].y, KindColour(colour, DUST));
+                    for (int i = 0; i < int(24 * Dust()); ++i) Spawn(DUST, contact[w], b.velocity * .25f + RandomUnit(), contact[w].y, KindColour(colour, DUST));
                 }
                 air_[w] = 0; WheelDust(contact[w] - fwd * .1f, b.velocity, speed, dt, w, colour);
             }
             touching_[w] = touch[w];
         }
         if (cfg_.crash && haveOwn_ && !prevCrash_ && b.crashed)
-            Burst(b.pos, b.velocity * .5f, b.pos.y - cfg_.down, colour, int(120 * cfg_.amt), int(30 * cfg_.dust), true);
+            Burst(b.pos, b.velocity * .5f, b.pos.y - cfg_.down, colour, int(120 * cfg_.amt), int(30 * Dust()), true);
         prevCrash_ = b.crashed; haveOwn_ = true;
     }
 
@@ -258,7 +264,7 @@ public:
         if (speed > 2) s->fwd = Normal(flat);
         const Vec3 contact = pos - s->fwd * cfg_.back + Vec3{0, -cfg_.down, 0};
         if (!airborne) {
-            s->dustCarry += cfg_.dust * 28 * Clamp(speed / 14, 0, 1.2f) * emitDt;
+            s->dustCarry += Dust() * 28 * Clamp(speed / 14, 0, 1.2f) * emitDt;
             int dn = int(s->dustCarry); s->dustCarry -= dn;
             for (int i = 0; i < dn; ++i) Spawn(DUST, contact, velocity * .25f + RandomUnit() * .5f, contact.y, KindColour(colour, DUST));
             s->roostCarry += cfg_.amt * 55 * Clamp(accel, 0, 12) * emitDt;
@@ -267,7 +273,7 @@ public:
                 Kind k = (serial_ & 1) ? CLOD : SPRAY; Spawn(k, contact, velocity - s->fwd * Range(2, 7) + Vec3{0, Range(.5f, 3), 0}, contact.y, KindColour(colour, k));
             }
         }
-        if (cfg_.crash && !s->crashed && crashed) Burst(pos, velocity * .5f, contact.y, colour, int(120 * cfg_.amt), int(30 * cfg_.dust), true);
+        if (cfg_.crash && !s->crashed && crashed) Burst(pos, velocity * .5f, contact.y, colour, int(120 * cfg_.amt), int(30 * Dust()), true);
         s->history[0] = s->history[1]; s->history[1] = pos; s->samples = (std::min)(3, s->samples + 1);
         s->pos = pos; s->velocity = velocity; s->speed = speed; s->time = time; s->crashed = crashed;
     }
@@ -282,7 +288,7 @@ public:
             p.pos += p.vel * dt;
             if (p.pos.y < p.ground) {
                 p.pos.y = p.ground;
-                if (p.kind == CLOD && !p.bounced) { p.bounced = true; p.vel.y = std::fabs(p.vel.y) * .25f; }
+                if (p.kind == CLOD && !p.bounced && cfg_.wet < .5f) { p.bounced = true; p.vel.y = std::fabs(p.vel.y) * .25f; }
                 else if (p.kind != DUST) p.alive = false;
                 else p.vel.y = (std::max)(0.0f, p.vel.y);
             }

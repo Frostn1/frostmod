@@ -34,12 +34,15 @@ struct Spec {
     int    cw = 0, ch = 0;   // canvas; 0 = the preset's own
     bool   mph = false;
     bool   glow = false;         // lit by itself, with a halo round it, in the game's light or not
+    bool   round = false;        // watch: a round screen, the face laid out inside the circle
     Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
     Pattern pattern = L_CHASE;   // preset = lights only
     std::vector<int> strings;    // bulbs per string, in chase order; empty = one string of every cell
-    bool animated() const { return preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS; }
+    bool animated() const { return preset == P_WATCH || preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS; }
     // lights: the template's own 512 x 256 pixels, so each bulb's cell lands where its UVs are
-    int width() const { return preset == P_LIGHTS ? 512 : cw > 0 ? cw : preset == P_WATCH ? 232 : preset == P_NUMBER ? 512 : 256; }
+    int width() const {
+        return preset == P_LIGHTS ? 512 : cw > 0 ? cw : preset == P_WATCH ? (round ? 256 : 232) : preset == P_NUMBER ? 512 : 256;
+    }
     int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : 128; }
 };
 
@@ -122,6 +125,10 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
     if (k == "text") return ParseColour(v, &s.text);
     if (k == "accent1") return ParseColour(v, &s.accent1);
     if (k == "accent2") return ParseColour(v, &s.accent2);
+    if (k == "shape") {
+        s.round = v == "round";
+        return v == "round" || v == "rect";
+    }
     if (k == "glow") {
         s.glow = v == "on";
         return v == "on" || v == "off";
@@ -187,6 +194,8 @@ struct Values {
     double shiftAt = -1e9;                            // t of the last gear change
     double chase = 0;                                 // lights, rpm pattern: how far the chase has run, in bulbs (faster with revs)
     std::string number;                               // the rider's race number, from the profile
+    double delta = NAN;                               // the running lap against the session's best at this place, s
+    double lapAt = -1e9;                              // t of the last lap finished
     int    hour = -1, minute = -1;
 };
 
@@ -228,18 +237,6 @@ inline void Fit(Image& im, const std::string& s, int x, int y, int w, int h, Rgb
     laptimer::Text(im, s, x + (w - laptimer::TextCols(s) * k) / 2, y + (h - 7 * k) / 2, k, c);
 }
 
-/// A value row: an optional coloured tag top-left, the value as large as fits under it.
-inline void Row(Image& im, int top, int h, const std::string& s, Rgba c, const char* tag, Rgba bg) {
-    const int pad = im.w / 12;   // watch screens have rounded corners: keep the digits off them
-    if (tag) {
-        const int k = h / 28 + 1, th = 9 * k;
-        im.fill(pad, top + k, pad + (laptimer::TextCols(tag) + 2) * k, top + k + th, c);
-        laptimer::Text(im, tag, pad + k, top + 2 * k, k, bg);
-        top += th + 4 * k, h -= th + 4 * k;   // a clear gap: touching the digits, the tag reads as one of them
-    }
-    Fit(im, s, pad, top, im.w - 2 * pad, h, c);
-}
-
 /// The rev bar: grey track, filled to rpm / redline in the text colour, accent2 past the shift point.
 inline void Bar(Image& im, int x, int y, int w, int h, const Values& v, const Spec& s) {
     im.fill(x, y, x + w, y + h, Rgba{48, 48, 48, 255});
@@ -274,6 +271,36 @@ inline std::string Value(Widget w, const Values& v, bool mph) {
         default: return Tenths(v.live);
     }
 }
+
+/// The running lap against the session's best lap at the same place on the track: the best lap's
+/// time is kept at kBins points round the lap (the lap fraction from the line), first pass of each.
+class LapDelta {
+public:
+    static constexpr int kBins = 256;
+    /// Each telemetry sample: seconds into the running lap (-1 unknown) and the lap fraction, 0..1.
+    void sample(double live, double pos) {
+        if (pos < 0 || pos >= 1) return;
+        if (last_ >= 0 && pos + 0.5 < last_) done_.swap(cur_), cur_.assign(kBins, -1);   // over the line
+        last_ = pos;
+        if (live < 0) return;
+        double& at = cur_[size_t(pos * kBins)];
+        if (at < 0) at = live;
+        const double b = best_[size_t(pos * kBins)];
+        now_ = b >= 0 ? live - b : NAN;
+    }
+    /// The game's lap result for the lap just crossed: a valid lap better than the best becomes it.
+    void lap(double time, bool valid) {
+        if (valid && time > 0 && (best_time_ < 0 || time < best_time_)) best_time_ = time, best_ = done_;
+    }
+    double value() const { return now_; }
+
+private:
+    std::vector<double> cur_ = std::vector<double>(kBins, -1), done_ = cur_, best_ = cur_;
+    double last_ = -1, best_time_ = -1, now_ = NAN;
+};
+
+/// The watch preset's face (src/animate_watch.cpp).
+void WatchFace(Image& im, const Spec& s, const Values& v);
 
 inline double Frac(double x) { return x - std::floor(x); }
 
@@ -466,11 +493,7 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
     im.fill(0, 0, W, H, s.bg);
     const int pad = W / 32 + 1;
     switch (s.preset) {
-        case P_WATCH:   // the bar watch: running lap, PB (accent1 tag), average lap (accent2 tag)
-            Row(im, H * 4 / 100, H * 32 / 100, Tenths(v.live), s.text, nullptr, s.bg);
-            Row(im, H * 36 / 100, H * 30 / 100, Tenths(v.pb), s.accent1, "PB", s.bg);
-            Row(im, H * 66 / 100, H * 30 / 100, Tenths(v.avg), s.accent2, "AVG", s.bg);
-            break;
+        case P_WATCH: WatchFace(im, s, v); break;
         case P_DASH: {  // rev bar and rpm; gear big on the left; speed and the running lap beside it
             const int r1 = H * 28 / 100, r2 = H * 72 / 100, bw = W * 64 / 100;
             Bar(im, pad, pad, bw - 2 * pad, r1 - 2 * pad, v, s);

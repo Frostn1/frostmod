@@ -101,7 +101,7 @@ FetchContent_MakeAvailable(minhook)
 
 # --- ThorVG (MIT): Lottie player for Animate's effect=lottie paints --------------------------
 # ThorVG builds with meson only, so its CPU engine + Lottie loader are compiled here from the
-# release tarball, with the config.h its meson writes for `-Dengines=cpu -Dloaders=lottie
+# release tarball, with the config.h its meson writes for `-Dengines=cpu -Dloaders=lottie,ttf
 # -Dextra=`. No AVX: meson builds one raster file with /arch:AVX2, which would crash on CPUs
 # without it.
 FetchContent_Declare(
@@ -113,18 +113,20 @@ FetchContent_Populate(thorvg)
 file(WRITE "${CMAKE_BINARY_DIR}/thorvg-config/config.h"
     "#pragma once\n#define THORVG_CPU_ENGINE_SUPPORT 1\n#define THORVG_FILE_IO_SUPPORT 1\n"
     "#define THORVG_LOTTIE_LOADER_SUPPORT 1\n#define THORVG_PARTIAL_RENDER_SUPPORT 1\n"
+    "#define THORVG_SFNT_LOADER_SUPPORT 1\n#define THORVG_TTF_LOADER_SUPPORT 1\n"
     "#define THORVG_THREAD_SUPPORT 1\n#define THORVG_VERSION_STRING \"1.1.4\"\n#define WIN32_LEAN_AND_MEAN 1\n")
 file(GLOB THORVG_SRC
     "${thorvg_SOURCE_DIR}/src/common/*.cpp" "${thorvg_SOURCE_DIR}/src/renderer/*.cpp"
     "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine/*.cpp" "${thorvg_SOURCE_DIR}/src/modules/lottie/*.cpp"
-    "${thorvg_SOURCE_DIR}/src/modules/raw/*.cpp")
+    "${thorvg_SOURCE_DIR}/src/modules/raw/*.cpp" "${thorvg_SOURCE_DIR}/src/modules/sfnt/*.cpp")
 add_library(thorvg STATIC ${THORVG_SRC})
 set_property(TARGET thorvg PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_compile_definitions(thorvg PUBLIC TVG_STATIC PRIVATE NOMINMAX)
 target_compile_options(thorvg PRIVATE /utf-8 /permissive- /W2)
 target_include_directories(thorvg PUBLIC "${thorvg_SOURCE_DIR}/inc" "${thorvg_SOURCE_DIR}/src/modules/lottie"
     PRIVATE "${CMAKE_BINARY_DIR}/thorvg-config" "${thorvg_SOURCE_DIR}/src/common" "${thorvg_SOURCE_DIR}/src/renderer"
-    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw")
+    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw"
+    "${thorvg_SOURCE_DIR}/src/modules/sfnt")
 
 # --- the mod DLL ---------------------------------------------------------------
 add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
@@ -205,7 +207,7 @@ set_target_properties(mxbcoach PROPERTIES OUTPUT_NAME "mxbcoach" PREFIX "")
 # animate.dlo ships with a creator's model and goes into <MX Bikes>\plugins\: it draws the
 # frost_custom screens from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
 # Static CRT and MinHook compiled in, like setupfix: one file, no redistributable to install.
-add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp
+add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp src/animate_watch.cpp
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${ANIMATE_DLL_RC})
@@ -278,7 +280,13 @@ add_test(NAME gamefeed COMMAND gamefeed_test)
 # Which uploads are the frost_laptimer template, which way up, the lap clock and the face.
 add_executable(laptimer_test tests/laptimer_test.cpp)
 add_test(NAME laptimer COMMAND laptimer_test)
-add_executable(animate_test tests/animate_test.cpp)
+add_executable(animate_test tests/animate_test.cpp src/animate_watch.cpp)
+target_link_libraries(animate_test PRIVATE thorvg)
+set_property(TARGET animate_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")   # as thorvg
+# Developer-only: the watch face as PNGs (tools/watch_faces.cpp). Not shipped.
+add_executable(watch_faces tools/watch_faces.cpp src/animate_watch.cpp)
+target_link_libraries(watch_faces PRIVATE thorvg windowscodecs ole32)
+set_property(TARGET watch_faces PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_test(NAME animate COMMAND animate_test)
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)

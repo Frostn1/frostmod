@@ -67,16 +67,17 @@ text = FF3030
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright<br>`lights`: strings of bulbs, one bulb per 16 x 16 cell of the template, see `pattern` and `strings` | `watch` |
+| `preset` | `watch`: the gear big, the speed and a rev bar beside it, the running lap and its delta under them; for 6 seconds after each lap, the laps page (PB, last lap, average)<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright<br>`lights`: strings of bulbs, one bulb per 16 x 16 cell of the template, see `pattern` and `strings` | `watch` |
 | `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
-| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, number `512x256`, others `256x128`; lights is always `512x256` |
+| `canvas` | `WxH`, 16 to 2048 each | watch `232x256` (round `256x256`), number `512x256`, others `256x128`; lights is always `512x256` |
 | `pattern` | lights only. The bulbs go red, green, blue, amber along each string, and an unlit bulb keeps a dim glow of its colour<br>`chase`: every third bulb lit, stepping 8 times a second<br>`twinkle`: every bulb lit, each going out for about a quarter of its own 1 to 3 second rhythm<br>`cycle`: every bulb red, green, blue, then amber, 2 seconds each<br>`allon`: every bulb lit<br>`rpm`: the chase, faster and brighter as the revs rise | `chase` |
 | `strings` | lights only: bulbs per string, in chase order, `20, 5, 5, 26`. UVs: keep the template at 512 x 256 and put each bulb on the middle of one cell, 32 across and 14 rows between the bands; bulb 0 is the top-left cell under the band, then left to right, row after row, one string straight after another | one string of all 448 cells |
+| `shape` | watch only: `round` lays the face out inside a circle, the revs round the top; `rect` | `rect` |
 | `units` | `kmh`, `mph` | `kmh` |
 | `background` | hex colour | `000000` |
 | `text` | hex colour: the main value | `FFFFFF` |
-| `accent1` | hex colour: PB, the gear, labels | `00FF40` |
-| `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
+| `accent1` | hex colour: PB, the gear, labels (watch: the PB) | `00FF40` |
+| `accent2` | hex colour: average lap, units, the rev bar past the shift point (watch: the rev bar) | `FFB000` |
 | `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it. `\` turns every glow off and on in game. With Graphics Overhaul the halo is its bloom | `off` |
 
 The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
@@ -86,6 +87,9 @@ written to `plugins\animate.log`.
 PB is the rider's best valid lap ever on this track with this bike, kept in
 `plugins\animate_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
 bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
+The watch's delta is the running lap against this event's best valid lap at the same place on the
+track, green ahead and red behind; it shows once that lap is in. The watch's type is Manrope and
+Barlow Condensed (SIL Open Font License, `docs/animate/fonts/OFL.txt`).
 
 ## 4. Animation packs
 
@@ -186,8 +190,8 @@ To put it on a bike's bar pad:
 7. **Ship** the bike folder with `animate.dlo` beside it, and tell riders to copy the `.dlo`
    into `<MX Bikes>\plugins\`.
 
-In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
-amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
+In game, ride a lap: the watch shows the gear, speed and revs, the running lap under them, and
+after the lap your PB, last lap and average. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
 
 ## Updates
 

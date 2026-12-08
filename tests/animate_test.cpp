@@ -3,6 +3,7 @@
 #include "../src/animate.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 static int g_failures = 0;
@@ -209,18 +210,48 @@ int main() {
         CHECK(a.value() < 0, "reset");
     }
 
-    // The watch: running lap in the text colour on top, PB in accent1 and AVG in accent2 below.
+    // The delta: nothing until a valid lap is in, then the running lap against it at the same place.
     {
+        LapDelta d;
+        auto ride = [&](double secs) {   // one lap at an even pace, over the line at the end
+            for (int i = 0; i < 1000; ++i) d.sample(secs * i / 1000, i / 1000.0);
+            d.sample(0, 0.0005);
+        };
+        ride(60);
+        CHECK(std::isnan(d.value()), "no delta before a lap is in");
+        d.lap(60, true);
+        for (int i = 0; i < 500; ++i) d.sample(29.0 * i / 500, i / 1000.0);
+        CHECK(std::fabs(d.value() + 1.0) < 0.15, "a second up at half way: %f", d.value());
+        d.sample(29, 0.9995), d.sample(0, 0.0005);
+        d.lap(62, false);   // an invalid lap never becomes the reference
+        d.sample(1, 0.02);
+        CHECK(std::fabs(d.value() - (1 - 1.2)) < 0.15, "still against the 60 s lap: %f", d.value());
+    }
+
+    // The watch: green delta ahead, red behind; the laps page with the PB in accent1 after a lap.
+    {
+        const Rgba ahead{48, 209, 88, 255}, behind{255, 69, 58, 255};
         Spec s;
         Values v;
-        v.live = 75.3, v.pb = 197.7, v.avg = 198.0;
+        v.live = 68.4, v.pb = 67.9, v.last = 69.2, v.avg = 69.6, v.gear = 3, v.speed = 16, v.rpm = 9000, v.redline = 14000;
+        v.t = 100, v.delta = -0.42;
         Image im;
         Draw(im, s, v);
         CHECK(im.w == 232 && im.h == 256, "watch canvas %dx%d", im.w, im.h);
-        const int third = im.h / 3;
-        CHECK(Count(im, s.text, 0, third) > 500, "lap row drawn");
-        CHECK(Count(im, s.accent1, third, 2 * third) > 500 && Count(im, s.accent1, 2 * third + 10) == 0, "PB row in accent1");
-        CHECK(Count(im, s.accent2, 2 * third + 10) > 500 && Count(im, s.accent2, 0, third) == 0, "AVG row in accent2");
+        CHECK(Count(im, ahead, 160) > 20 && Count(im, behind, 160) == 0, "ahead: the delta is green");
+        CHECK(Count(im, s.accent1) == 0, "no PB on the ride page");
+        v.delta = 0.31;
+        Draw(im, s, v);
+        CHECK(Count(im, behind, 160) > 20 && Count(im, ahead, 160) == 0, "behind: the delta is red");
+        v.lapAt = 97;
+        Draw(im, s, v);
+        CHECK(Count(im, s.accent1, 0, 128) > 200, "3 s after a lap: the laps page, PB in accent1");
+        v.lapAt = 90;
+        Draw(im, s, v);
+        CHECK(Count(im, s.accent1) == 0, "back on the ride page after the laps page's time");
+        std::string bad;
+        const Config c = Parse("[channel6]\nshape = round\n", &bad);
+        CHECK(bad.empty() && c.spec[6].round && c.spec[6].width() == 256 && c.spec[6].height() == 256, "a round watch is square");
     }
 
     // The rev bar fills to rpm / redline, and turns accent2 past the shift point.

@@ -273,8 +273,9 @@ inline void Escape(const char* in, char* out, size_t n) {
 // A register can hold a few bytes of a string (a copy loop stopped halfway through
 // `C:\Users\<name>\...`), and an inline std::string buffer can sit on the stack. So no word
 // goes out as raw bytes when it could be text: a word inside a loaded module goes out as
-// "module+0xRVA", one whose non-zero bytes are all printable ASCII (ASCII or UTF-16 text) as
-// "text", and anything else as hex. Nothing is read through a word.
+// "module+0xRVA", one that could be ASCII, UTF-16, cp125x or UTF-8 text as "text", and
+// anything else as hex. Nothing is read through a word. Not covered: UTF-16 above U+07FF
+// (CJK) and chunks of two characters or fewer.
 // ---------------------------------------------------------------------------
 inline constexpr int kRegs       = 16;  // the general registers; rip is the site already
 inline constexpr int kStackWords = 16;  // from [rsp] up
@@ -282,22 +283,41 @@ inline constexpr int kWordLen    = 48;
 inline constexpr const char* kRegNames[kRegs] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
                                                  "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
 
-inline bool LooksLikeText(unsigned long long v) {
+/// 3+ non-zero bytes, all in [lo, 0xFF] except 0x7F and anything above `hi`.
+inline bool TextBytes(unsigned long long v, unsigned hi) {
     int printable = 0;
     for (int i = 0; i < 8; ++i) {
         const unsigned b = unsigned(v >> (8 * i)) & 0xFFu;
         if (!b) continue;
-        if (b < 0x20 || b > 0x7E) return false;
+        if (b < 0x20 || b == 0x7F || b > hi) return false;
         ++printable;
     }
     return printable >= 3;
 }
 
+/// ASCII, or UTF-16 below U+0800 (Latin with accents, Greek, Cyrillic, Hebrew, Arabic): text a
+/// pointer never looks like, so the server can check it again without the process.
+inline bool LooksLikeText(unsigned long long v) {
+    if (TextBytes(v, 0x7E)) return true;
+    int units = 0;
+    for (int i = 0; i < 4; ++i) {
+        const unsigned u = unsigned(v >> (16 * i)) & 0xFFFFu;
+        if (!u) continue;
+        if (u < 0x20 || (u >= 0x7F && u <= 0x9F) || u > 0x7FF) return false;
+        ++units;
+    }
+    return units >= 2;
+}
+
 /// `inModule` is the "module+0xRVA" form when `v` points into a loaded module, else null.
-inline void Word(unsigned long long v, const char* inModule, char* out, size_t n) {
-    if (inModule && *inModule) std::snprintf(out, n, "%s", inModule);
-    else if (LooksLikeText(v)) std::snprintf(out, n, "text");
-    else                       std::snprintf(out, n, "0x%llX", v);
+/// `mapped`: `v` is an address committed in the process. A stack or heap address has high
+/// bytes that would also read as cp125x or UTF-8 text, and being mapped is what says it is
+/// an address; anything else with those bytes goes out as text.
+inline void Word(unsigned long long v, const char* inModule, bool mapped, char* out, size_t n) {
+    if (inModule && *inModule)                       std::snprintf(out, n, "%s", inModule);
+    else if (LooksLikeText(v))                       std::snprintf(out, n, "text");
+    else if (!mapped && TextBytes(v, 0xFF))          std::snprintf(out, n, "text");
+    else                                             std::snprintf(out, n, "0x%llX", v);
 }
 
 struct Fault {

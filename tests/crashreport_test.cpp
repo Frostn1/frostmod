@@ -304,30 +304,41 @@ static void RegistersLeaveNoTextBehind() {
     unsigned long long path, name;
     std::memcpy(&path, "C:\\Users", 8);
     std::memcpy(&name, "\\Alex\\Do", 8);
-    Word(path, nullptr, out, sizeof(out));
-    CHECK(std::string(out) == "text", "a path chunk goes out as text, got %s", out);
-    Word(name, nullptr, out, sizeof(out));
-    CHECK(std::string(out) == "text", "a name chunk goes out as text, got %s", out);
-    // The same name in UTF-16 ("Alex"), and its last three letters alone.
-    Word(0x00780065006C0041ull, nullptr, out, sizeof(out));
-    CHECK(std::string(out) == "text", "UTF-16 text goes out as text, got %s", out);
-    Word(0x78656Cull, nullptr, out, sizeof(out));
-    CHECK(std::string(out) == "text", "three letters go out as text, got %s", out);
+    // Names that are not ASCII, as the game's narrow strings and Windows' wide ones hold them:
+    // "José" and "Иван" in UTF-16, "Иван" in cp1251, "José" in UTF-8.
+    unsigned long long utf8;
+    std::memcpy(&utf8, "Jos\xC3\xA9\\D\0", 8);
+    const unsigned long long texts[] = {path, name, 0x00780065006C0041ull /* "Alex" UTF-16 */, 0x78656Cull,
+                                        0x00E90073006F004Aull, 0x043D043004320418ull, 0xEDE0E2C8ull, utf8};
+    for (unsigned long long v : texts) {
+        Word(v, nullptr, false, out, sizeof(out));
+        CHECK(std::string(out) == "text", "0x%llX goes out as text, got %s", v, out);
+    }
+    // Text shapes the server can check again without the process: ASCII and UTF-16.
+    for (unsigned long long v : {path, 0x00E90073006F004Aull, 0x043D043004320418ull})
+        CHECK(LooksLikeText(v), "0x%llX is text without knowing the address space", v);
 
-    Word(0x00007FFF3F800000ull, nullptr, out, sizeof(out));
+    Word(0x00007FFF3F800000ull, nullptr, false, out, sizeof(out));
     CHECK(std::string(out) == "0x7FFF3F800000", "a pointer with a float in it stays hex, got %s", out);
-    Word(0x3A, nullptr, out, sizeof(out));
+    Word(0x3A, nullptr, false, out, sizeof(out));
     CHECK(std::string(out) == "0x3A", "a small number stays hex, got %s", out);
-    Word(0x78656Cull, "mxbcoach.dlo+0x2B800", out, sizeof(out));
+    // A stack address: every byte is high, so only knowing it is mapped keeps it a number.
+    Word(0x36B7CFFD60ull, nullptr, true, out, sizeof(out));
+    CHECK(std::string(out) == "0x36B7CFFD60", "a mapped address stays hex, got %s", out);
+    Word(0x36B7CFFD60ull, nullptr, false, out, sizeof(out));
+    CHECK(std::string(out) == "text", "the same bytes unmapped could be text, got %s", out);
+    Word(0x043D043004320418ull, nullptr, true, out, sizeof(out));
+    CHECK(std::string(out) == "text", "UTF-16 text is text even where it would be mapped, got %s", out);
+    Word(0x78656Cull, "mxbcoach.dlo+0x2B800", false, out, sizeof(out));
     CHECK(std::string(out) == "mxbcoach.dlo+0x2B800", "a module address is module+offset, got %s", out);
 
     Fault f;
     f.site = "mxbcoach.dlo+0x2B800";
     f.haveRegs = true;
-    for (int i = 0; i < kRegs; ++i) Word(i == 0 ? path : 0x10, nullptr, f.regs[i], kWordLen);
+    for (int i = 0; i < kRegs; ++i) Word(i == 0 ? path : 0x10, nullptr, false, f.regs[i], kWordLen);
     f.stackCount = 2;
-    Word(name, nullptr, f.stack[0], kWordLen);
-    Word(0x68, nullptr, f.stack[1], kWordLen);
+    Word(name, nullptr, false, f.stack[0], kWordLen);
+    Word(0x68, nullptr, false, f.stack[1], kWordLen);
     Context ctx;
     Trail t;
     std::vector<std::string> lines;

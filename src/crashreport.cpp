@@ -125,7 +125,9 @@ void WordOut(unsigned long long v, char* out, size_t n) {
     const bool in = GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                        (LPCSTR)(uintptr_t)v, &mod) && mod;
     if (in) DescribeAddress((const void*)(uintptr_t)v, where, sizeof(where));
-    Word(v, in ? where : nullptr, out, n);
+    MEMORY_BASIC_INFORMATION mbi{};
+    const bool mapped = VirtualQuery((LPCVOID)(uintptr_t)v, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT;
+    Word(v, in ? where : nullptr, mapped, out, n);
 }
 
 // The sidecar's registers and stack words, filtered by Word() before they are kept.

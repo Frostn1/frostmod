@@ -27,13 +27,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"  // US English (0x0409), Unicode (0x04B0 = 1200)
         BEGIN
-            VALUE "CompanyName",      "FrostMod"
+            VALUE "CompanyName",      "Creste LLC"
             VALUE "FileDescription",  "@FROSTMOD_RC_FILE_DESCRIPTION@"
             VALUE "FileVersion",      "@FROSTMOD_VERSION@.0"
             VALUE "InternalName",     "@FROSTMOD_RC_ORIGINAL_FILENAME@"
-            VALUE "LegalCopyright",   "Copyright (C) FrostMod contributors. MIT Licensed."
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Frostn1. MIT Licensed."
             VALUE "OriginalFilename", "@FROSTMOD_RC_ORIGINAL_FILENAME@"
-            VALUE "ProductName",      "FrostMod"
+            VALUE "ProductName",      "@FROSTMOD_RC_PRODUCT@"
             VALUE "ProductVersion",   "@FROSTMOD_VERSION@.0"
         END
     END

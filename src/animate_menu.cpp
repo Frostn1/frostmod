@@ -12,8 +12,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 namespace animate_menu {
 
 std::atomic<bool> open{false};
-ImFont* title = nullptr;
-ImFont* heading = nullptr;
+ImFont* keyFont = nullptr;
 
 namespace {
 
@@ -26,68 +25,16 @@ float g_scale = 1;
 using BindFn = void(APIENTRY*)(GLenum, GLuint);
 BindFn p_bindFramebuffer = nullptr, p_bindBuffer = nullptr;
 
-// Brand spectrum (spectra-brand/proto): red, orange, yellow, green, cyan, blue, violet.
-ImU32 Spectrum(float t, float alpha) {
-    static const int stops[][3] = {{255, 45, 85}, {255, 149, 0}, {255, 230, 0}, {52, 224, 122}, {34, 200, 255}, {91, 91, 255}, {192, 60, 255}};
-    t = std::clamp(t, 0.0f, 1.0f) * 6;
-    const int i = (std::min)((int)t, 5);
-    const float f = t - i;
-    auto mix = [&](int c) { return (int)(stops[i][c] + (stops[i + 1][c] - stops[i][c]) * f); };
-    return IM_COL32(mix(0), mix(1), mix(2), (int)(255 * alpha * ImGui::GetStyle().Alpha));
-}
-
-// Recolours the vertices added since `first`: by x across [x0, x1], or by angle around `centre` when x1 <= x0.
-void Paint(ImDrawList* dl, int first, float x0, float x1, float alpha, ImVec2 centre = ImVec2()) {
-    for (int i = first; i < dl->VtxBuffer.Size; ++i) {
-        ImDrawVert& v = dl->VtxBuffer[i];
-        const float t = x1 > x0 ? (v.pos.x - x0) / (x1 - x0) : std::fabs(std::atan2(v.pos.y - centre.y, v.pos.x - centre.x)) / 3.14159265f;
-        v.col = Spectrum(t, alpha * ((v.col >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f);
-    }
-}
-
-// Round toggle in the checkbox's square: an empty ring when off, lit spectrum when on.
-void Dot(bool on) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 a = ImGui::GetItemRectMin();
-    const float s = ImGui::GetFrameHeight(), r = s * 0.36f, alpha = ImGui::GetStyle().Alpha;
-    const ImVec2 c(a.x + s * 0.5f, a.y + s * 0.5f);
-    if (!on) { dl->AddCircle(c, r, IM_COL32(255, 255, 255, (int)((ImGui::IsItemHovered() ? 110 : 60) * alpha)), 0, 1.5f); return; }
-    for (int i = 3; i >= 1; --i) dl->AddCircleFilled(c, r + r * 0.25f * i, IM_COL32(255, 255, 255, (int)(14 / i * alpha)));
-    const int first = dl->VtxBuffer.Size;
-    dl->AddCircleFilled(c, r, IM_COL32(255, 255, 255, 255));
-    Paint(dl, first, 0, 0, 1, c);
-    const float k = r * 0.5f;
-    const ImVec2 tick[] = {{c.x - k, c.y}, {c.x - k * 0.25f, c.y + k * 0.75f}, {c.x + k, c.y - k * 0.7f}};
-    dl->AddPolyline(tick, 3, IM_COL32(12, 12, 20, (int)(255 * alpha)), 0, 2.0f);
-}
-
+// Animate's own look (the /animate page): near-black glass, off-white ink, the rev-bar green for what is on.
 void Style() {
     ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 18; s.ChildRounding = 12; s.PopupRounding = 12; s.FrameRounding = 100; s.GrabRounding = 100; s.ScrollbarRounding = 100;
-    s.WindowBorderSize = 0; s.ChildBorderSize = 0; s.FrameBorderSize = 1; s.PopupBorderSize = 1;
-    s.ItemSpacing = ImVec2(10, 8); s.FramePadding = ImVec2(10, 6); s.WindowPadding = ImVec2(14, 12);
-    s.Colors[ImGuiCol_WindowBg] = ImVec4(0.031f, 0.031f, 0.055f, 0.86f);
-    s.Colors[ImGuiCol_PopupBg] = ImVec4(0.055f, 0.055f, 0.094f, 0.97f);
-    s.Colors[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    s.Colors[ImGuiCol_Border] = ImVec4(1, 1, 1, 0.09f);
-    s.Colors[ImGuiCol_Separator] = ImVec4(1, 1, 1, 0.08f);
-    s.Colors[ImGuiCol_Text] = ImVec4(0.94f, 0.945f, 0.97f, 1);
-    s.Colors[ImGuiCol_TextDisabled] = ImVec4(0.56f, 0.58f, 0.67f, 1);
-    s.Colors[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.035f);
-    s.Colors[ImGuiCol_FrameBgHovered] = ImVec4(1, 1, 1, 0.06f);
-    s.Colors[ImGuiCol_FrameBgActive] = ImVec4(1, 1, 1, 0.08f);
-    s.Colors[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.035f);
-    s.Colors[ImGuiCol_ButtonHovered] = ImVec4(1, 1, 1, 0.07f);
-    s.Colors[ImGuiCol_ButtonActive] = ImVec4(1, 1, 1, 0.11f);
-    s.Colors[ImGuiCol_CheckMark] = ImVec4(1, 1, 1, 1);
-    s.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
-    s.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.06f);
-    s.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.09f);
-    s.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    s.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(1, 1, 1, 0.12f);
-    s.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(1, 1, 1, 0.2f);
-    s.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(1, 1, 1, 0.28f);
-    s.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.13f, 0.78f, 1, 0.35f);
+    s.WindowRounding = 16; s.FrameRounding = 6; s.WindowBorderSize = 0; s.FrameBorderSize = 0;
+    s.ItemSpacing = ImVec2(10, 6); s.FramePadding = ImVec2(6, 4); s.WindowPadding = ImVec2(16, 12);
+    s.Colors[ImGuiCol_WindowBg] = ImVec4(0.024f, 0.024f, 0.027f, 0.88f);
+    s.Colors[ImGuiCol_PopupBg] = ImVec4(0.024f, 0.024f, 0.027f, 0.95f);
+    s.Colors[ImGuiCol_Border] = ImVec4(1, 1, 1, 0.08f);
+    s.Colors[ImGuiCol_Text] = ImVec4(0.953f, 0.953f, 0.945f, 1);
+    s.Colors[ImGuiCol_TextDisabled] = ImVec4(0.64f, 0.64f, 0.63f, 1);
 }
 
 void Fonts(float scale) {
@@ -96,11 +43,9 @@ void Fonts(float scale) {
     const float px = 17 * scale;
     static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2212, 0x2212, 0};
     io.FontDefault = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", px, nullptr, ranges);
-    heading = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", px, nullptr, ranges);
-    title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22 * scale, nullptr, ranges);
+    keyFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 13 * scale, nullptr, ranges);
     if (!io.FontDefault) io.FontDefault = io.Fonts->AddFontDefault();
-    if (!heading) heading = io.FontDefault;
-    if (!title) title = heading;
+    if (!keyFont) keyFont = io.FontDefault;
     if (g_imgui) ImGui_ImplOpenGL3_DestroyFontsTexture();   // NewFrame re-uploads it inside Draw
     g_scale = scale;
 }
@@ -204,42 +149,43 @@ void Frame(HDC dc, void (*panel)(int, int, float)) {
     if (open) Draw(width, height, panel);
 }
 
+void Close() {
+    if (open) Toggle();
+}
+
 void Shutdown() {
     if (g_hook) UnhookWindowsHookEx(g_hook), g_hook = nullptr;
     if (open) Cursor(false);
 }
 
-void Glass() {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize(), b(a.x + size.x, a.y + size.y);
-    const float r = ImGui::GetStyle().WindowRounding;
-    dl->PushClipRectFullScreen();
-    int first = dl->VtxBuffer.Size;
-    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 255), r);
-    for (int i = first; i < dl->VtxBuffer.Size; ++i)
-        dl->VtxBuffer[i].col = IM_COL32(255, 255, 255, (int)(9 - 7 * (std::min)(1.0f, (dl->VtxBuffer[i].pos.y - a.y) / size.y * 2.5f)));
-    first = dl->VtxBuffer.Size;
-    dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), r, 0, 1.2f);
-    Paint(dl, first, 0, 0, 0.7f, ImVec2((a.x + b.x) * 0.5f, a.y + size.y * 0.35f));
-    dl->PopClipRect();
-}
 
-void LitRim(ImVec2 a, ImVec2 b, float rounding) {
+bool Keycap(const char* id, const char* label, float height) {
+    ImGui::PushFont(keyFont);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    const ImVec2 size((std::max)(height, text.x + height * 0.7f), height);
+    const bool pressed = ImGui::InvisibleButton(id, size);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float r = height * 0.22f, lip = (std::max)(2.0f, height * 0.08f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float alpha = ImGui::GetStyle().Alpha;
-    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, (int)(24 * alpha)), rounding);
-    const int first = dl->VtxBuffer.Size;
-    dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), rounding, 0, 1.0f);
-    Paint(dl, first, a.x, b.x, 0.9f);
+    dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 200), r);   // the key's side, showing below its top
+    dl->AddRectFilled(a, ImVec2(b.x, b.y - lip), IM_COL32(255, 255, 255, ImGui::IsItemHovered() ? 46 : 28), r);
+    dl->AddRect(a, ImVec2(b.x, b.y - lip), IM_COL32(255, 255, 255, 60), r);
+    dl->AddText(ImVec2((a.x + b.x - text.x) * 0.5f, (a.y + b.y - lip - text.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label);
+    ImGui::PopFont();
+    return pressed;
 }
 
 bool Switch(const char* id, bool* v) {
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, 0); ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0); ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
-    ImGui::PushStyleColor(ImGuiCol_CheckMark, 0); ImGui::PushStyleColor(ImGuiCol_Border, 0);
-    const bool changed = ImGui::Checkbox(id, v);
-    ImGui::PopStyleColor(5);
-    Dot(*v);
-    return changed;
+    const float h = ImGui::GetFrameHeight() * 0.72f, w = h * 1.8f;
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetFrameHeight()));
+    if (pressed) *v = !*v;
+    const ImVec2 a = ImGui::GetItemRectMin();
+    const ImVec2 p(a.x, a.y + (ImGui::GetFrameHeight() - h) * 0.5f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), *v ? kGreen : IM_COL32(255, 255, 255, ImGui::IsItemHovered() ? 50 : 34), h * 0.5f);
+    const float r = h * 0.5f - 2;
+    dl->AddCircleFilled(ImVec2(*v ? p.x + w - h * 0.5f : p.x + h * 0.5f, p.y + h * 0.5f), r, IM_COL32(243, 243, 241, 255));
+    return pressed;
 }
 
 }  // namespace animate_menu

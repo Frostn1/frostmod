@@ -23,6 +23,8 @@
 #include <deque>
 #include <vector>
 #include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <functional>
 #include <mutex>
 #include <atomic>
@@ -57,6 +59,8 @@
 #include "masterlist.h"
 #include "serverfilter.h"
 #include "session.h"
+#include "paintsync.h" // paint sync when MXB App is not running
+#include "standalone.h" // gi.dlo: the game integration on its own, without MXB App
 #include "sessionlog.h"
 #include "gamefeed.h"  // the Game SDK feed MXB App reads (raw plugin payloads)
 #include "changefree.h" // bike change: free the old own-vehicle record
@@ -84,6 +88,7 @@
 #include "guards.h"      // shared crash-guard installers, hooks, state and periodic logs
 #include "hookutil.h"    // shared hook/scanner primitives used by both plugins
 #include "unload.h"       // Shutdown/unload: threads, hooks, patches, handlers - in that order
+#include "menutabs.h"     // the menu's pill row and rows: one layout for both renderers + the mouse
 #include "hotkey.h"       // menukey=: the key that opens the FrostMod menu (F8 by default)
 #include "ridersync.h"    // content-addressed rider, helmet and boots model sync
 #include "shaderup.h"     // shaders=1: upgraded material shading in the game's own GLSL (off by default)
@@ -118,6 +123,12 @@ static bool ModuleIsSessionPlugin(HMODULE self) {
     name = name ? name + 1 : path;
     return _stricmp(name, frostmod::session::kSessionPluginFileName) == 0;
 }
+
+// gi.dlo with no MXB App beside it (standalone.h). Its files are plugins\gi\ and plugins\gi.ini,
+// and nothing only the app reads is written: no session block, Game SDK feed, command files,
+// master list or protection log.
+static bool g_standalone = false;
+static bool g_besideApp = false;   // gi.dlo beside MXB App's frostmod.dlo: the app's copy runs
 
 namespace { void Log(const char* fmt, ...); }
 
@@ -222,6 +233,10 @@ static void SessionClear() {
 #include <Xinput.h>     // XINPUT_STATE (the camera's right-stick look; xinput is loaded at run time)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
+#include <bcrypt.h>     // paint sync: the install key
+#pragma comment(lib, "bcrypt.lib")
+#include <shlobj.h>      // paint sync: SHCreateDirectoryExA for a received paint's folder
+#pragma comment(lib, "shell32.lib")
 
 using hookutil::AllocNear;
 using hookutil::GetExecRange;
@@ -360,13 +375,19 @@ void InitLogPath(HMODULE self) {
         if (!g_sessionOnly && ReadBasePointer(p, based)) {
             sprintf_s(g_baseNote, "[init] frostmod.dir: FrostMod's files are in %s", based);
             strcpy_s(p, based);
+        } else if (g_standalone) {
+            // One folder of ours in plugins, as Animate keeps plugins\animate\.
+            strcat_s(p, frostmod::standalone::kFolderName);
+            CreateDirectoryA(p, nullptr);
+            strcat_s(p, "\\");
         }
         char cand[MAX_PATH];
         strcpy_s(cand, p);
         // Its own file: the session plugin's folder is the game's `plugins`, which is also
         // where a hand-installed `frostmod.dlo` logs, and two of us appending to one file
         // makes both halves harder to read at the moment someone needs them.
-        strcat_s(cand, g_sessionOnly ? "frostmod_session.log" : "frostmod.log");
+        strcat_s(cand, g_sessionOnly ? "frostmod_session.log"
+                       : g_standalone ? frostmod::standalone::kLogFileName : "frostmod.log");
         if (FILE* f = OpenLogShared(cand)) {
             fclose(f);
             if (g_logPath[0] && _stricmp(g_logPath, cand) != 0)
@@ -2137,7 +2158,7 @@ bool g_sbHideEnabled = true;
 static std::vector<frostmod::masterlist::Row> g_mlPass, g_mlLast;
 
 static void MasterListPublish() {
-    if (g_mlPass.empty() || g_mlPass == g_mlLast || !g_logPath[0]) return;
+    if (g_standalone || g_mlPass.empty() || g_mlPass == g_mlLast || !g_logPath[0]) return;
     std::string path = g_logPath;
     if (size_t s = path.find_last_of("\\/"); s != std::string::npos) path.resize(s + 1);
     else path.clear();
@@ -4791,16 +4812,31 @@ static void StartNvThread() {
     if (!g_nvThread) Log("[nvthread] could not start worker (error %lu) - skipped", GetLastError());
 }
 
+// The settings file: frostmod_radar.cfg next to the log, or gi.ini beside a standalone gi.dlo
+// (standalone.h). Settings saves write `write`; everything reads `fallback` until it exists.
+static frostmod::standalone::SettingsFiles SettingsFiles() {
+    std::string base = g_logPath, plugin;
+    base.resize(base.find_last_of('\\') == std::string::npos ? 0 : base.find_last_of('\\') + 1);
+    char self[MAX_PATH] = {0};
+    if (g_selfModule && GetModuleFileNameA(g_selfModule, self, sizeof(self))) {
+        plugin = self;
+        plugin.resize(plugin.find_last_of('\\') + 1);
+    }
+    return frostmod::standalone::Settings(g_standalone, plugin, base);
+}
 static void OverlaySettingsPath(char* out, size_t n) {
-    strncpy_s(out, n, g_logPath, _TRUNCATE);
-    char* slash = strrchr(out, '\\');
-    if (slash) slash[1] = 0; else out[0] = 0;
-    strncat_s(out, n, "frostmod_radar.cfg", _TRUNCATE);
+    const auto files = SettingsFiles();
+    const bool fresh = GetFileAttributesA(files.write.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                       GetFileAttributesA(files.fallback.c_str()) != INVALID_FILE_ATTRIBUTES;
+    strncpy_s(out, n, (fresh ? files.fallback : files.write).c_str(), _TRUNCATE);
 }
 
 // devmenu=1 in frostmod_radar.cfg shows the developer rows of the F8 menu (the
 // experimental rider rebuild). Off for players.
 static bool g_devMenu = false;
+// filter=0 in gi.ini: no server-browser filter. Standalone only; under MXB App (or frostmod.exe)
+// frostmod_filter.flag decides, as before.
+static bool g_filterOn = true;
 // memdiag=1 in frostmod_radar.cfg: the GL memory diagnostic (MEMDIAG section). Read early
 // by MdFlagSet() so the hooks go in before the game uploads anything; kept here so a save
 // of the overlay settings does not drop it.
@@ -4844,6 +4880,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     // MXB App writes Pip, texcompress=, nantrap= and aussiemode= while the game runs, and the game
     // only keeps those for this save: what the file says now wins over what was read at load, or
     // an F8 toggle would undo the app. F8 > P's own save (pipMoved) keeps where Pip was just put.
+    std::string notes;
     FILE* r = nullptr;
     if (!fopen_s(&r, p, "r") && r) {
         petride::Look look;
@@ -4853,7 +4890,8 @@ static void SaveOverlaySettings(bool pipMoved = false) {
         nantrap::Config nt;
         char line[128];
         while (fgets(line, sizeof(line), r)) {
-            if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
+            if (line[0] == ';' || line[0] == '#' || line[0] == '[') notes += line;   // gi.ini's own lines
+            else if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
             else if (sscanf_s(line, "petbike=%d", &v) == 1) bike = (int)pip3d::MountFromCfg(v);
             else if (pipMoved && (!strncmp(line, "petx=", 5) || !strncmp(line, "pety=", 5))) {}
             else if (petride::ParseLookLine(line, look)) {}
@@ -4865,7 +4903,9 @@ static void SaveOverlaySettings(bool pipMoved = false) {
         g_petCorner.store(corner); g_petBike.store(bike); g_petLook = look;
         g_texCompress.store(tc); g_auOn.store(au); g_ntCfg = nt;
     }
-    FILE* f = nullptr; if (fopen_s(&f, p, "w") || !f) return;
+    FILE* f = nullptr; if (fopen_s(&f, SettingsFiles().write.c_str(), "w") || !f) return;
+    fputs(notes.c_str(), f);
+    if (!g_filterOn) fputs("filter=0\n", f);
     fprintf(f, "uiscale=%d\nantifreeze=%d\nantifreezems=%d\n",
             g_uiPct.load(), g_afOn.load() ? 1 : 0, (int)(g_afLimit * 1000.0 + 0.5));
     fprintf(f, "servermsg=%d\nservermsgy=%d\nservermsgport=%d\n",
@@ -4927,6 +4967,7 @@ static void LoadOverlaySettings() {
     while (fgets(line, sizeof(line), f)) {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
+        else if (sscanf_s(line, "filter=%d",   &v) == 1) g_filterOn = (v != 0);
         else if (dyncam::ParseCfgLine(line, g_camCfg)) {}
         else if (roost::ParseCfgLine(line, g_roostCfg)) {}
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store((int)petride::CornerFromCfg(v));
@@ -5918,32 +5959,33 @@ std::atomic<ULONGLONG> g_statusUntil{0};        // show g_statusText until this 
 std::mutex             g_statusMutex;
 char                   g_statusText[128] = {0};
 
-// The FrostMod menu (the menu key, F8 by default). One entry per action - press its key.
-// New features add a row here instead of another global F-key. Keep labels short (they set
-// the width). `action` is what MenuAction() runs; the key is only what is shown and
-// pressed. `dev` rows show only with devmenu=1 in frostmod_radar.cfg, and sit last.
-struct MenuItem { char key; const char* label; bool showsSize; int action; bool dev; };
+// The menu (the menu key, F8 by default). One entry per action - press its key, from any tab.
+// New features add a row here instead of another global F-key. `tab` is the pill it sits under
+// (menutabs::kTabNames), at most menutabs::kMaxRows per tab. `action` is what MenuAction() runs;
+// the key is only what is shown and pressed. `dev` rows show only with devmenu=1 in
+// frostmod_radar.cfg, and sit last.
+struct MenuItem { char key; const char* label; bool showsSize; int action; int tab; bool dev; };
 static const MenuItem kMenu[] = {
     // Refresh kinds (refreshgate.h): the smaller ones skip the slow lists (tracks, bikes).
-    { '1', "Refresh paints",                false, 11 },
-    { '2', "Refresh gear and paints",       false, 12 },
-    { 'T', "Refresh tracks",                false, 13 },
-    { 'B', "Refresh bikes",                 false, 14 },
-    { '3', "Reload all mods",               false, 1  },
-    { '4', "Change bike / gear (pits)",     false, 10 },
-    { '5', "Bike model swap",               false, 3  },
-    { '6', "Server announcements",          false, 8  },
-    { 'G', "Watch gfx.cfg",                 false, 15 },
-    { 'S', "Material shaders",              false, 17 },
-    { '7', "Overlay size",                  true,  6  },
-    { '8', "Toggle this overlay",           false, 2  },
-    { '9', "Hide overlay (recording)",      false, 7  },
-    { '0', "Rebuild riders (new gear)", false, 9 },
-    { 'K', "Change menu key",               false, 16 },
-    { 'P', "Pet",                           false, 18 },
-    { 'V', "Video screen",                  false, 19 },
-    { 'C', "Camera",                        false, 20 },
-    { 'R', "Roost and dust",                 false, 21 },
+    { '1', "Refresh paints",                false, 11, 0 },
+    { '2', "Refresh gear and paints",       false, 12, 0 },
+    { 'T', "Refresh tracks",                false, 13, 0 },
+    { 'B', "Refresh bikes",                 false, 14, 0 },
+    { '3', "Reload all mods",               false, 1,  0 },
+    { '0', "Rebuild riders (new gear)",     false, 9,  0 },
+    { '4', "Change bike / gear (pits)",     false, 10, 1 },
+    { '5', "Bike model swap",               false, 3,  1 },
+    { 'G', "Watch gfx.cfg",                 false, 15, 1 },
+    { 'C', "Camera",                        false, 20, 1 },
+    { 'S', "Material shaders",              false, 17, 2 },
+    { 'R', "Roost and dust",                false, 21, 2 },
+    { 'V', "Video screen",                  false, 19, 2 },
+    { 'P', "Pet",                           false, 18, 2 },
+    { '7', "Overlay size",                  true,  6,  3 },
+    { '8', "Toggle this overlay",           false, 2,  3 },
+    { '9', "Hide overlay (recording)",      false, 7,  3 },
+    { '6', "Server announcements",          false, 8,  3 },
+    { 'K', "Change menu key",               false, 16, 3 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
     // Track list, Direct connect. Re-add a row here to expose one again.
 };
@@ -5953,36 +5995,110 @@ static int MenuCount() {                 // the rows shown: the dev rows only on
     for (int i = 0; i < kMenuRows; ++i) if (!kMenu[i].dev || g_devMenu) ++n;
     return n;
 }
+static std::atomic<int> g_menuTab{0};    // the open pill; kept while the game runs, not saved
+// The kMenu[] indices of the open tab's rows, in order; returns how many.
+static int TabRows(int idx[frostmod::menutabs::kMaxRows]) {
+    int n = 0;
+    for (int i = 0; i < MenuCount() && n < frostmod::menutabs::kMaxRows; ++i)
+        if (kMenu[i].tab == g_menuTab.load()) idx[n++] = i;
+    return n;
+}
+// The design extent of the whole viewport the menu was last drawn into, for Tick's mouse.
+static std::atomic<float> g_menuViewW{1920}, g_menuViewH{1080};
 
-// A row's text, for both renderers. The size row carries its current value, so pressing
-// 6 reads as a setting changing rather than as nothing happening.
-static void MenuRowText(int i, char* out, size_t n) {
-    if (kMenu[i].showsSize)
-        sprintf_s(out, n, "  %c   %s  (%d%%)", kMenu[i].key, kMenu[i].label, g_uiPct.load());
-    else if (kMenu[i].action == 16) {                // the menu key row shows the key
-        char mk[48]; MenuKeyName(mk, sizeof(mk));
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, mk);
-    } else if (kMenu[i].action == 18) {              // the pet row shows where it sits
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
-                  petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
-    } else if (kMenu[i].action == 19) {              // the screen row: on / off, and the mouse key
-        sprintf_s(out, n, "  %c   %s  (%s, %s, \\ mouse)", kMenu[i].key, kMenu[i].label, g_scr.on ? "on" : "off",
-                  g_scr.bike ? "on the bike" : "in the view");
-    } else if (kMenu[i].action == 20) {              // the camera row shows on / off
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_camCfg.on ? "on" : "off");
-    } else if (kMenu[i].action == 21) {
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_roostCfg.on ? "on" : "off");
-    } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
-    } else
-        sprintf_s(out, n, "  %c   %s", kMenu[i].key, kMenu[i].label);
+// A row's state, for both renderers: 1 on / 0 off for the switch (-1: no switch), and a short
+// value text (the size, the key, where Pip sits) right-aligned before it.
+static int MenuRowSwitch(int i) {
+    switch (kMenu[i].action) {
+    case 2:  return g_overlayOn.load();
+    case 8:  return g_msgOn.load();
+    case 15: return g_gfxWatch.load();
+    case 17: return g_suCfg.on;
+    case 19: return g_scr.on;
+    case 20: return g_camCfg.on;
+    case 21: return g_roostCfg.on;
+    default: return -1;
+    }
+}
+static void MenuRowValue(int i, char* out, size_t n) {
+    out[0] = 0;
+    if (kMenu[i].showsSize) sprintf_s(out, n, "%d%%", g_uiPct.load());
+    else if (kMenu[i].action == 16) MenuKeyName(out, n);
+    else if (kMenu[i].action == 18) strcpy_s(out, n, petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
+    else if (kMenu[i].action == 19) sprintf_s(out, n, "%s   \\ mouse", g_scr.bike ? "on the bike" : "in the view");
 }
 
 // The menu's last line: how to close it, or, while "Change menu key" waits, what to press.
 static void MenuFooterText(char* out, size_t n) {
-    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "  press the new key   Esc cancel"); return; }
+    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "Press the new key     Esc  cancel"); return; }
     char mk[48]; MenuKeyName(mk, sizeof(mk));
-    sprintf_s(out, n, "  %s / Esc   close", mk);
+    sprintf_s(out, n, "Tab / arrows  switch     %s / Esc  close", mk);
+}
+
+// The menu, once, for both renderers. P places in menutabs design pixels (top-left origin):
+// P::Rect(x0, y0, x1, y1, r, g, b, a) and P::Text(x, yCentre, s, r, g, b, a, justify 0/1/2).
+// Flat colours only; rounded ends are stepped quads that never overlap, so a translucent fill
+// stays one even shade. Draw() shares 128 quads with Pip: the fullest tab takes ~65.
+template <class P> static void PaintMenu(const P& p) {
+    namespace mt = frostmod::menutabs;
+    const float B[3] = {0.0f, 0.443f, 0.890f};        // mxbsecure blue #0071e3
+    auto rounded = [&p](mt::Box b, float r, float cr, float cg, float cb, float ca) {
+        const float s = r * 0.3f;
+        p.Rect(b.x0 + r, b.y0, b.x1 - r, b.y1, cr, cg, cb, ca);
+        p.Rect(b.x0 + s, b.y0 + s, b.x0 + r, b.y1 - s, cr, cg, cb, ca);
+        p.Rect(b.x1 - r, b.y0 + s, b.x1 - s, b.y1 - s, cr, cg, cb, ca);
+        p.Rect(b.x0, b.y0 + r, b.x0 + s, b.y1 - r, cr, cg, cb, ca);
+        p.Rect(b.x1 - s, b.y0 + r, b.x1, b.y1 - r, cr, cg, cb, ca);
+    };
+    const mt::Box panel = mt::Panel(), head = mt::Header();
+    rounded(panel, 10, 0.055f, 0.06f, 0.075f, 0.90f);
+    const float hc = (head.y0 + head.y1) / 2;
+    p.Text(head.x0, hc, "Game Integration", 0.96f, 0.97f, 1.0f, 1.0f, 0);
+    p.Text(head.x1, hc, "v" FROSTMOD_VERSION, 0.55f, 0.58f, 0.64f, 1.0f, 2);
+
+    const int tab = g_menuTab.load();
+    for (int i = 0; i < mt::kTabs; ++i) {
+        const mt::Box b = mt::Pill(i);
+        const float c = (b.y0 + b.y1) / 2;
+        if (i == tab) {
+            rounded(b, 12, B[0], B[1], B[2], 1.0f);
+            p.Text((b.x0 + b.x1) / 2, c, mt::kTabNames[i], 1.0f, 1.0f, 1.0f, 1.0f, 1);
+        } else {
+            rounded(b, 12, 1.0f, 1.0f, 1.0f, 0.08f);
+            p.Text((b.x0 + b.x1) / 2, c, mt::kTabNames[i], 0.70f, 0.73f, 0.78f, 1.0f, 1);
+        }
+    }
+    p.Rect(head.x0, mt::SepY(), head.x1, mt::SepY() + 1, 1.0f, 1.0f, 1.0f, 0.08f);
+
+    int idx[mt::kMaxRows];
+    const int n = TabRows(idx);
+    for (int r = 0; r < n; ++r) {
+        const int i = idx[r];
+        const mt::Box row = mt::Row(r);
+        const float c = (row.y0 + row.y1) / 2, xl = head.x0, xr = head.x1;
+        p.Rect(xl, c - 11, xl + 22, c + 11, 1.0f, 1.0f, 1.0f, 0.10f);   // the key
+        const char key[2] = {kMenu[i].key, 0};
+        p.Text(xl + 11, c, key, 0.86f, 0.89f, 0.94f, 1.0f, 1);
+        p.Text(xl + 36, c, kMenu[i].label, 0.93f, 0.95f, 0.98f, 1.0f, 0);
+        float vx = xr;
+        const int sw = MenuRowSwitch(i);
+        if (sw >= 0) {                                                   // an on/off switch
+            const mt::Box t = {xr - 34, c - 9, xr, c + 9};
+            if (sw) rounded(t, 7, B[0], B[1], B[2], 1.0f);
+            else    rounded(t, 7, 1.0f, 1.0f, 1.0f, 0.20f);
+            const float kx = sw ? t.x1 - 16 : t.x0 + 4;
+            rounded({kx, c - 6, kx + 12, c + 6}, 4.5f, sw ? 1.0f : 0.80f, sw ? 1.0f : 0.82f, sw ? 1.0f : 0.86f, 1.0f);
+            vx = t.x0 - 12;
+        }
+        char val[64]; MenuRowValue(i, val, sizeof(val));
+        if (val[0]) p.Text(vx, c, val, 0.60f, 0.64f, 0.71f, 1.0f, 2);
+    }
+
+    const mt::Box f = mt::Footer();
+    p.Rect(f.x0, f.y0, f.x1, f.y0 + 1, 1.0f, 1.0f, 1.0f, 0.08f);
+    char foot[96]; MenuFooterText(foot, sizeof(foot));
+    if (g_menuKeyCapture.load()) p.Text(f.x0, (f.y0 + f.y1) / 2 + 2, foot, 0.47f, 0.78f, 1.0f, 1.0f, 0);
+    else                         p.Text(f.x0, (f.y0 + f.y1) / 2 + 2, foot, 0.50f, 0.54f, 0.60f, 1.0f, 0);
 }
 // The corner hint: the version and the key that opens the menu.
 static void HintText(char* out, size_t n) {
@@ -6232,8 +6348,8 @@ static void DrawModelSwap(int w, int h, int lh) {
     int y = y1 - 17;
     glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
     char title[160];
-    if (lvl1) sprintf_s(title, "FrostMod - Model Swap   %s   (%d)", g_msBike.c_str(), n);
-    else      sprintf_s(title, "FrostMod - Model Swap   (%d bikes)", n);
+    if (lvl1) sprintf_s(title, "Model Swap   %s   (%d)", g_msBike.c_str(), n);
+    else      sprintf_s(title, "Model Swap   (%d bikes)", n);
     GlText(x0 + 8, y, title); y -= lh;
 
     if (n == 0) {
@@ -6439,6 +6555,274 @@ static void MsgFeedStop(bool canBlock) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// paint sync without MXB App (src/paintsync.h has the rules)
+//
+// gi.dlo on its own always runs it: MXB App does not manage that game, so it cannot sync it. The
+// app's own copy (frostmod.dlo) runs it only while MXB App is not running, checked before every
+// join, and leaves the room when the app starts so the app's join is the only one. Driven by
+// EventInit / EventDeinit, so only the copy the game calls (never the session-only one) runs it.
+// ---------------------------------------------------------------------------
+static std::mutex              g_psMutex;
+static std::condition_variable g_psWake;
+static std::string             g_psServer, g_psRider, g_psBike;   // "" server: not on one
+static bool                    g_psQuit = false;
+static std::thread             g_psThread;
+
+static constexpr int kPsHeartbeatS = 60;   // the join is the heartbeat and how newcomers are found
+
+// Where the control plane is. A constant in what riders run: a host that could be pointed
+// elsewhere could write files into their mods folder. Dev builds can aim at `wrangler dev`.
+static std::wstring PsBaseUrl() {
+#ifdef FROSTMOD_DEV_CONTROL_PLANE
+    wchar_t env[256];
+    if (GetEnvironmentVariableW(L"MXB_CONTROL_PLANE", env, _countof(env)) > 0) return env;
+#endif
+    return L"https://api.mxbsecure.com";
+}
+
+// One call to the control plane. Returns the status (0: no answer) and fills `out`.
+static DWORD PsHttp(const wchar_t* method, const std::string& path, const std::string& key,
+                    const std::string& contentType, const std::string& body, std::string& out) {
+    out.clear();
+    const std::wstring base = PsBaseUrl();
+    URL_COMPONENTS u = {sizeof(u)};
+    wchar_t host[128] = {0};
+    u.lpszHostName = host;
+    u.dwHostNameLength = _countof(host);
+    if (!WinHttpCrackUrl(base.c_str(), 0, 0, &u)) return 0;
+    const std::wstring wpath(path.begin(), path.end());   // ASCII: routes and hex hashes only
+    std::wstring headers = L"X-Install-Key: " + std::wstring(key.begin(), key.end()) + L"\r\n";
+    if (!contentType.empty()) headers += L"Content-Type: " + std::wstring(contentType.begin(), contentType.end()) + L"\r\n";
+
+    DWORD code = 0;
+    HINTERNET hSes = WinHttpOpen(L"GameIntegration", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSes) return 0;
+    WinHttpSetTimeouts(hSes, 5000, 5000, 30000, 60000);   // a paint can be tens of MB
+    if (HINTERNET hCon = WinHttpConnect(hSes, host, u.nPort, 0)) {
+        const DWORD flags = u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+        if (HINTERNET hReq = WinHttpOpenRequest(hCon, method, wpath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                WINHTTP_DEFAULT_ACCEPT_TYPES, flags)) {
+            if (WinHttpSendRequest(hReq, headers.c_str(), (DWORD)-1, (LPVOID)body.data(), (DWORD)body.size(),
+                                   (DWORD)body.size(), 0) &&
+                WinHttpReceiveResponse(hReq, nullptr)) {
+                DWORD sz = sizeof(code);
+                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
+                for (;;) {
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0) break;
+                    if (out.size() + avail > frostmod::paintsync::kMaxPaintBytes) { code = 0; break; }
+                    std::string chunk(avail, '\0');
+                    DWORD got = 0;
+                    if (!WinHttpReadData(hReq, &chunk[0], avail, &got) || got == 0) break;
+                    out.append(chunk.data(), got);
+                }
+            }
+            WinHttpCloseHandle(hReq);
+        }
+        WinHttpCloseHandle(hCon);
+    }
+    WinHttpCloseHandle(hSes);
+    return code;
+}
+
+static bool PsReadFile(const std::string& path, std::string& out) {
+    out.clear();
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) return false;
+    char buf[64 * 1024];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
+    fclose(f);
+    return true;
+}
+
+// Written beside and moved over, so a game reading the folder never sees half a paint.
+static bool PsWriteFile(const std::string& path, const std::string& bytes) {
+    const std::string tmp = path + ".gi-part";
+    FILE* f = nullptr;
+    if (fopen_s(&f, tmp.c_str(), "wb") != 0 || !f) return false;
+    const bool ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    fclose(f);
+    if (ok && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileA(tmp.c_str());
+    return false;
+}
+
+static std::string PsSha(const std::string& bytes) {
+    frostmod::Sha256 h;
+    h.Init();
+    h.Update(bytes.data(), bytes.size());
+    unsigned char d[32];
+    h.Final(d);
+    static const char hex[] = "0123456789abcdef";
+    std::string out(64, '0');
+    for (int i = 0; i < 32; ++i) { out[i * 2] = hex[d[i] >> 4]; out[i * 2 + 1] = hex[d[i] & 15]; }
+    return out;
+}
+
+static bool PsAppRunning() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe = {sizeof(pe)};
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = _wcsicmp(pe.szExeFile, L"MXB App.exe") == 0;
+    CloseHandle(snap);
+    return found;
+}
+
+static std::string PsDataDir() {
+    std::string dir = g_logPath;
+    const size_t s = dir.find_last_of("\\/");
+    return s == std::string::npos ? std::string() : dir.substr(0, s + 1);
+}
+
+// This install's key, made once and kept beside the log. "" if it can be neither read nor made.
+static std::string PsInstallKey() {
+    const std::string path = PsDataDir() + "gi_install.key";
+    std::string key;
+    if (PsReadFile(path, key)) {
+        while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' ')) key.pop_back();
+        if (frostmod::paintsync::IsInstallKey(key)) return key;
+    }
+    unsigned char r[16];
+    if (BCryptGenRandom(nullptr, r, sizeof(r), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return "";
+    key = frostmod::paintsync::FormatInstallKey(r);
+    return PsWriteFile(path, key) ? key : "";
+}
+
+// The bike paints this rider wears that exist as loose files, hashed. `sources` maps each hash
+// to its file for the upload.
+static std::vector<frostmod::paintsync::Paint> PsLook(const std::string& bike,
+                                                       std::map<std::string, std::string>& sources) {
+    namespace ps = frostmod::paintsync;
+    std::vector<ps::Paint> look;
+    std::string save = g_savePath;
+    if (!save.empty() && save.back() != '\\') save += '\\';
+    std::string global, profileIni;
+    if (save.empty() || !PsReadFile(save + "global.ini", global)) return look;
+    const std::string profile = stance::IniValue(global, "", "lastprofile");
+    if (profile.empty() || !PsReadFile(save + "profiles\\" + profile + "\\profile.ini", profileIni)) return look;
+    for (const auto& [bikeId, name] : ps::BikePaints(profileIni, bike)) {
+        const std::string rel = ps::BikePaintRel(bikeId, name);
+        const std::string local = ps::SafeRelDest(rel);
+        const std::string file = std::string(g_modsPath) + "\\" + local;
+        std::string bytes;
+        if (local.empty() || !PsReadFile(file, bytes) || bytes.empty() || bytes.size() > ps::kMaxPaintBytes) continue;
+        ps::Paint p{bikeId, name + ".pnt", PsSha(bytes), rel, bytes.size()};
+        sources[p.sha256] = file;
+        look.push_back(p);
+    }
+    return look;
+}
+
+// Fetch the paints this machine lacks. Returns how many were written.
+static int PsFetch(const std::string& key, const std::vector<frostmod::paintsync::Paint>& theirs) {
+    namespace ps = frostmod::paintsync;
+    const std::string manifestPath = PsDataDir() + "gi_paints.txt";
+    std::string text;
+    PsReadFile(manifestPath, text);
+    std::map<std::string, std::string> ours = ps::ParseManifest(text);
+    std::set<std::string> seen;   // two riders, one file name: the first one's variant
+    int written = 0;
+    for (const ps::Paint& p : theirs) {
+        const std::string rel = ps::SafeRelDest(p.relDest);
+        if (rel.empty() || !seen.insert(rel).second) continue;
+        const std::string file = std::string(g_modsPath) + "\\" + rel;
+        std::string disk;
+        const bool exists = PsReadFile(file, disk);
+        const auto mine = ours.find(p.relDest);
+        const ps::Action a = ps::Decide(exists, exists ? PsSha(disk) : "", mine == ours.end() ? "" : mine->second, p.sha256);
+        if (a == ps::Action::KeepYours) { Log("[paintsync] %s is your own file - left as it is", p.relDest.c_str()); continue; }
+        if (a == ps::Action::Have) continue;
+        std::string bytes;
+        const DWORD code = PsHttp(L"GET", "/v1/paints/" + p.sha256, key, "", "", bytes);
+        if (code != 200 || PsSha(bytes) != p.sha256) {
+            Log("[paintsync] %s: not fetched (%lu)", p.relDest.c_str(), code);
+            continue;
+        }
+        const std::string dir = file.substr(0, file.find_last_of('\\'));
+        SHCreateDirectoryExA(nullptr, dir.c_str(), nullptr);
+        if (!PsWriteFile(file, bytes)) { Log("[paintsync] %s: could not write", file.c_str()); continue; }
+        ours[p.relDest] = p.sha256;
+        ++written;
+        Log("[paintsync] got %s (%zu bytes)", p.relDest.c_str(), bytes.size());
+    }
+    if (written) PsWriteFile(manifestPath, ps::FormatManifest(ours));
+    return written;
+}
+
+static void PsLeave(const std::string& key, const std::string& room) {
+    std::string out;
+    const DWORD code = PsHttp(L"POST", "/v1/paintsync/leave", key, "application/json",
+                              "{\"server\":\"" + servermsg::JsonEscape(room) + "\"}", out);
+    Log("[paintsync] left %s (%lu)", room.c_str(), code);
+}
+
+static void PaintSyncThread() {
+    namespace ps = frostmod::paintsync;
+    std::string key, room;   // room: the key the control plane gave the last join, "" if none
+    bool appLogged = false;
+    for (;;) {
+        std::string server, rider, bike;
+        {
+            std::unique_lock<std::mutex> lk(g_psMutex);
+            if (g_psQuit) break;
+            server = g_psServer; rider = g_psRider; bike = g_psBike;
+        }
+        const bool app = !server.empty() && !g_standalone && PsAppRunning();
+        if (app && !appLogged) Log("[paintsync] MXB App is running - it does paint sync, not the game integration");
+        appLogged = app;
+        if (!room.empty() && (server.empty() || app)) { PsLeave(key, room); room.clear(); }
+        if (!server.empty() && !app && g_modsPath[0]) {
+            if (key.empty()) key = PsInstallKey();
+            std::map<std::string, std::string> sources;
+            const std::vector<ps::Paint> look = PsLook(bike, sources);
+            std::string out;
+            const DWORD code = PsHttp(L"POST", "/v1/paintsync/join", key, "application/json",
+                                      ps::JoinBody(server, rider, look), out);
+            ps::Joined j;
+            if (code != 200 || !ps::ParseJoined(out, j)) {
+                Log("[paintsync] join refused (%lu): %.200s", code, out.c_str());
+            } else {
+                if (room.empty()) Log("[paintsync] in %s wearing %zu paint(s); %zu rider paint(s) here", j.server.c_str(), look.size(), j.theirs.size());
+                room = j.server;
+                for (const std::string& sha : j.missing) {
+                    std::string bytes, reply;
+                    const auto src = sources.find(sha);
+                    if (src == sources.end() || !PsReadFile(src->second, bytes) || PsSha(bytes) != sha) continue;
+                    const DWORD put = PsHttp(L"PUT", "/v1/paintsync/paints/" + sha, key, "application/octet-stream", bytes, reply);
+                    Log("[paintsync] uploaded %s (%lu)", src->second.c_str(), put);
+                }
+                if (PsFetch(key, j.theirs) > 0) EnqueueGameThreadTask([] { RequestPaintRefresh(); });
+            }
+        }
+        std::unique_lock<std::mutex> lk(g_psMutex);
+        g_psWake.wait_for(lk, std::chrono::seconds(kPsHeartbeatS),
+                          [&] { return g_psQuit || g_psServer != server; });
+    }
+    if (!room.empty()) PsLeave(key, room);
+}
+
+// The game opened (server non-empty) or closed (empty) an event.
+static void PaintSyncSession(const char* server, const char* rider, const char* bike) {
+    if (g_sessionOnly || g_game != &GAME_MXB) return;
+    std::lock_guard<std::mutex> lk(g_psMutex);
+    g_psServer = server; g_psRider = rider; g_psBike = bike;
+    if (!g_psThread.joinable() && server[0] && !g_psQuit) g_psThread = std::thread(PaintSyncThread);
+    g_psWake.notify_all();
+}
+
+static void PaintSyncStop(bool canBlock) {
+    { std::lock_guard<std::mutex> lk(g_psMutex); g_psQuit = true; }
+    g_psWake.notify_all();
+    if (!g_psThread.joinable()) return;
+    if (canBlock) g_psThread.join();
+    else g_psThread.detach();
+}
+
 // One icon, as filled cells of an 8x8 grid, in whatever colour is current.
 static void DrawIconGL(int idx, float x, float y, float px) {
     size_t n = 0;
@@ -6626,23 +7010,29 @@ void DrawOverlay(HDC hdc) {
     } else if (dc) {
         DrawDirectConnect(w, h, lh);
     } else if (menu) {
-        // The action menu: title + one row per item + a footer. Press a row's key.
-        const int rows = MenuCount() + 2;        // title + items + footer
-        const int bw = 280, bh = rows * lh + 8;
-        const int x0 = 10, x1 = x0 + bw, y1 = h - 10, y0 = y1 - bh;
-        glColor4f(0.04f, 0.05f, 0.08f, 0.86f);
-        FillRect(x0, y0, x1, y1);
-        int y = y1 - 17;
-        glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
-        GlText(x0 + 8, y, "FrostMod v" FROSTMOD_VERSION "  -  menu"); y -= lh;
-        glColor4f(0.90f, 0.94f, 1.0f, 1.0f);
-        for (int i = 0; i < MenuCount(); ++i) {
-            char row[96]; MenuRowText(i, row, sizeof(row));
-            GlText(x0 + 8, y, row); y -= lh;
-        }
-        glColor4f(0.6f, 0.66f, 0.76f, 1.0f);
-        char foot[64]; MenuFooterText(foot, sizeof(foot));
-        GlText(x0 + 8, y, foot);
+        // menutabs is top-left design pixels; this projection is bottom-up, and the font's
+        // widths are device pixels (S of them to a design pixel).
+        struct GlPaint {
+            float h, S;
+            void Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) const {
+                glColor4f(r, g, b, a);
+                glBegin(GL_QUADS);
+                  glVertex2f(x0, h - y1); glVertex2f(x1, h - y1); glVertex2f(x1, h - y0); glVertex2f(x0, h - y0);
+                glEnd();
+            }
+            void Text(float x, float yc, const char* s, float r, float g, float b, float a, int justify) const {
+                if (!g_fontBase) return;
+                float tw = 0;
+                for (const char* c = s; *c; ++c) tw += g_charW[(unsigned char)*c];
+                x -= justify == 1 ? tw / S / 2 : justify == 2 ? tw / S : 0;
+                glColor4f(r, g, b, a);                   // latched by the raster position
+                glRasterPos2f(x, h - yc - 0.36f * frostmod::menutabs::kFont);
+                glListBase(g_fontBase);
+                glCallLists((GLsizei)strlen(s), GL_UNSIGNED_BYTE, s);
+            }
+        } p{(float)h, S};
+        PaintMenu(p);
+        g_menuViewW.store((float)w); g_menuViewH.store((float)h);
     } else if (g_overlayOn.load() || reloading || GetTickCount64() < g_statusUntil.load()) {
         // compact pill: hint / status, or the reload progress bar
         const int bw = 250, bh = reloading ? 38 : 24;
@@ -6725,6 +7115,10 @@ static void DQuad(float x0, float y0, float x1, float y1, unsigned long abgr) {
     q.m_iSprite = 0;
     q.m_ulColor = abgr;
 }
+
+// The engine font against a design pixel of a 1080-high screen: the old menu's 0.021 sat on the
+// GL path's 15 px rows. Mid is where the glyphs' middle falls below `y`, as a share of the size.
+static constexpr float kDrawFontPerPx = 0.021f / 15.0f, kDrawFontMid = 0.5f;
 
 static void DText(float x, float y, const char* s, unsigned long abgr, float size, int justify = 0) {
     if (g_nDrawStrs >= (int)(sizeof(g_drawStrs) / sizeof(g_drawStrs[0])) || !s || !*s) return;
@@ -6928,8 +7322,8 @@ static void BuildOverlayDrawLists() {
         DQuad(MX, MY, MX + w, MY + h, cPanel);
         float y = MY + 0.006f;
         char title[160];
-        if (lvl1) sprintf_s(title, "FrostMod - Model Swap   %s   (%d)", g_msBike.c_str(), n);
-        else      sprintf_s(title, "FrostMod - Model Swap   (%d bikes)", n);
+        if (lvl1) sprintf_s(title, "Model Swap   %s   (%d)", g_msBike.c_str(), n);
+        else      sprintf_s(title, "Model Swap   (%d bikes)", n);
         DText(MX + PADX, y, title, cBlue, FS); y += LH;
         if (n == 0) {
             DText(MX + PADX, y, "  (no bikes found under mods\\bikes)", ToABGR(0.80f, 0.62f, 0.62f, 1.0f), FS);
@@ -7044,17 +7438,21 @@ static void BuildOverlayDrawLists() {
         }
         DText(MX + PADX, y, "  digits . :   Enter connect   Esc cancel", cGray, FS);
     } else if (menu) {
-        const int rows = MenuCount() + 2;
-        const float w = 0.24f, h = rows * LH + 0.010f;   // wide enough for the size row
-        DQuad(MX, MY, MX + w, MY + h, ToABGR(0.04f, 0.05f, 0.08f, 0.86f));
-        float y = MY + 0.006f;
-        DText(MX + PADX, y, "FrostMod v" FROSTMOD_VERSION "  -  menu", cBlue, FS); y += LH;
-        for (int i = 0; i < MenuCount(); ++i) {
-            char row[96]; MenuRowText(i, row, sizeof(row));
-            DText(MX + PADX, y, row, cWhite, FS); y += LH;
-        }
-        char foot[64]; MenuFooterText(foot, sizeof(foot));
-        DText(MX + PADX, y, foot, cGray, FS);
+        // menutabs design pixels -> the engine's 0..1 screen (DQuad/DText add the overlay size).
+        // The engine font's size is a share of the screen height, its y the top of the text.
+        struct DrawPaint {
+            float sx, sy;
+            void Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) const {
+                DQuad(x0 * sx, y0 * sy, x1 * sx, y1 * sy, ToABGR(r, g, b, a));
+            }
+            void Text(float x, float yc, const char* s, float r, float g, float b, float a, int justify) const {
+                const float fs = frostmod::menutabs::kFont * kDrawFontPerPx;
+                DText(x * sx, yc * sy - fs * kDrawFontMid, s, ToABGR(r, g, b, a), fs, justify);
+            }
+        };
+        const float viewW = 1080.0f * g_screenAspect.load();
+        PaintMenu(DrawPaint{1.0f / viewW, 1.0f / 1080.0f});
+        g_menuViewW.store(viewW / g_dScale); g_menuViewH.store(1080.0f / g_dScale);
     } else if (g_overlayOn.load() || reloading || GetTickCount64() < g_statusUntil.load()) {
         char line[128];
         if (reloading) {
@@ -9469,7 +9867,7 @@ void Tick() {
         if (down && !prevHide) {
             const bool on = !g_cleanView.load();
             g_cleanView.store(on);
-            if (!on) SetStatus("FrostMod overlay back", 1500);
+            if (!on) SetStatus("Overlay back", 1500);
             Log("[clean] overlay %s", on ? "hidden" : "shown");
         }
         prevHide = down;
@@ -9581,6 +9979,29 @@ void Tick() {
             if (rowsLive && k && !prevKey[d]) MenuAction(kMenu[i].action);
             prevKey[d] = k;
         }
+        // The pills: Tab / Right next, Shift+Tab / Left back, or a click on one. A click on a row
+        // runs it like its key. The mouse is read in the units the menu was last drawn in.
+        static bool prevTab = false, prevLeft = false, prevRight = false, prevClick = false;
+        const bool tabDown   = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+        const bool leftDown  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+        const bool rightDown = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+        const bool clickDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        namespace mt = frostmod::menutabs;
+        int step = 0;
+        if (tabDown && !prevTab) step = shiftDown ? -1 : 1;
+        if (rightDown && !prevRight) step = 1;
+        if (leftDown && !prevLeft) step = -1;
+        if (rowsLive && step) g_menuTab.store((g_menuTab.load() + step + mt::kTabs) % mt::kTabs);
+        POINT cur; RECT rc; HWND wnd;
+        if (rowsLive && clickDown && !prevClick && (wnd = WindowFromDC(wglGetCurrentDC())) && GetCursorPos(&cur) &&
+            ScreenToClient(wnd, &cur) && GetClientRect(wnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+            const float x = cur.x * g_menuViewW.load() / rc.right, y = cur.y * g_menuViewH.load() / rc.bottom;
+            int idx[mt::kMaxRows];
+            const int pill = mt::PillAt(x, y), row = mt::RowAt(x, y, TabRows(idx));
+            if (pill >= 0) g_menuTab.store(pill);
+            else if (row >= 0) MenuAction(kMenu[idx[row]].action);
+        }
+        prevTab = tabDown; prevLeft = leftDown; prevRight = rightDown; prevClick = clickDown;
         if (!g_menuKeyCapture.load() && escDown && !prevEsc) g_menuOpen.store(false);
         prevEsc = escDown;
     }
@@ -11233,7 +11654,7 @@ void HandleFrostModCommand() {
 void PollCommandFiles() {
     static ULONGLONG lastPoll = 0;
     ULONGLONG now = GetTickCount64();
-    if (now - lastPoll < 200) return;
+    if (g_standalone || now - lastPoll < 200) return;
     lastPoll = now;
 
     for (const auto& [path, doc] : g_inbox.Fresh(ReadCommandFiles()))
@@ -11398,7 +11819,7 @@ static void ProtTrim(const char* path) {
 
 static void ProtTick() {
     char path[MAX_PATH];
-    if (!ProtPath(path, sizeof(path))) return;
+    if (g_standalone || !ProtPath(path, sizeof(path))) return;
     if (!g_protTrimmed) { g_protTrimmed = true; ProtTrim(path); }
     auto& ctx = frostmod::crash::TheContext();
     // Read the session the catches belong to before deciding whether a new one began: what
@@ -11785,6 +12206,9 @@ DWORD WINAPI Init(LPVOID) {
         Log("[init] mode: %s (%s)", plugin ? "game plugin - loaded by the game, nothing injected"
                                            : "injected by frostmod.exe", name);
         if (g_baseNote[0]) Log("%s", g_baseNote);
+        if (g_standalone)
+            Log("[init] game integration on its own (gi.dlo, no MXB App): settings in gi.ini beside it; "
+                "the session block, Game SDK feed, command files, master list and protection log stay off");
         LogPathNote();
     }
 
@@ -11809,11 +12233,13 @@ DWORD WINAPI Init(LPVOID) {
     if (MH_Initialize() != MH_OK) { Log("[init] MinHook init failed"); return 1; }
 
     // MXB App -> FrostMod commands (payload file + this event); see HandleFrostModCommand.
-    g_cmdEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModCommand");
-    if (!g_cmdEvent) Log("[init] note: could not create command event (%lu)", GetLastError());
-    // Whatever command file is already on disk belongs to a previous session. Record it
-    // so the poll doesn't open this one by running it.
-    SeedCommandFiles();
+    if (!g_standalone) {
+        g_cmdEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModCommand");
+        if (!g_cmdEvent) Log("[init] note: could not create command event (%lu)", GetLastError());
+        // Whatever command file is already on disk belongs to a previous session. Record it
+        // so the poll doesn't open this one by running it.
+        SeedCommandFiles();
+    }
 
     // triggers shared with frostmod.exe: R = reload, D = dump server list.
     g_reloadEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModReload");
@@ -12077,6 +12503,14 @@ DWORD WINAPI Init(LPVOID) {
                 fclose(f);
             }
         }
+        // No launcher wrote that file (gi.dlo, or frostmod.dlo installed by hand): mods\ is in
+        // the game's save folder, which Startup() hands us.
+        if (!g_modsPath[0] && g_savePath[0]) {
+            strcpy_s(g_modsPath, g_savePath);
+            const size_t L = strlen(g_modsPath);
+            if (L && g_modsPath[L - 1] != '\\') strcat_s(g_modsPath, "\\");
+            strcat_s(g_modsPath, "mods");
+        }
         if (g_modsPath[0]) {
             strcpy_s(g_inactivePath, g_modsPath);
             if (char* s = strrchr(g_inactivePath, '\\')) *s = 0;   // strip trailing "\mods"
@@ -12100,7 +12534,9 @@ DWORD WINAPI Init(LPVOID) {
         frostmod::serverfilter::Init(cfg, &SfLog);
         // The app may attach before or after us, so the block exists from the moment we
         // load rather than from the moment someone asks for it.
-        if (SessionInit()) {
+        if (g_standalone) {
+            // No app to read it.
+        } else if (SessionInit()) {
             Log("[session] block ready for MXB App");
         } else {
             Log("[session] block unavailable - MXB App cannot see this session");
@@ -12143,8 +12579,10 @@ DWORD WINAPI Init(LPVOID) {
             // at unrelated code, and the hook writes a jump at one of them.
             Log("[filter] not available on %s - the server browser offsets are MX Bikes' "
                 "and have not been ported.", g_game->display);
-        else if (fflag[0] && GetFileAttributesA(fflag) != INVALID_FILE_ATTRIBUTES)
+        else if (g_standalone ? g_filterOn : fflag[0] && GetFileAttributesA(fflag) != INVALID_FILE_ATTRIBUTES)
             InstallServerFilterHook();
+        else if (g_standalone)
+            Log("[filter] off (filter=0 in gi.ini)");
         else
             Log("[filter] rules loaded (inert). Run frostmod.exe --filter-servers to "
                 "install the read-only dump hook and preview the server list ([srv]).");
@@ -12257,6 +12695,7 @@ static void PinSelf() {
 // ---- teardown (src/unload.h has the order and why) -------------------------------------------
 static void TdStopThreads(bool canBlock) {
     MsgFeedStop(canBlock);   // no-op in the plugin copy, which never started one
+    PaintSyncStop(canBlock);
     HangWatchStop(canBlock);
     MdStop(canBlock);
     if (g_nvThread && canBlock) {
@@ -12326,6 +12765,12 @@ static void RunTeardown(bool canBlock, const char* why) {
 void EnsureInit() {
     bool expected = false;
     if (!g_initStarted.compare_exchange_strong(expected, true)) return;
+    if (g_besideApp) {
+        g_standDown.store(true);
+        Log("[init] gi.dlo sits beside MXB App's frostmod.dlo: the app's copy runs the game integration "
+            "in this game, so this one stands down (no hooks, no overlay). Delete gi.dlo to keep only the app's.");
+        return;
+    }
     if (!ClaimProcess()) {
         g_standDown.store(true);
         char self[MAX_PATH] = {0};
@@ -12353,6 +12798,19 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
         DisableThreadLibraryCalls(hModule);
         g_selfModule = hModule;
         g_sessionOnly = ModuleIsSessionPlugin(hModule);
+        if (char path[MAX_PATH] = {0}; GetModuleFileNameA(hModule, path, sizeof(path))) {
+            char* name = strrchr(path, '\\');
+            if (name) {
+                *name++ = 0;
+                const auto mode = frostmod::standalone::Decide(name, [&](const char* file) {
+                    char f[MAX_PATH];
+                    sprintf_s(f, "%s\\%s", path, file);
+                    return GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES;
+                });
+                g_standalone = mode == frostmod::standalone::Mode::Standalone;
+                g_besideApp  = mode == frostmod::standalone::Mode::StandDown;
+            }
+        }
         InitLogPath(hModule);   // resolve <dll folder>\frostmod.log before we log
         // No Init in session-only mode, and that is the whole design: the injected copy
         // owns the hooks, the overlay and the offsets, and two copies installing the same
@@ -12403,7 +12861,7 @@ __declspec(dllexport) int Startup(char* _szSavePath) {
         FROSTMOD_VERSION, g_sessionOnly ? " [session only: no hooks, no overlay]" : "",
         g_savePath[0] ? g_savePath : "<null>");
     LogPathNote();
-    if (g_standDown.load())
+    if (g_standDown.load() && !g_besideApp)
         Log("[init] this copy is standing down: another FrostMod already runs in this game (see the "
             "[init] line above). Remove one of frostmod.dlo / the injector.");
     if (g_sessionOnly) {
@@ -12425,7 +12883,8 @@ __declspec(dllexport) int Startup(char* _szSavePath) {
         return frostmod::gamefeed::kTelemetryRate;
     }
     EnsureInit();
-    Log("[gamefeed] %s", FeedInit(HostGame()) ? "Game SDK feed ready for MXB App" : "Game SDK feed unavailable");
+    if (!g_standalone && !g_standDown.load())
+        Log("[gamefeed] %s", FeedInit(HostGame()) ? "Game SDK feed ready for MXB App" : "Game SDK feed unavailable");
     return 3;
 }
 
@@ -12460,17 +12919,19 @@ __declspec(dllexport) int DrawInit(int* _piNumSprites, char** _pszSpriteName, in
     const void* p = data ? LockResource(data) : nullptr;
     const DWORD n = res ? SizeofResource(g_selfModule, res) : 0;
     if (!p || n == 0) { Log("[overlay] DrawInit: no embedded font - on-track text will not show"); return -1; }
-    std::string folder = std::string(dir) + "frostmod_data";
+    // Standalone, everything of ours but gi.dlo and gi.ini is in plugins\gi\.
+    const char* sub = g_standalone ? frostmod::standalone::kFolderName : "frostmod_data";
+    std::string folder = std::string(dir) + sub;
     CreateDirectoryA(folder.c_str(), nullptr);
+    sprintf_s(g_fontName, "%s\\%s", sub, g_standalone ? "gi.fnt" : "frostmod.fnt");
     FILE* f = nullptr;
-    if (fopen_s(&f, (folder + "\\frostmod.fnt").c_str(), "wb") || !f) {
-        Log("[overlay] DrawInit: could not write %s\\frostmod.fnt", folder.c_str());
+    if (fopen_s(&f, (std::string(dir) + g_fontName).c_str(), "wb") || !f) {
+        Log("[overlay] DrawInit: could not write %s%s", dir, g_fontName);
         return -1;
     }
     const size_t wrote = fwrite(p, 1, n, f);
     fclose(f);
     if (wrote != n) return -1;
-    strcpy_s(g_fontName, "frostmod_data\\frostmod.fnt");
     *_piNumFonts  = 1;
     *_pszFontName = g_fontName;
     Log("[overlay] DrawInit: font %s (%lu bytes)", g_fontName, (unsigned long)n);
@@ -12643,6 +13104,7 @@ __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
         frostmod::session::SetField(block->riderName, rider);
         frostmod::session::EndWrite(*block);
     }
+    PaintSyncSession(server, rider, bike);
     Log("[session] rider='%s' server='%s' track='%s' guid=%s",
         rider, server[0] ? server : "<none in this title's event>", track,
         guid[0] ? "yes" : "no");
@@ -12661,6 +13123,7 @@ __declspec(dllexport) void EventDeinit() {
     g_feed.EventDeinit();
     Log("[session] event closed");
     frostmod::crash::Note("event closed");
+    PaintSyncSession("", "", "");
     {
         auto& ctx = frostmod::crash::TheContext();
         ctx.SetTrack(""); ctx.SetServer("");

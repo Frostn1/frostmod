@@ -37,6 +37,9 @@ function(frostmod_version_rc out_var filetype original_filename description)
     if(ARGC GREATER 4)
         set(FROSTMOD_RC_EXTRA "${ARGV4}")
     endif()
+    if(NOT DEFINED FROSTMOD_RC_PRODUCT)
+        set(FROSTMOD_RC_PRODUCT "FrostMod")
+    endif()
     set(FROSTMOD_RC_FILETYPE          "${filetype}")
     set(FROSTMOD_RC_ORIGINAL_FILENAME "${original_filename}")
     set(FROSTMOD_RC_FILE_DESCRIPTION  "${description}")
@@ -49,8 +52,12 @@ endfunction()
 # with none registered every string is dropped and only the panel's empty boxes show (the
 # "dark bar" players saw on track). frostmod.dlo embeds Coach's font and writes it out at
 # DrawInit (src/frostmod.cpp), like mxbcoach.dlo does.
-frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "FrostMod in-game overlay / mod loader for PiBoSo sims"
+# Players see this binary as gi.dlo (the mxb-mods download) and MXB App's "Game integration":
+# its file properties say so too.
+set(FROSTMOD_RC_PRODUCT "Game integration")
+frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "Game integration for MX Bikes"
                     "200 RCDATA \"${CMAKE_SOURCE_DIR}/src/font/coach.fnt\"\n")
+unset(FROSTMOD_RC_PRODUCT)
 frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod Fixes - crash guards only for MX Bikes")
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
@@ -132,6 +139,12 @@ target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxg
 # Be explicit about MinHook's headers in case the target doesn't export them.
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(frostmod PROPERTIES OUTPUT_NAME "frostmod" PREFIX "")
+# Paint sync talks to api.mxbsecure.com only. ON lets MXB_CONTROL_PLANE point it at a
+# `wrangler dev` for a test rig; never for a build anyone is handed.
+option(FROSTMOD_DEV_CONTROL_PLANE "Honour MXB_CONTROL_PLANE (test rigs only)" OFF)
+if(FROSTMOD_DEV_CONTROL_PLANE)
+    target_compile_definitions(frostmod PRIVATE FROSTMOD_DEV_CONTROL_PLANE)
+endif()
 
 option(FROSTMOD_FIXES "Build frostmod_fixes.dlo (crash guards only)" ON)
 if(FROSTMOD_FIXES)
@@ -267,6 +280,10 @@ add_test(NAME command_channel COMMAND command_channel_test)
 # runs in CI rather than only on a machine with the game on it.
 add_executable(session_test tests/session_test.cpp)
 add_test(NAME session COMMAND session_test)
+add_executable(standalone_test tests/standalone_test.cpp)
+add_test(NAME standalone COMMAND standalone_test)
+add_executable(paintsync_test tests/paintsync_test.cpp)
+add_test(NAME paintsync COMMAND paintsync_test)
 add_executable(sessionlog_test tests/sessionlog_test.cpp)
 add_test(NAME sessionlog COMMAND sessionlog_test)
 
@@ -329,6 +346,11 @@ add_test(NAME refreshgate COMMAND refreshgate_test)
 # menu. A key that cannot be bound back again would strand the player without a menu.
 add_executable(hotkey_test tests/hotkey_test.cpp)
 add_test(NAME hotkey COMMAND hotkey_test)
+
+# --- the menu's pill row (src/menutabs.h) ---------------------------------------
+# The boxes the mouse hit-test reads are the ones both renderers draw.
+add_executable(menutabs_test tests/menutabs_test.cpp)
+add_test(NAME menutabs COMMAND menutabs_test)
 
 # --- riding vs paused, and Pip riding along (src/petride.h) ---------------------
 add_executable(petride_test tests/petride_test.cpp)
@@ -708,6 +730,13 @@ add_custom_command(TARGET frostmod POST_BUILD
             "$<TARGET_FILE:frostmod>" "$<TARGET_FILE_DIR:frostmod>/frostmod.dlo"
     VERBATIM
     COMMENT "Copying frostmod.dll -> frostmod.dlo (PiBoSo plugin)")
+# gi.dlo: the same bytes again, under the name that runs the game integration on its own
+# (src/standalone.h). This is what the mxb-mods download ships; MXB App keeps frostmod.dlo.
+add_custom_command(TARGET frostmod POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:frostmod>" "$<TARGET_FILE_DIR:frostmod>/gi.dlo"
+    VERBATIM
+    COMMENT "Copying frostmod.dll -> gi.dlo (standalone game integration)")
 
 if(FROSTMOD_FIXES)
     add_custom_command(TARGET frostmod_fixes POST_BUILD

@@ -111,8 +111,8 @@ runs are picked up within two seconds.
 
 **The menu.** `Home` opens Animate's menu in game, a strip at the bottom centre, and closes it. It holds
 only what is animated on the bike and gear you ride: each screen's faces as live previews (click one, or
-the `[` and `]` keys beside them), the paint switch when an animated paint is loaded, the glow switch when
-a screen glows, and updates. With nothing animated it says so. While it is open the game takes no keyboard
+the `[` and `]` keys beside them), the paint switch when an animated paint is loaded, and the glow switch
+when a screen glows. With nothing animated it says so. While it is open the game takes no keyboard
 or mouse input.
 
 ### pack.ini

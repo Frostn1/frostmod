@@ -43,7 +43,7 @@ void Fonts(float scale) {
     const float px = 17 * scale;
     static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2212, 0x2212, 0};
     io.FontDefault = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", px, nullptr, ranges);
-    keyFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 13 * scale, nullptr, ranges);
+    keyFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 26 * scale, nullptr, ranges);
     if (!io.FontDefault) io.FontDefault = io.Fonts->AddFontDefault();
     if (!keyFont) keyFont = io.FontDefault;
     if (g_imgui) ImGui_ImplOpenGL3_DestroyFontsTexture();   // NewFrame re-uploads it inside Draw
@@ -163,18 +163,26 @@ void Shutdown() {
 }
 
 
-bool Keycap(const char* id, const char* label, float height) {
-    ImGui::PushFont(label[1] ? keyFont : ImGui::GetIO().FontDefault);   // a one-character key reads at full size
+bool Keycap(const char* id, const char* label, ImVec2 size, int arrow) {
+    const bool tall = size.y > ImGui::GetFrameHeight() * 1.5f;
+    ImGui::PushFont(tall ? keyFont : ImGui::GetIO().FontDefault);
     const ImVec2 text = ImGui::CalcTextSize(label);
-    const ImVec2 size((std::max)(height, text.x + height * 0.7f), height);
+    size.x = (std::max)(size.x, text.x + size.y * 0.4f);
     const bool pressed = ImGui::InvisibleButton(id, size);
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    const float r = height * 0.22f, lip = (std::max)(2.0f, height * 0.08f);
+    const float r = (std::min)(size.x, size.y) * 0.18f, lip = (std::max)(3.0f, size.y * 0.07f);
+    const ImVec2 top(b.x, b.y - lip);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 200), r);   // the key's side, showing below its top
-    dl->AddRectFilled(a, ImVec2(b.x, b.y - lip), IM_COL32(255, 255, 255, ImGui::IsItemHovered() ? 46 : 28), r);
-    dl->AddRect(a, ImVec2(b.x, b.y - lip), IM_COL32(255, 255, 255, 60), r);
-    dl->AddText(ImVec2((a.x + b.x - text.x) * 0.5f, (a.y + b.y - lip - text.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label);
+    const bool hot = ImGui::IsItemHovered();
+    dl->AddRectFilled(a, b, IM_COL32(150, 150, 150, 255), r);   // the key's side, showing below its top
+    dl->AddRectFilled(a, top, hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(236, 236, 232, 255), r);
+    const ImU32 ink = IM_COL32(12, 12, 14, 255);
+    const float glyphY = arrow ? a.y + (top.y - a.y) * 0.42f : (a.y + top.y) * 0.5f;
+    dl->AddText(ImVec2((a.x + b.x - text.x) * 0.5f, glyphY - text.y * 0.5f), ink, label);
+    if (arrow) {   // which way it steps, under the glyph
+        const float cx = (a.x + b.x) * 0.5f, cy = a.y + (top.y - a.y) * 0.8f, w = size.x * 0.14f;
+        dl->AddTriangleFilled(ImVec2(cx + arrow * w, cy), ImVec2(cx - arrow * w, cy - w * 0.8f), ImVec2(cx - arrow * w, cy + w * 0.8f), ink);
+    }
     ImGui::PopFont();
     return pressed;
 }

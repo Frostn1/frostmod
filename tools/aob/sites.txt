@@ -83,6 +83,7 @@ mipmap.kRvaRow                     0x2560b0
 mipmap.kRvaBox                     0x256120
 mipmap.kRvaFaultWrite              0x25619f
 ridercheck.kRvaReadI32             0x2836f0
+inputguards.kRvaPeerAddr           0x284500
 fairsend.kRvaWriterInit            0x2837f0
 lookupguard.kNull2Site             0x2903b1
 serverrejoin.kRvaEntityRemove      0x298ca0
@@ -94,7 +95,9 @@ fairsend.kRvaCandidatesLea         0x29ca7d
 fairsend.kRvaBuilderCallRet        0x29d710
 ridercheck.kRvaHub                 0x29f460
 ridercheck.kRvaCase                0x2a054d
+inputguards.kRvaWorldData          0x2a0747
 RVA_MP_MSG_HANDLER                 0x2a1360
+inputguards.kRvaConnless           0x2a0f20
 ptr64.kRvaCallee21e                0x2a42f0
 ptr64.kRvaCallee                   0x2a4570
 antifreeze.kRvaSite                0x2aab4b

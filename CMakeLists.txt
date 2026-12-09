@@ -520,6 +520,8 @@ add_test(NAME fairsend COMMAND fairsend_test)
 # FrostServer's rider check: mxbserver's rider_check.rs rule, and the CLIENT_DATA bytes it reads.
 add_executable(ridercheck_test tests/ridercheck_test.cpp)
 add_test(NAME ridercheck COMMAND ridercheck_test)
+add_executable(inputguards_test tests/inputguards_test.cpp)
+add_test(NAME inputguards COMMAND inputguards_test)
 
 # servermsg.h is spoken by BOTH halves - FrostServer publishes the feed and FrostMod parses
 # it - in two processes that never compile together, so the round trip is proved here.

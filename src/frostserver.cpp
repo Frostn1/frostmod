@@ -50,6 +50,7 @@
 #endif
 
 #include "fairsend.h"   // the promotion rule, and the game's candidate-list layout
+#include "inputguards.h" // world-data fragments that fit their buffer; a packet rate per address
 #include "ridercheck.h" // is a rider's position sample one a bike could have ridden to
 #include "serverrejoin.h"  // a rider who leaves is taken off everybody's screen
 #include "sessionguards.h" // the host-side crash at +0x7A860 (riderinfo), shared with FrostMod
@@ -1335,6 +1336,74 @@ static int RiderCheckHub(void* client, void* reader) {
     return ridercheck::Finite(s.position) ? g_hubOrig(client, reader) : 0;
 }
 
+// ---- input guards: messages checked before the game parses them (inputguards.h) -----------
+using ConnlessFn = int (*)(int peer, inputguards::Reader* r);
+using PeerAddrFn = uint8_t (*)(int peer, void* out);
+static ConnlessFn g_connlessOrig = nullptr;
+static PeerAddrFn g_peerAddr = nullptr;
+static inputguards::SourceLimit g_sourceLimit;   // the connectionless handler runs on one thread
+static std::atomic<unsigned long long> g_worldDropped{0}, g_sourceDropped{0};
+// The hub is hooked once, for whichever of the two is on.
+static std::atomic<bool> g_worldDataOn{false}, g_riderOn{false};
+static bool g_hubHooked = false;
+
+static int GuardedHub(void* client, void* reader) {
+    using namespace inputguards;
+    auto* r = static_cast<Reader*>(reader);
+    const int64_t avail = int64_t{r->length} - r->pos;
+    const uint8_t* msg = r->data + r->pos;
+    int32_t type = 0;
+    if (g_worldDataOn.load(std::memory_order_relaxed) && avail >= 4) memcpy(&type, msg, 4);
+    if (type == kWorldDataType) {
+        const void* buffers[kChannels];
+        memcpy(buffers, static_cast<const uint8_t*>(client) + kClientChannels, sizeof(buffers));
+        if (!WorldDataFits(msg, avail, buffers, reinterpret_cast<const uint8_t*>(g_base + kRvaChannels))) {
+            int32_t head[5] = {};
+            memcpy(head, msg, avail < 20 ? (size_t)avail : 20);
+            r->pos = r->length;
+            const unsigned long long n = ++g_worldDropped;
+            if (ShouldLog(n))
+                Log("[input] dropped a world-data message from client %d: channel %d, block %d, offset %d, length %d "
+                    "does not fit (%llu so far)", *static_cast<const int32_t*>(client), head[1], head[2], head[3],
+                    head[4], n);
+            return 0;
+        }
+    }
+    return g_riderOn.load(std::memory_order_relaxed) ? RiderCheckHub(client, reader) : g_hubOrig(client, reader);
+}
+
+static bool HookHub(uintptr_t hub) {
+    if (!g_hubHooked)
+        g_hubHooked = Hook(hub, reinterpret_cast<void*>(&GuardedHub), reinterpret_cast<void**>(&g_hubOrig));
+    return g_hubHooked;
+}
+
+static int GuardedConnless(int peer, inputguards::Reader* r) {
+    using namespace inputguards;
+    uint8_t addr[kPeerAddrBytes] = {};
+    if (g_peerAddr(peer, addr) == 1) {
+        uint8_t key[16];
+        SourceKey(addr, key);
+        if (!g_sourceLimit.Allow(key, GetTickCount64())) {
+            const unsigned long long n = ++g_sourceDropped;
+            if (ShouldLog(n)) {
+                char who[48];
+                if (memcmp(key, "\0\0\0\0\0\0\0\0\0\0\xff\xff", 12) == 0)
+                    _snprintf_s(who, sizeof(who), _TRUNCATE, "%u.%u.%u.%u", key[12], key[13], key[14], key[15]);
+                else
+                    _snprintf_s(who, sizeof(who), _TRUNCATE, "%x:%x:%x:%x:%x:%x:%x:%x", key[0] << 8 | key[1],
+                                key[2] << 8 | key[3], key[4] << 8 | key[5], key[6] << 8 | key[7],
+                                key[8] << 8 | key[9], key[10] << 8 | key[11], key[12] << 8 | key[13],
+                                key[14] << 8 | key[15]);
+                Log("[input] %s is over %d connectionless packets a second; dropped (%llu so far)", who,
+                    (int)SourceLimit::kPerSecond, n);
+            }
+            return 0;
+        }
+    }
+    return g_connlessOrig(peer, r);
+}
+
 static void StartRiderCheck(ridercheck::Mode mode) {
     if (mode == ridercheck::Mode::Off) { Log("[ridercheck] off by config; rider positions are not checked"); return; }
     using namespace ridercheck;
@@ -1351,13 +1420,41 @@ static void StartRiderCheck(ridercheck::Mode mode) {
     }
     g_eject = reinterpret_cast<EjectFn>(g_base + eject);
     g_riderKick = mode == Mode::Kick;
-    if (!Hook(hub, reinterpret_cast<void*>(&RiderCheckHub), reinterpret_cast<void**>(&g_hubOrig))) {
+    g_riderOn.store(true);
+    if (!HookHub(hub)) {
+        g_riderOn.store(false);
         Log("[ridercheck] not applied: could not hook +0x%llX", (unsigned long long)hub);
         return;
     }
     Log("[ridercheck] on (beta21g, %s): every rider's position is checked for a step no bike could ride and "
         "a clock ahead of this server's%s (hook at +0x%llX)", ModeName(mode),
         g_riderKick ? "; 10 faults in 10 s removes the rider" : "", (unsigned long long)hub);
+}
+
+static void StartInputGuards() {
+    using namespace inputguards;
+    const uintptr_t hub = Located(ridercheck::kRvaHub);
+    g_worldDataOn.store(true);
+    // A hooked hub starts with MinHook's jump: ridercheck checked its bytes before that.
+    if ((g_hubHooked || hookutil::CodeMatches(ridercheck::kRvaHub, ridercheck::kHub, ridercheck::kHubLen)) &&
+        hookutil::CodeMatches(kRvaWorldData, kWorldData, kWorldDataLen) && HookHub(hub)) {
+        Log("[input] on: a world-data message is checked against its channel's buffer before the game reads it");
+    } else {
+        g_worldDataOn.store(false);
+        Log("[input] world-data check not applied: the message handler is not beta21g's or beta21f's");
+    }
+
+    if (hookutil::CodeMatches(kRvaConnless, kConnless, kConnlessLen) &&
+        hookutil::CodeMatches(kRvaPeerAddr, kPeerAddr, kPeerAddrLen)) {
+        g_peerAddr = reinterpret_cast<PeerAddrFn>(g_base + Located(kRvaPeerAddr));
+        if (Hook(Located(kRvaConnless), reinterpret_cast<void*>(&GuardedConnless),
+                 reinterpret_cast<void**>(&g_connlessOrig))) {
+            Log("[input] on: at most %d connectionless packets a second per address (bursts of %d)",
+                (int)SourceLimit::kPerSecond, (int)SourceLimit::kBurst);
+            return;
+        }
+    }
+    Log("[input] rate limit not applied: the connectionless handler is not beta21g's or beta21f's");
 }
 
 static void StartHooks() {
@@ -1369,6 +1466,7 @@ static void StartHooks() {
     StartCrashGuards(c.crashGuards);
     StartFairSend(c.fairSend, c.fairSendTicks);
     StartRiderCheck(c.riderCheck);
+    StartInputGuards();
 }
 
 #else

@@ -1435,6 +1435,8 @@ using RecvFromFn = int (WSAAPI*)(SOCKET, char*, int, int, sockaddr*, int*);
 using EventFn    = int (*)(int code, int id, int a, int b);
 static RecvFromFn g_recvFromOrig = nullptr;
 static EventFn    g_eventOrig    = nullptr;
+using SendFn     = long long (*)(int cmd, int id, int message, int sub, const void* body, int len);
+static SendFn*    g_physSend     = nullptr;   // where the game keeps its send entry; null = no reason given
 static const physprofile::Profile* g_physProfile = nullptr;
 static bool       g_physRequire  = false;
 static std::atomic<unsigned long long> g_physProofs{0}, g_physBad{0};
@@ -1483,6 +1485,12 @@ static int PhysEvent(int code, int id, int a, int b) {
             else ++g_physRefused;
         }
         if (!proven && g_physRequire) {
+            if (g_physSend) {
+                physprofile::Row rows[2];
+                physprofile::RefusalRows(*g_physProfile, rows);
+                for (const physprofile::Row& r : rows)
+                    (*g_physSend)(physprofile::kSendToClient, id, physprofile::kRowMessage, 0, &r, sizeof r);
+            }
             Log("[physics] client %d refused on joining: no proof of '%s' from their FrostMod "
                 "(require_physics)", id, g_physProfile->name);
             return physprofile::kRefused;
@@ -1517,6 +1525,13 @@ static void StartPhysics(const std::string& physics, bool require) {
         return;
     }
     g_physArmed.store(true);
+    const uintptr_t send = Located(kRvaRowSend);
+    int32_t disp;
+    if (CodeIs(send, kRowSend, kRowSendLen) && ReadCode(send + kRowSendLen, &disp, 4))
+        g_physSend = reinterpret_cast<SendFn*>(g_base + send + kRowSendLen + 4 + disp);
+    else
+        Log("[physics] the server's refusal code is not beta21g's: a refused rider's \"Data Mismatch\" box "
+            "will not say why.");
     Log("[physics] on (beta21g): profile '%s'; a rider with no proof from their FrostMod %s (hook at +0x%llX)",
         g_physProfile->name, require ? "is refused on joining" : "rides on stock physics and is listed",
         (unsigned long long)event);

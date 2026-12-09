@@ -34,6 +34,7 @@
 // No Win32 here, so tests/physprofile_test.cpp runs anywhere.
 #pragma once
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -278,5 +279,39 @@ constexpr uint8_t kEvent[kEventLen] = {
 constexpr int kEventEntering = 6;
 constexpr int kEventLeft     = 7;
 constexpr int kRefused       = 1;   // our answer to code 6 for a rider with no proof
+
+// ---- what a refused rider is told (beta21g) ---------------------------------------------------
+// The refusal opens the client's "Data Mismatch" box, which lists the rows the server sent just
+// before it: game message 0x15 with a 0x28 body. The stock server sends one per bike a joining
+// client lacks, from the same event code, at 0x14007B926; FrostServer checks those bytes and
+// sends through the entry that call uses. The box has no free text: it labels a row by `what`
+// and prints `name` beside it, so the reason travels as names. The client reads `name` as a C
+// string, hence the cut at 31.
+struct Row {
+    int32_t what;
+    char    name[32];
+    int32_t version;   // 0 = none shown
+};
+static_assert(sizeof(Row) == 0x28);
+constexpr int kRowMessage   = 0x15;
+constexpr int kRowMissing   = 3;       // the stock server's own: a bike the client does not have
+constexpr int kSendToClient = 0x329;   // send(0x329, client id, message, 0, body, length)
+
+constexpr uintptr_t kRvaRowSend = 0x7B926;
+constexpr size_t    kRowSendLen = 0x27;
+// xor r9d,r9d; mov edx,r14d; mov [rsp+0x7c],eax; lea rax,[rsp+0x58]; lea r8d,[r9+0x15];
+// mov ecx,0x329; mov dword [rsp+0x28],0x28; mov [rsp+0x20],rax; call [rip + disp]
+constexpr uint8_t kRowSend[kRowSendLen] = {
+    0x45, 0x33, 0xc9, 0x41, 0x8b, 0xd6, 0x89, 0x44, 0x24, 0x7c, 0x48, 0x8d, 0x44,
+    0x24, 0x58, 0x45, 0x8d, 0x41, 0x15, 0xb9, 0x29, 0x03, 0x00, 0x00, 0xc7, 0x44,
+    0x24, 0x28, 0x28, 0x00, 0x00, 0x00, 0x48, 0x89, 0x44, 0x24, 0x20, 0xff, 0x15,
+};
+
+/// The two rows a rider refused for `p` reads.
+inline void RefusalRows(const Profile& p, Row out[2]) {
+    out[0] = out[1] = Row{kRowMissing, {}, 0};
+    std::snprintf(out[0].name, sizeof out[0].name, "FrostMod (physics %s)", p.name);
+    std::snprintf(out[1].name, sizeof out[1].name, "Get it: mxb-mods / MXB App");
+}
 
 } // namespace physprofile

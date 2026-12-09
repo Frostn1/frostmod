@@ -30,6 +30,7 @@ lookupguard+0x6b0d8                0x06b0d8
 eventcfg.kRvaFault                 0x0715f3
 lookupguard+0x75623                0x075623
 lookupguard+0x7a3ae                0x07a3ae
+physprofile.kRvaRowSend            0x07b926
 lookupguard+0x7d337                0x07d337
 lookupguard+0x8214c                0x08214c
 lookupguard+0x830cc                0x0830cc

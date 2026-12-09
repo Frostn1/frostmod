@@ -185,6 +185,24 @@ int main() {
         CHECK(kEvent[kEventLen - 1] == 0x14 && kEventEntering < 0x14 && kEventLeft < 0x14, "codes the callback handles");
     }
 
+    {   // a refused rider reads why, in the rows of the game's own box
+        Row rows[2];
+        RefusalRows(*Find("aequa-0"), rows);
+        CHECK(std::string(rows[0].name) == "FrostMod (physics aequa-0)", "what the server needs");
+        CHECK(std::string(rows[1].name).find("mxb-mods") != std::string::npos, "where to get it");
+        CHECK(rows[0].what == kRowMissing && rows[1].what == kRowMissing && rows[1].version == 0, "rows the box prints by name");
+
+        const Profile longName{"a-profile-name-longer-than-the-row-holds", ""};
+        RefusalRows(longName, rows);
+        CHECK(rows[0].name[sizeof rows[0].name - 1] == 0 && std::strlen(rows[0].name) == 31, "the client reads a C string");
+
+        // the numbers above are the ones in the game's own send, whose bytes FrostServer checks
+        int32_t command, length;
+        std::memcpy(&command, kRowSend + 0x14, 4);                      // mov ecx, command
+        std::memcpy(&length, kRowSend + 0x1c, 4);                       // mov dword [rsp+0x28], length
+        CHECK(command == kSendToClient && length == sizeof(Row) && kRowSend[0x12] == kRowMessage, "the game's row send");
+    }
+
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

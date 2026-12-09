@@ -60,6 +60,7 @@ nanrecover.kRvaReset               0x1970b0
 setupguard.kRvaValidator           0x198ad0
 riderinfo.kRvaFill                 0x19a850
 shockguard.kRvaCall                0x1a2f33
+wetgrip.kRvaSlip                   0x1a3090
 riderinfo.kRvaFn                   0x1b4530
 RVA_TRACK_SLOT_ACCESSOR            0x1bb5b0
 RVA_SIM_STEP                       0x1be3e0

@@ -55,6 +55,7 @@ struct Profile {
 };
 inline constexpr Profile kProfiles[] = {
     {"aequa-0", ""},   // no physics fix: FrostMod is there and answers, the bike is stock
+    {"aequa-wet-0", "wetgrip=e9"},   // wet ground, the line and puddles change tyre grip (wetgrip.h)
 };
 
 inline const Profile* Find(std::string_view name) {
@@ -102,17 +103,27 @@ inline std::string Proof(std::string_view nonce, std::string_view profile, std::
     return Hex(digest, sizeof(digest));
 }
 
+// What a rider who applied `fixes` under the declared `weather` proves: the weather is part of
+// it, so a rider riding another wet level than the server declared is not proven.
+inline std::string Live(std::string_view fixes, std::string_view weather) {
+    std::string l(fixes);
+    if (!weather.empty()) { l += l.empty() ? "" : " "; l += weather; }
+    return l;
+}
+
 // ---- step 1: the challenge, as JSON ----------------------------------------------------------
-inline std::string BuildChallenge(std::string_view profile, std::string_view nonce) {
+// `weather` (wetgrip::Declared) only for a profile that lists wetgrip; "" leaves it out.
+inline std::string BuildChallenge(std::string_view profile, std::string_view nonce, std::string_view weather = {}) {
     std::string j = "{\"profile\":\"";
     j += profile;
     j += "\",\"nonce\":\"";
     j += nonce;
+    if (!weather.empty()) { j += "\",\"weather\":\""; j += weather; }
     j += "\"}";
     return j;
 }
 
-inline bool ParseChallenge(const std::string& body, std::string* profile, std::string* nonce) {
+inline bool ParseChallenge(const std::string& body, std::string* profile, std::string* nonce, std::string* weather = nullptr) {
     auto field = [&body](const char* key, std::string* out) {
         const std::string k = std::string("\"") + key + "\":\"";
         const size_t at = body.find(k);
@@ -122,6 +133,7 @@ inline bool ParseChallenge(const std::string& body, std::string* profile, std::s
         *out = body.substr(at + k.size(), end - at - k.size());
         return true;
     };
+    if (weather && !field("weather", weather)) weather->clear();
     return field("profile", profile) && field("nonce", nonce) && IsHex(*nonce, kNonceHex);
 }
 
@@ -197,12 +209,12 @@ class Gate {
 
     // A datagram that ParseAck accepted, from `addr`. A nonce is good once, whatever the proof.
     bool Ack(const std::string& addr, const std::string& nonce, const std::string& proof,
-             const Profile& profile, uint64_t nowMs) {
+             const Profile& profile, uint64_t nowMs, std::string_view weather = {}) {
         const auto it = nonces_.find(nonce);
         if (it == nonces_.end()) return false;
         const bool live = nowMs < it->second.until;
         nonces_.erase(it);
-        if (!live || addr.empty() || proof != Proof(nonce, profile.name, profile.fixes)) return false;
+        if (!live || addr.empty() || proof != Proof(nonce, profile.name, Live(profile.fixes, weather))) return false;
         if (proven_.size() >= kMax && proven_.find(addr) == proven_.end()) {
             Prune(proven_, nowMs);
             if (proven_.size() >= kMax) proven_.clear();

@@ -51,6 +51,7 @@
 #include "offsets.h"
 #include "antifreeze.h"
 #include "physprofile.h" // the physics profile a server declares, and proving we applied it
+#include "wetgrip.h"     // a wet track is slippery: wet ground, the line and puddles as grip
 #include "aussie.h"     // aussiemode=1: other riders' collision bodies on the Beta 20 spring
 #include "servermsg.h" // rider-visibility patch: the numbers and the arithmetic
 #include "trainer.h"
@@ -7160,6 +7161,52 @@ static int              g_physRun   = 0;
 static HANDLE           g_physWake   = nullptr;         // that second datagram: ask now
 static HANDLE           g_physThread = nullptr;
 
+// Wet grip (wetgrip.h). The stub is written the first time a profile lists it and taken out
+// when we leave; the weather the server declared is read by the physics thread every step.
+static std::atomic<double> g_wgWet{0}, g_wgPuddles{0};
+static uintptr_t g_wgSite = 0;
+static uint8_t*  g_wgPage = nullptr;
+static const uint8_t* g_wgSlots = nullptr;
+static bool      g_wgOn = false;
+
+static float WgFactor(uint8_t*, uint8_t* wheel, float factor) {
+    const wetgrip::Weather w{g_wgWet.load(std::memory_order_relaxed), g_wgPuddles.load(std::memory_order_relaxed)};
+    const float* p = reinterpret_cast<const float*>(wheel + wetgrip::kPoint);
+    const double dug = wetgrip::Dug(g_wgSlots, p[0], p[2]);
+    return static_cast<float>(factor * wetgrip::Grip(w, wetgrip::Field<int>(wheel, wetgrip::kMaterial), dug));
+}
+
+static std::string WgSet(bool on, const wetgrip::Weather& w) {
+    g_wgWet.store(w.wet); g_wgPuddles.store(w.puddles);
+    if (on && !g_wgPage && g_game == &GAME_MXB) {
+        const uintptr_t site = Code(wetgrip::kRvaSite);
+        wetgrip::Plan plan;
+        uint8_t* page = site ? static_cast<uint8_t*>(AllocNear(site, wetgrip::kStubLen, PAGE_READWRITE)) : nullptr;
+        if (!site || !CodeMatches(wetgrip::kRvaSite, wetgrip::kCheck, wetgrip::kCheckLen) || !page ||
+            !wetgrip::MakePlan(site, reinterpret_cast<uintptr_t>(page), reinterpret_cast<uint64_t>(&WgFactor), &plan)) {
+            if (page) VirtualFree(page, 0, MEM_RELEASE);
+            Log("[physics] wetgrip not applied: the tyre slip code is not beta21g's (game updated?)");
+        } else {
+            DWORD old = 0;
+            memcpy(page, plan.stub, plan.used);
+            VirtualProtect(page, wetgrip::kStubLen, PAGE_EXECUTE_READ, &old);
+            FlushInstructionCache(GetCurrentProcess(), page, plan.used);
+            g_wgSlots = reinterpret_cast<const uint8_t*>(site - wetgrip::kRvaSite + mxb::RVA_TRACK_SLOTS);
+            g_wgPage = page;
+            g_wgSite = site;
+        }
+    }
+    if (g_wgPage && on != g_wgOn) {
+        wetgrip::Plan plan;
+        wetgrip::MakePlan(g_wgSite, reinterpret_cast<uintptr_t>(g_wgPage), reinterpret_cast<uint64_t>(&WgFactor), &plan);
+        if (AuWrite(g_wgSite, on ? plan.site : wetgrip::kCheck, wetgrip::kSiteLen)) g_wgOn = on;
+    }
+    if (!g_wgOn) return "";
+    char live[16];
+    snprintf(live, sizeof live, "wetgrip=%02x", *reinterpret_cast<const uint8_t*>(g_wgSite));
+    return live;
+}
+
 static DWORD WINAPI PhysThread(LPVOID) {
     const physprofile::Profile* on = nullptr;   // the profile whose fixes are applied
     SOCKET           sock = INVALID_SOCKET;     // the server we are on, as the game reaches it
@@ -7189,12 +7236,13 @@ static DWORD WINAPI PhysThread(LPVOID) {
             lastIp = ip; fails = 0;
             if (on) Log("[physics] left the server: profile '%s' off, stock physics.", on->name);
             on = nullptr;
+            WgSet(false, {});
         }
         if (!ip || fails >= kMsgMaxFail) continue;
 
-        std::string profile, nonce;
+        std::string profile, nonce, declared;
         if (!physprofile::ParseChallenge(MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), port), L"/frostserver/physics/challenge"),
-                                         &profile, &nonce)) {
+                                         &profile, &nonce, &declared)) {
             // No FrostServer, or one that declares no profile. Once a profile is on, a missed
             // answer changes nothing: it stays until we leave.
             if (!on) ++fails;
@@ -7208,9 +7256,12 @@ static DWORD WINAPI PhysThread(LPVOID) {
             continue;
         }
         // Fixes go on and off here: on for the ids the profile lists, off for every other one,
-        // each appending "id=<bytes read back from the patched code>" to `live`. No physics fix
-        // exists yet, so there is nothing to switch and `live` is empty.
-        const std::string live;
+        // each appending "id=<bytes read back from the patched code>" to `live`. The weather is
+        // proven as we read it, so a value we parsed differently proves something else.
+        const bool wet = strstr(p->fixes, "wetgrip=") != nullptr;
+        wetgrip::Weather weather;
+        if (wet && sscanf(declared.c_str(), "wet=%lf puddles=%lf", &weather.wet, &weather.puddles) != 2) weather = {};
+        const std::string live = physprofile::Live(WgSet(wet, weather), wet ? wetgrip::Declared(weather) : "");
         if (p != on) {
             on = p;
             Log("[physics] this server runs physics profile '%s': applied (fixes: %s).", p->name,
@@ -12365,6 +12416,7 @@ static void TdRevertPatches(bool) {
     guards::RevertLookupGuard(); // 48 sites that jump into stubs that jump back into the game
     AfRevert();             // points at our cell, not our code, but the game gets its bytes back
     AuRevert();             // same shape as antifreeze
+    WgSet(false, {});       // the slip function's jump into the wet-grip stub
     guards::RevertMapGuard(); // two calls into stubs that jump into this dll
     guards::RevertShockGuard(); // one call into a stub that jumps back into the game
     SwapNetEvent(false);    // the game's net-event pointer

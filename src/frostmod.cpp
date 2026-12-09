@@ -11921,7 +11921,7 @@ DWORD WINAPI Init(LPVOID) {
     // __DATE__/__TIME__ = when THIS dll was compiled. If this timestamp isn't
     // recent, you're running a stale frostmod.dll (rebuild failed to overwrite it,
     // usually because the game had it locked). Close the game before rebuilding.
-    Log("=============== FrostMod v" FROSTMOD_VERSION " loading (dll built " __DATE__ " " __TIME__ ") ===============");
+    Log("=============== Game integration v" FROSTMOD_VERSION " loading (dll built " __DATE__ " " __TIME__ ") ===============");
     {
         char self[MAX_PATH] = {0};
         if (g_selfModule) GetModuleFileNameA(g_selfModule, self, sizeof(self));
@@ -12581,7 +12581,7 @@ __declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion
 __declspec(dllexport) int Startup(char* _szSavePath) {
     if (_szSavePath) strncpy_s(g_savePath, sizeof(g_savePath), _szSavePath, _TRUNCATE);
     if (g_selfModule) InitLogPath(g_selfModule);
-    Log("=============== FrostMod %s plugin Startup()%s savePath='%s' ===============",
+    Log("=============== Game integration %s plugin Startup()%s savePath='%s' ===============",
         FROSTMOD_VERSION, g_sessionOnly ? " [session only: no hooks, no overlay]" : "",
         g_savePath[0] ? g_savePath : "<null>");
     LogPathNote();

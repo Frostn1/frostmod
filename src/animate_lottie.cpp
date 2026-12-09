@@ -15,13 +15,14 @@ namespace lottie {
 namespace {
 std::mutex g_initMx;
 int g_players = 0;   // ThorVG's engine is process-wide: up while any player lives
+const char* const kSlots[5] = {"@speed", "@rpm", "@throttle", "@shift", "@land"};   // Drives' order
 }
 
 struct Player {
     tvg::LottieAnimation* anim = nullptr;
     std::unique_ptr<tvg::SwCanvas> canvas;
     int w = 0, h = 0;
-    bool hasSpeed = false, hasRpm = false;
+    bool has[5] = {};   // kSlots in the Lottie
     uint32_t slot = 0;
     double t = 0;
     std::vector<uint32_t> target;       // ThorVG draws here
@@ -33,21 +34,23 @@ struct Player {
     std::mutex mx;
     std::condition_variable cv;
     bool quit = false, pending = false, fresh = false;
-    double reqDt = 0, reqSpeed = 0, reqRpm = 0;
+    double reqDt = 0;
+    Drives req;
 
-    void Render(double dt, double speed, double rpm) {
-        char buf[160];
+    void Render(double dt, const Drives& d) {
+        const double speed = std::clamp(d.speedKmh / 120.0, 0.0, 1.0), value[5] = {speed, d.rpm, d.throttle, d.shift, d.land};
+        char buf[320];
         int n = std::snprintf(buf, sizeof buf, "{");
-        if (hasSpeed) n += std::snprintf(buf + n, sizeof buf - n, "\"@speed\":{\"p\":{\"a\":0,\"k\":%.4f}}", std::clamp(speed / 120.0, 0.0, 1.0));
-        if (hasRpm) n += std::snprintf(buf + n, sizeof buf - n, "%s\"@rpm\":{\"p\":{\"a\":0,\"k\":%.4f}}", hasSpeed ? "," : "", std::clamp(rpm, 0.0, 1.0));
+        for (int i = 0; i < 5; ++i)
+            if (has[i]) n += std::snprintf(buf + n, sizeof buf - n, "%s\"%s\":{\"p\":{\"a\":0,\"k\":%.4f}}", n > 1 ? "," : "", kSlots[i], std::clamp(value[i], 0.0, 1.0));
         std::snprintf(buf + n, sizeof buf - n, "}");
-        if (hasSpeed || hasRpm) {
+        if (n > 1) {
             if (slot) anim->del(slot);
             slot = anim->gen(buf);
             anim->apply(slot);
         }
         // MXBANIM v2 `drive=speed:0..120>1..4`
-        t = std::fmod(t + dt * (1 + 3 * std::clamp(speed / 120.0, 0.0, 1.0)), double(anim->duration()));
+        t = std::fmod(t + dt * (1 + 3 * speed), double(anim->duration()));
         anim->frame(float(t / anim->duration() * anim->totalFrame()));
         canvas->update();
         canvas->draw(true);
@@ -67,15 +70,16 @@ struct Player {
 
     void Loop() {
         for (;;) {
-            double dt, speed, rpm;
+            double dt;
+            Drives d;
             {
                 std::unique_lock<std::mutex> l(mx);
                 cv.wait(l, [this] { return quit || pending; });
                 if (quit) return;
-                dt = reqDt, speed = reqSpeed, rpm = reqRpm;
+                dt = reqDt, d = req;
                 reqDt = 0, pending = false;
             }
-            Render(dt, speed, rpm);
+            Render(dt, d);
         }
     }
 
@@ -106,8 +110,7 @@ PlayerPtr Make(const std::string& json, const uint8_t* base, const uint8_t* mask
     auto pic = p->anim->picture();
     if (pic->load(json.data(), uint32_t(json.size()), "lottie+json", nullptr, true) != tvg::Result::Success) return none;
     pic->size(float(w), float(h));
-    p->hasSpeed = json.find("\"@speed\"") != std::string::npos;
-    p->hasRpm = json.find("\"@rpm\"") != std::string::npos;
+    for (int i = 0; i < 5; ++i) p->has[i] = json.find(std::string("\"") + kSlots[i] + "\"") != std::string::npos;
     p->target.resize(size_t(w) * h);
     p->canvas.reset(tvg::SwCanvas::gen());
     p->canvas->target(p->target.data(), w, w, h, tvg::ColorSpace::ABGR8888S);
@@ -125,11 +128,11 @@ PlayerPtr Make(const std::string& json, const uint8_t* base, const uint8_t* mask
     return p;
 }
 
-void Advance(Player& p, double dt, double speedKmh, double rpm01) {
+void Advance(Player& p, double dt, const Drives& d) {
     {
         std::lock_guard<std::mutex> l(p.mx);
         p.reqDt += dt;   // a skipped frame's time isn't lost
-        p.reqSpeed = speedKmh, p.reqRpm = rpm01, p.pending = true;
+        p.req = d, p.pending = true;
     }
     p.cv.notify_one();
 }

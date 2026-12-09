@@ -189,6 +189,20 @@ To put it on a bike's bar pad:
 In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
 amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
 
+## Animated paints: Lottie drives
+
+A Lottie paint (`effect=lottie`) reacts to the bike through slots. Name a precomp layer after one and its first second runs 0 to 1 with the value; Animate sets each slot the Lottie has, every frame. A slot it doesn't have costs nothing.
+
+| Slot | 0 to 1 |
+| --- | --- |
+| `@speed` | 0 to 120 km/h |
+| `@rpm` | idle to the limiter |
+| `@throttle` | the rider's throttle |
+| `@shift` | the half second after a gear change, then back to 0 |
+| `@land` | the 0.8 s after a hard landing, then back to 0 |
+
+The whole Lottie also plays up to 4x faster with speed.
+
 ## Updates
 
 Animate keeps itself up to date, so riders never need to download it again. Each time the game

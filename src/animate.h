@@ -185,6 +185,9 @@ struct Values {
     float  speed = -1;                                // m/s
     double t = 0;                                     // seconds, drives the livery animations
     double shiftAt = -1e9;                            // t of the last gear change
+    float  throttle = 0;                              // the rider's, 0..1
+    int    landings = 0;                              // hard landings so far (the suspension slammed)
+    double landAt = -1e9;                             // t of the last one
     double chase = 0;                                 // lights, rpm pattern: how far the chase has run, in bulbs (faster with revs)
     std::string number;                               // the rider's race number, from the profile
     int    hour = -1, minute = -1;

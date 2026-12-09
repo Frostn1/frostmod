@@ -29,6 +29,10 @@ FrostServer on any stock dedicated server.
   names and files are unchanged.
 
 ### Changed
+- **The in-game menu (F8) has tabs.** A row of pills across the top (Mods, Bike, Visuals,
+  Overlay) picks what shows under it; Tab or the arrow keys switch, and so does a click on a
+  pill. A click on a row runs it. Every row keeps its key, which works from any tab, and on/off
+  rows show a switch. The menu is titled Game Integration.
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,
   their own counters, and their own API port: through `dinput8.dll` the API listens on the
   server's own game port unless `port` or `api_bind` sets one, and moves to the next free port

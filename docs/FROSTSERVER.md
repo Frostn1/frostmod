@@ -249,12 +249,13 @@ the same limits mxbserver's `rider_check` uses, so both servers answer a rider t
 
 - a position that is not a number;
 - a step longer than 65 m/s allows, or rising or falling faster than 25 m/s;
-- a clock running ahead of the server's. The time a step may cover is the rider's own clock
-  advance, capped by how far the server's clock moved plus 780 ms of jitter, so a fast clock
-  buys no distance and packets that arrive in a bunch are not faults.
+- a clock running ahead of the server's. A rider's clock may gain 780 ms on the server's
+  since their first sample and no more, so a fast clock buys no distance. Samples that arrive
+  late or in a bunch, after a stall or over Wi-Fi, are not faults.
 
-A fault is a `[ridercheck] client <id> ...` line in `setupfix.log` (the first 20 from a rider,
-then fewer). A reset to the track or a grid placement is one fault.
+A fault is a `[ridercheck] client <id> ...` line in the log (the first 20 from a rider,
+then fewer). A reset to the track or a grid placement is one fault. Only going
+to the pits starts a rider's next step from somewhere new.
 
 ```yaml
 rider_check: log-only   # off | log-only | kick

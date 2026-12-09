@@ -7,9 +7,14 @@
 //   - a position that is not a number;
 //   - a step longer than 65 m/s (the wire's top speed) allows, or rising or falling faster
 //     than 25 m/s;
-//   - a sender clock running ahead of the server's: the time a step may cover is the sender's
-//     own tick advance, capped by how far the server's clock moved plus 26 ticks of jitter, so
-//     a sender cannot buy distance with a fast clock and bunched packets are not faults.
+//   - a sender clock running ahead of the server's: a sample's lead (sender tick minus arrival
+//     tick) may pass the rider's first one by 26 ticks of jitter and no more, so a sender
+//     cannot buy distance with a fast clock. A late sample has a smaller lead, so a burst
+//     held up by a stall or a Wi-Fi batch is not a fault.
+// Two departures from rider_check.rs as it stands in mxbserver #495, both from its review: the
+// lead rule above replaces a credit that was cut to 26 ticks after every sample (a 1.2 s
+// stall then faulted every rider), and only a rider in the pits, or a restarted clock judged
+// against the server's, starts the next step from somewhere new.
 // A reset to the track or a grid placement is one fault. `rider_check: kick` removes a rider
 // only after 10 faults inside 10 s, which a moved or sped-up bike reaches in a third of a
 // second. There is no track-bounds check, here or in mxbserver.
@@ -74,10 +79,16 @@ constexpr uint8_t kEject[kEjectLen] = {
 
 // ---- the sample -------------------------------------------------------------------------
 
+enum class Entities {
+    None,      // the list is empty: a rider in the pits
+    NoState,   // entities named, none with state
+    State,     // on track
+};
+
 struct Sample {
-    int32_t tick;          // the sender's network tick, 30 ms each
-    float   position[3];   // x, height, z in world metres
-    bool    onTrack;       // an entity carries state; a rider in the pits sends none
+    int32_t  tick;          // the sender's network tick, 30 ms each
+    float    position[3];   // x, height, z in world metres
+    Entities entities;
 };
 
 /// Read a CLIENT_DATA message: i32 type, tick, client id, f32 position[3], heading[3], then
@@ -88,13 +99,15 @@ inline bool Parse(const uint8_t* p, size_t n, Sample* out) {
     if (n < kEntitiesAt || memcmp(p, &kClientData, 4) != 0) return false;
     memcpy(&out->tick, p + 4, 4);
     memcpy(out->position, p + 12, 12);
-    out->onTrack = false;
+    // A list cut short reads as ended, as the game's reader gives -1 past the end.
+    out->entities = Entities::None;
     for (size_t at = kEntitiesAt; at + 8 <= n; at += 8) {
         int32_t id = 0, aux = 0;
         memcpy(&id, p + at, 4);
         memcpy(&aux, p + at + 4, 4);
         if (id == -1) break;
-        if (aux != 0) { out->onTrack = true; break; }
+        out->entities = Entities::NoState;
+        if (aux != 0) { out->entities = Entities::State; break; }
     }
     return true;
 }
@@ -146,40 +159,40 @@ struct Watch {
     bool     seen = false;
     int32_t  lastSender = 0, lastArrival = 0;
     double   lastPosition[3] = {0, 0, 0};
-    int32_t  credit = 0;   // ticks the sender's clock may still advance before it is ahead
+    int32_t  lead = 0;     // sender tick minus arrival tick that the rider's clock is held to
     uint32_t faults = 0;
     bool     windowOpen = false;
     uint64_t windowStartMs = 0;
 
     /// Check one on-track sample; the fault, or empty. A sample not newer than the last (a
-    /// duplicate, or overtaken in flight) is not judged; a sender tick far behind is a
-    /// restarted clock and starts over.
+    /// duplicate, or overtaken in flight) is not judged. A sender tick far behind is a
+    /// restarted clock: the step is judged over the server's time, and the clock held anew.
     std::string Observe(int32_t senderTick, int32_t arrivalTick, const float position[3]) {
         if (!Finite(position)) return "position is not finite";
         const double now[3] = {position[0], position[1], position[2]};
+        const int32_t nowLead = Sub(senderTick, arrivalTick);
         if (!seen) {
             Keep(senderTick, arrivalTick, now);
-            credit = kClockSlackTicks;
+            lead = nowLead;
             return "";
         }
-        const int32_t advanced = (int32_t)((uint32_t)senderTick - (uint32_t)lastSender);
-        if (advanced <= 0) {
-            if (advanced < -kClockSlackTicks) seen = false;
-            return "";
-        }
-        const int32_t arrived = (int32_t)((uint32_t)arrivalTick - (uint32_t)lastArrival);
-        const int64_t have = (int64_t)credit + (arrived > 0 ? arrived : 0);
-        const int32_t ticks = (int32_t)(advanced < have ? advanced : have);
-        const int64_t left = have - ticks;
-        credit = (int32_t)(left < kClockSlackTicks ? left : kClockSlackTicks);
+        const int32_t advanced = Sub(senderTick, lastSender);
+        if (advanced <= 0 && advanced >= -kClockSlackTicks) return "";
         const double from[3] = {lastPosition[0], lastPosition[1], lastPosition[2]};
+        const int32_t arrived = Sub(arrivalTick, lastArrival);
         Keep(senderTick, arrivalTick, now);
-        if (advanced > ticks) {
+        if (advanced < 0) {
+            lead = nowLead;
+            return StepFault(from, now, (arrived > 0 ? arrived : 0) * kTickS);
+        }
+        const int32_t ahead = Sub(nowLead, lead) - kClockSlackTicks;
+        if (ahead > 0) {
+            lead += ahead;   // charged once
             char why[64];
-            snprintf(why, sizeof(why), "its clock ran %d ticks ahead of the server's", advanced - ticks);
+            snprintf(why, sizeof(why), "its clock ran %d ticks ahead of the server's", ahead);
             return why;
         }
-        return StepFault(from, now, ticks * kTickS);
+        return StepFault(from, now, advanced * kTickS);
     }
 
     /// Count one fault at `nowMs`; whether that makes enough of them to remove the rider.
@@ -196,6 +209,7 @@ struct Watch {
     void LeaveTrack() { seen = false; }
 
 private:
+    static int32_t Sub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
     void Keep(int32_t senderTick, int32_t arrivalTick, const double position[3]) {
         seen = true;
         lastSender = senderTick;

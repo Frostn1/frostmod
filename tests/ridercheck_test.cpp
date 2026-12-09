@@ -54,7 +54,10 @@ int main() {
         const float nan[3] = {NAN, 0.0f, 0.0f}, inf[3] = {0.0f, INFINITY, 0.0f};
         CHECK(w.Observe(0, 0, nan) == "position is not finite", "NaN is a fault on the first sample");
         CHECK(w.Observe(1, 1, inf) == "position is not finite", "so is an infinity");
-        CHECK(!w.seen, "a position that is not a number is never the one the next step is measured from");
+        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0};
+        w.Observe(2, 2, a);
+        w.Observe(3, 3, nan);
+        CHECK(!w.Observe(4, 4, far).empty(), "a position that is not a number does not move where the next step starts");
     }
     // A 6 m drop in one tick is under the 65 m/s step but not a fall.
     {
@@ -62,13 +65,40 @@ int main() {
         CHECK(StepFault(from, down, kTickS) == "moved -1.10 m up in 0.030 s (at most 1.05)", "vertical limit");
         CHECK(StepFault(from, ok, kTickS).empty(), "a 33 m/s fall with the slack is allowed");
     }
-    // A duplicate or late sample is not judged; a clock far behind starts over; leaving the track too.
+    // A 1.2 s stall: forty samples land on one server tick, then riding goes on.
+    {
+        Watch w;
+        int faults = 0;
+        for (int tick = 0; tick < 100; ++tick) {
+            const float at[3] = {0.6f * tick, 10.0f, 5.0f};
+            faults += !w.Observe(tick, tick >= 10 && tick < 50 ? 50 : tick, at).empty();
+        }
+        CHECK(faults == 0, "a burst of late samples is not a clock running ahead");
+    }
+    // A duplicate or late sample is not judged, and does not move where the next step starts.
     {
         Watch w;
         const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0};
         w.Observe(1000, 0, a);
-        CHECK(w.Observe(1000, 1, far).empty() && w.Observe(990, 2, far).empty() && w.seen, "not newer: not judged");
-        CHECK(w.Observe(10, 3, far).empty() && !w.seen, "a restarted clock starts over");
+        CHECK(w.Observe(1000, 1, far).empty() && w.Observe(990, 2, far).empty(), "not newer: not judged");
+        CHECK(!w.Observe(1001, 3, far).empty(), "the next newer sample is measured from the last judged one");
+    }
+    // A restarted clock (a tick far behind) is no way to move: the step is judged over server time.
+    {
+        Watch w;
+        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0}, near[3] = {3, 0, 0};
+        w.Observe(1000, 0, a);
+        CHECK(w.Observe(10, 3, far).rfind("moved 500.00 m in 0.090 s", 0) == 0, "a teleport behind a clock restart");
+        Watch honest;
+        honest.Observe(1000, 0, a);
+        CHECK(honest.Observe(10, 3, near).empty(), "a restart with the bike where three ticks put it is clean");
+        const float on[3] = {3.6f, 0, 0};
+        CHECK(honest.Observe(11, 4, on).empty(), "and riding goes on under the new clock");
+    }
+    // Only the pits start the next step from nothing.
+    {
+        Watch w;
+        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0};
         w.Observe(11, 4, a);
         w.LeaveTrack();
         CHECK(w.Observe(12, 5, far).empty(), "the first sample back on track is measured from nothing");
@@ -89,13 +119,14 @@ int main() {
         Sample s{};
         auto riding = ClientData(0x28, 1234, 1.5f, 2.5f, -3.5f, {4, -2, 0x12345678, -1});
         CHECK(Parse(riding.data(), riding.size(), &s) && s.tick == 1234 && s.position[0] == 1.5f &&
-              s.position[1] == 2.5f && s.position[2] == -3.5f && s.onTrack, "an on-track sample");
+              s.position[1] == 2.5f && s.position[2] == -3.5f && s.entities == Entities::State, "an on-track sample");
         auto pits = ClientData(0x28, 5, 0, 0, 0, {-1});
-        CHECK(Parse(pits.data(), pits.size(), &s) && !s.onTrack, "a rider in the pits names no entity");
+        CHECK(Parse(pits.data(), pits.size(), &s) && s.entities == Entities::None, "a rider in the pits names no entity");
         auto idle = ClientData(0x28, 5, 0, 0, 0, {4, 0, -1});
-        CHECK(Parse(idle.data(), idle.size(), &s) && !s.onTrack, "an entity with no state is not on track");
+        CHECK(Parse(idle.data(), idle.size(), &s) && s.entities == Entities::NoState,
+              "an entity with no state is not the pits: it must not start the next step from nothing");
         auto second = ClientData(0x28, 5, 0, 0, 0, {4, 0, 5, -3});
-        CHECK(Parse(second.data(), second.size(), &s) && s.onTrack, "state on a later entity counts");
+        CHECK(Parse(second.data(), second.size(), &s) && s.entities == Entities::State, "state on a later entity counts");
         auto chat = ClientData(0x1D, 5, 0, 0, 0, {-1});
         CHECK(!Parse(chat.data(), chat.size(), &s), "another message is not a sample");
         CHECK(!Parse(riding.data(), 35, &s), "a message cut before the entity list is not a sample");

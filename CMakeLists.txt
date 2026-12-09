@@ -578,6 +578,16 @@ if(WIN32)
     add_test(NAME coachexports COMMAND coachexports_test "$<TARGET_FILE:mxbcoach>")
 endif()
 
+# --- coach codegen test --------------------------------------------------------
+# Release MSVC turned a float clamp into a read through a pointer it never stored
+# (mxbcoach.dlo+0x28F80 / +0x2B800). The machine code is the only place that shows.
+if(MSVC)
+    get_filename_component(MSVC_BIN "${CMAKE_LINKER}" DIRECTORY)
+    add_executable(coachcmov_test tests/coachcmov_test.cpp)
+    add_dependencies(coachcmov_test mxbcoach)
+    add_test(NAME coachcmov COMMAND coachcmov_test "${MSVC_BIN}/dumpbin.exe" "$<TARGET_FILE:mxbcoach>")
+endif()
+
 # --- coach diagnostic log test -------------------------------------------------
 # The log is what a rider sends us when the HUD or the voice does not work, so what each line
 # SAYS is the thing that has to hold: a line that still reads plausibly but no longer records

@@ -27,8 +27,8 @@ int main() {
         if (i + 1 < kTabs) CHECK(PillAt((b.x1 + Pill(i + 1).x0) / 2, b.y0 + 1) == -1, "gap after pill %d", i);
     }
     // The pills fill the panel's inner width, left pad to right pad, all the same width.
-    CHECK(Pill(0).x0 == Panel().x0 + kPad, "first pill at the left pad");
-    CHECK(Pill(kTabs - 1).x1 > Panel().x1 - kPad - 0.01f && Pill(kTabs - 1).x1 < Panel().x1 - kPad + 0.01f,
+    CHECK(Pill(0).x0 == Panel(kMaxRows).x0 + kPad, "first pill at the left pad");
+    CHECK(Pill(kTabs - 1).x1 > Panel(kMaxRows).x1 - kPad - 0.01f && Pill(kTabs - 1).x1 < Panel(kMaxRows).x1 - kPad + 0.01f,
           "last pill ends at the right pad");
 
     // Rows: only the open tab's rows answer, and never on the pills or below the last row.
@@ -38,9 +38,13 @@ int main() {
     CHECK(RowAt(r2.x0 + 40, (r2.y0 + r2.y1) / 2, 2) == -1, "a tab with two rows has no third");
     CHECK(RowAt(r0.x0 + 40, (Pill(0).y0 + Pill(0).y1) / 2, kMaxRows) == -1, "a pill is not a row");
 
-    // Everything sits inside the panel, the footer under the fullest tab's last row.
-    CHECK(Row(kMaxRows - 1).y1 <= Footer().y0, "rows end above the footer");
-    CHECK(Footer().y1 <= Panel().y1, "footer inside the panel");
+    // The panel ends under the open tab's last row: no empty band on a short tab.
+    for (int n = 1; n <= kMaxRows; ++n) {
+        CHECK(Row(n - 1).y1 <= Footer(n).y0, "%d rows end above the footer", n);
+        CHECK(Footer(n).y0 - Row(n - 1).y1 < kRowH / 2, "%d rows: the footer follows the last row", n);
+        CHECK(Footer(n).y1 <= Panel(n).y1, "%d rows: footer inside the panel", n);
+    }
+    CHECK(Panel(4).y1 < Panel(6).y1, "a four-row tab is shorter than a six-row one");
     CHECK(Pill(0).y0 >= Header().y1, "pills under the title");
 
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }

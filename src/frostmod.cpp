@@ -5970,17 +5970,15 @@ static const MenuItem kMenu[] = {
     { '5', "Bike model swap",               false, 3,  1 },
     { 'G', "Watch gfx.cfg",                 false, 15, 1 },
     { 'C', "Camera",                        false, 20, 1 },
-    { 'S', "Material shaders",              false, 17, 2 },
-    { 'R', "Roost and dust",                false, 21, 2 },
-    { 'V', "Video screen",                  false, 19, 2 },
-    { 'P', "Pet",                           false, 18, 2 },
-    { '7', "Overlay size",                  true,  6,  3 },
-    { '8', "Toggle this overlay",           false, 2,  3 },
-    { '9', "Hide overlay (recording)",      false, 7,  3 },
-    { '6', "Server announcements",          false, 8,  3 },
-    { 'K', "Change menu key",               false, 16, 3 },
+    { '7', "Overlay size",                  true,  6,  2 },
+    { '8', "Toggle this overlay",           false, 2,  2 },
+    { '9', "Hide overlay (recording)",      false, 7,  2 },
+    { '6', "Server announcements",          false, 8,  2 },
+    { 'K', "Change menu key",               false, 16, 2 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
-    // Track list, Direct connect. Re-add a row here to expose one again.
+    // Track list, Direct connect, and the looks that belong to Spectra / Animate rather than
+    // here (MenuAction 17 Material shaders, 21 Roost and dust, 19 Video screen, 18 Pet).
+    // Re-add a row here to expose one again.
 };
 static const int kMenuRows = (int)(sizeof(kMenu) / sizeof(kMenu[0]));
 static int MenuCount() {                 // the rows shown: the dev rows only on request
@@ -6000,16 +5998,13 @@ static int TabRows(int idx[frostmod::menutabs::kMaxRows]) {
 static std::atomic<float> g_menuViewW{1920}, g_menuViewH{1080};
 
 // A row's state, for both renderers: 1 on / 0 off for the switch (-1: no switch), and a short
-// value text (the size, the key, where Pip sits) right-aligned before it.
+// value text (the size, the key) right-aligned before it.
 static int MenuRowSwitch(int i) {
     switch (kMenu[i].action) {
     case 2:  return g_overlayOn.load();
     case 8:  return g_msgOn.load();
     case 15: return g_gfxWatch.load();
-    case 17: return g_suCfg.on;
-    case 19: return g_scr.on;
     case 20: return g_camCfg.on;
-    case 21: return g_roostCfg.on;
     default: return -1;
     }
 }
@@ -6017,15 +6012,13 @@ static void MenuRowValue(int i, char* out, size_t n) {
     out[0] = 0;
     if (kMenu[i].showsSize) sprintf_s(out, n, "%d%%", g_uiPct.load());
     else if (kMenu[i].action == 16) MenuKeyName(out, n);
-    else if (kMenu[i].action == 18) strcpy_s(out, n, petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
-    else if (kMenu[i].action == 19) sprintf_s(out, n, "%s   \\ mouse", g_scr.bike ? "on the bike" : "in the view");
 }
 
 // The menu's last line: how to close it, or, while "Change menu key" waits, what to press.
 static void MenuFooterText(char* out, size_t n) {
-    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "Press the new key     Esc  cancel"); return; }
+    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "Press the new key      Esc  cancel"); return; }
     char mk[48]; MenuKeyName(mk, sizeof(mk));
-    sprintf_s(out, n, "Tab / arrows  switch     %s / Esc  close", mk);
+    sprintf_s(out, n, "Tab  switch      %s / Esc  close", mk);
 }
 
 // The menu, once, for both renderers. P places in menutabs design pixels (top-left origin):
@@ -6043,7 +6036,9 @@ template <class P> static void PaintMenu(const P& p) {
         p.Rect(b.x0, b.y0 + r, b.x0 + s, b.y1 - r, cr, cg, cb, ca);
         p.Rect(b.x1 - s, b.y0 + r, b.x1, b.y1 - r, cr, cg, cb, ca);
     };
-    const mt::Box panel = mt::Panel(), head = mt::Header();
+    int idx[mt::kMaxRows];
+    const int n = TabRows(idx);
+    const mt::Box panel = mt::Panel(n), head = mt::Header();
     rounded(panel, 10, 0.055f, 0.06f, 0.075f, 0.90f);
     const float hc = (head.y0 + head.y1) / 2;
     p.Text(head.x0, hc, "Game Integration", 0.96f, 0.97f, 1.0f, 1.0f, 0);
@@ -6063,8 +6058,6 @@ template <class P> static void PaintMenu(const P& p) {
     }
     p.Rect(head.x0, mt::SepY(), head.x1, mt::SepY() + 1, 1.0f, 1.0f, 1.0f, 0.08f);
 
-    int idx[mt::kMaxRows];
-    const int n = TabRows(idx);
     for (int r = 0; r < n; ++r) {
         const int i = idx[r];
         const mt::Box row = mt::Row(r);
@@ -6087,7 +6080,7 @@ template <class P> static void PaintMenu(const P& p) {
         if (val[0]) p.Text(vx, c, val, 0.60f, 0.64f, 0.71f, 1.0f, 2);
     }
 
-    const mt::Box f = mt::Footer();
+    const mt::Box f = mt::Footer(n);
     p.Rect(f.x0, f.y0, f.x1, f.y0 + 1, 1.0f, 1.0f, 1.0f, 0.08f);
     char foot[96]; MenuFooterText(foot, sizeof(foot));
     if (g_menuKeyCapture.load()) p.Text(f.x0, (f.y0 + f.y1) / 2 + 2, foot, 0.47f, 0.78f, 1.0f, 1.0f, 0);
@@ -6841,9 +6834,10 @@ static void DQuad(float x0, float y0, float x1, float y1, unsigned long abgr) {
     q.m_ulColor = abgr;
 }
 
-// The engine font against a design pixel of a 1080-high screen: the old menu's 0.021 sat on the
-// GL path's 15 px rows. Mid is where the glyphs' middle falls below `y`, as a share of the size.
-static constexpr float kDrawFontPerPx = 0.021f / 15.0f, kDrawFontMid = 0.5f;
+// The engine font against a design pixel of a 1080-high screen. Its glyphs are monospaced and
+// ~0.75 em wide (Segoe on the GL path: ~0.5), so it runs smaller to keep every label inside its
+// pill or row. Mid is where the glyphs' middle falls below `y`, as a share of the size.
+static constexpr float kDrawFontPerPx = 0.018f / 15.0f, kDrawFontMid = 0.5f;
 
 static void DText(float x, float y, const char* s, unsigned long abgr, float size, int justify = 0) {
     if (g_nDrawStrs >= (int)(sizeof(g_drawStrs) / sizeof(g_drawStrs[0])) || !s || !*s) return;

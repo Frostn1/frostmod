@@ -16,6 +16,7 @@
 #include "../src/mapguard.h"
 #include "../src/nanrecover.h"
 #include "../src/offsets.h"
+#include "../src/ridercheck.h"
 #include "../src/serverrejoin.h"
 #include "../src/sessionguards.h"
 #include "../src/setupguard.h"
@@ -122,6 +123,7 @@ static void Coverage() {
     for (uintptr_t r : {setupguard::kRvaValidator, setupguard::kRvaSetupJob, setupguard::kRvaHostPoster,
                         serverrejoin::kRvaClientLeft, serverrejoin::kRvaEntityRemove, serverrejoin::kRvaRemoveWalk,
                         fairsend::kRvaWriterInit, fairsend::kRvaBuilderCallRet, fairsend::kRvaCandidatesLea,
+                        ridercheck::kRvaHub, ridercheck::kRvaCase, ridercheck::kRvaReadI32, ridercheck::kRvaEject,
                         antifreeze::kRvaSite, aussie::kRvaK, aussie::kRvaY, aussie::kRvaYd,
                         tyrefallback::kRvaSpan, tyrefallback::kRvaJoin, tyrefallback::trainerload::kRvaSpan,
                         tyrefallback::trainerload::kRvaCall})

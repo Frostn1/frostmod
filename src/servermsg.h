@@ -25,6 +25,13 @@
 
 namespace servermsg {
 
+// The API's TCP port, by the one rule both halves follow, so FrostMod finds it with nothing set
+// on either side: the port somebody configured, else the server's game port (FrostMod reads it
+// off where the game sends), else 54210 for a FrostServer that has no game port to go by.
+inline int ApiPort(int configured, int gamePort) {
+    return configured ? configured : gamePort ? gamePort : 54210;
+}
+
 // A message stays on screen for its dwell, then goes. Both ends clamp to this range so a
 // typo in the config cannot pin a banner to somebody's screen for the rest of the session.
 constexpr float kMinSeconds = 1.0f;

@@ -25,10 +25,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <string>
 #include <vector>
 #include <utility>
+#include <unordered_map>
 #include <deque>
 #include <chrono>
 #include <mutex>
@@ -58,9 +60,11 @@
 #include "servermsg.h"  // the announcement model + feed JSON, shared with FrostMod
 #include "httpmux.h"    // the HTTP front: non-blocking, per-connection deadlines
 #include "announceauth.h" // the announce token: minimum length, constant-time, backoff
+#include "physprofile.h"  // the physics profile handshake, shared with FrostMod
 #include "version.h"
 
 #pragma comment(lib, "ws2_32.lib")   // harmless duplicate of the CMake link
+#pragma comment(lib, "bcrypt.lib")
 
 namespace {
 
@@ -220,6 +224,8 @@ struct Config {
     // The physics profile this server declares in /frostserver/info, for FrostMod to apply the
     // same physics patch set on every rider here. Empty: stock physics, nothing declared.
     std::string physics;
+    // Refuse a joining rider whose FrostMod has not proven that profile (physprofile.h).
+    bool        requirePhysics = false;
     // Styled announcements. These do not travel as chat - FrostMod fetches them and draws
     // them itself, so a rider without it is unaffected and still sees ordinary server chat.
     std::vector<Announce> announce;              // timed lines from this file
@@ -269,8 +275,11 @@ const char* kDefaultConfig =
     "# in 10 seconds; read the log from a few real races before turning it on.\n"
     "rider_check: log-only   # off | log-only | kick\n"
     "\n"
-    "physics: ''          # physics profile this server declares in /frostserver/info;\n"
-    "                     # empty = stock physics. Changes nothing on the server itself\n"
+    "physics: ''          # physics profile every rider's FrostMod applies here, e.g.\n"
+    "                     # 'aequa-0'; empty = stock physics, nothing asked of anyone\n"
+    "require_physics: false  # true: a rider whose FrostMod has not proven that profile is\n"
+    "                     # refused when they join. false: they ride on stock\n"
+    "                     # physics and GET /frostserver/physics lists them as not applied\n"
     "\n"
     "# For each track this server runs, the mxb-mods.com page to download it.\n"
     "# The KEY must be the track name EXACTLY as FrostServer logs it - watch\n"
@@ -426,6 +435,7 @@ void LoadConfig() {
                        c.apiHost.c_str(), v.c_str());
         }
         else if (key == "physics") c.physics = unquote(stripComment(val));
+        else if (key == "require_physics") { std::string v = lower(stripComment(val)); c.requirePhysics = (v == "true" || v == "1" || v == "yes"); }
         else if (key == "rejoin_fix") { std::string v = lower(stripComment(val)); c.rejoinFix = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "setup_guard") { std::string v = lower(stripComment(val)); c.setupGuard = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "crash_guards") { std::string v = lower(stripComment(val)); c.crashGuards = !(v == "false" || v == "0" || v == "no"); }
@@ -461,13 +471,24 @@ void LoadConfig() {
             c.announce.erase(c.announce.begin() + (long)i);
         }
 
+    if (!c.physics.empty() && !physprofile::Find(c.physics)) {
+        Log("[config] physics '%s' is not a profile this FrostServer knows; declaring none, riders "
+            "run stock physics", c.physics.c_str());
+        c.physics.clear();
+    }
+    if (!c.physics.empty() && (!c.http || c.apiHost.compare(0, 4, "127.") == 0))
+        Log("[config] physics '%s' is declared but riders cannot reach the API (http: %s, api_bind: %s), "
+            "so no FrostMod can learn or prove it%s. Set api_bind: '0.0.0.0'.", c.physics.c_str(),
+            c.http ? "true" : "false", c.apiHost.c_str(),
+            c.requirePhysics ? " and require_physics refuses every rider" : "");
+
     Log("[config] loaded: http=%d api_bind=%s port=%d name='%s' maps=%zu announce=%zu session=%d push=%s",
         (int)c.http, c.apiHost.c_str(), c.apiPort ? c.apiPort : c.port, c.name.c_str(), c.maps.size(), c.announce.size(), (int)c.announceSession,
         c.announceToken.empty() ? "off" : "on");
     Log("[config] fixes: setup_guard=%d rejoin_fix=%d crash_guards=%d fair_send=%d (ticks %d) "
-        "rider_check=%s physics='%s'",
+        "rider_check=%s physics='%s' require_physics=%d",
         (int)c.setupGuard, (int)c.rejoinFix, (int)c.crashGuards, (int)c.fairSend, c.fairSendTicks,
-        ridercheck::ModeName(c.riderCheck), c.physics.c_str());
+        ridercheck::ModeName(c.riderCheck), c.physics.c_str(), (int)c.requirePhysics);
     std::lock_guard<std::mutex> lk(g_cfgMutex);
     g_cfg = std::move(c);
 }
@@ -652,6 +673,35 @@ std::string BuildProtectionJson() {
     return j;
 }
 
+// ---------------------------------------------------------------------------
+// physics profile: who proved it (physprofile.h). The HTTP thread hands out nonces and reads
+// the report; the game's own thread takes the proofs and decides when a rider has loaded in.
+// ---------------------------------------------------------------------------
+std::mutex                           g_physMutex;
+physprofile::Gate                    g_physGate;
+std::unordered_map<int, std::string> g_physRiders;   // client id -> address, riders let in
+unsigned long long                   g_physRefused = 0;
+std::atomic<bool>                    g_physArmed{false};   // the gate is in
+
+std::string BuildPhysicsJson() {
+    std::string physics; bool require;
+    { std::lock_guard<std::mutex> lk(g_cfgMutex); physics = g_cfg.physics; require = g_cfg.requirePhysics; }
+    std::string j = physics.empty() ? std::string("{\"profile\":null,") : "{\"profile\":\"" + physics + "\",";
+    j += std::string("\"require\":") + (require ? "true" : "false") + ",";
+    j += std::string("\"gate\":") + (g_physArmed.load() ? "true" : "false") + ",";
+    const uint64_t now = GetTickCount64();
+    std::lock_guard<std::mutex> lk(g_physMutex);
+    j += "\"refused\":" + std::to_string(g_physRefused) + ",\"riders\":[";
+    bool first = true;
+    for (const auto& r : g_physRiders) {
+        j += std::string(first ? "" : ",") + "{\"id\":" + std::to_string(r.first) + ",\"applied\":" +
+             (g_physGate.Proven(r.second, now) ? "true" : "false") + "}";
+        first = false;
+    }
+    j += "]}";
+    return j;
+}
+
 std::string BuildInfoJson() {
     std::string track;
     bool active = GetCurrentTrack(track);
@@ -752,6 +802,22 @@ std::string HeaderValue(const std::string& req, const char* name) {
     return trim(req.substr(start, eol - start));
 }
 
+// 404 while no profile is declared: there is nothing to prove.
+void HandlePhysicsChallenge(SOCKET c, uint32_t peerIp) {
+    std::string physics;
+    { std::lock_guard<std::mutex> lk(g_cfgMutex); physics = g_cfg.physics; }
+    unsigned char random[physprofile::kNonceBytes];
+    if (physics.empty()) {
+        SendResponse(c, "404 Not Found", "text/plain", "not found");
+    } else if (BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        SendResponse(c, "500 Internal Server Error", "text/plain", "no random source");
+    } else {
+        std::string nonce;
+        { std::lock_guard<std::mutex> lk(g_physMutex); nonce = g_physGate.Challenge(peerIp, random, GetTickCount64()); }
+        SendResponse(c, "200 OK", "application/json", physprofile::BuildChallenge(physics, nonce));
+    }
+}
+
 // A live announcement pushed over HTTP. The only write this server accepts, so everything
 // about it is bounded: the body has a cap, the token must match, and the message goes
 // through exactly the same clamps as a line configured in the file.
@@ -830,6 +896,10 @@ void HandleConnection(SOCKET c, std::string& req, uint32_t peerIp) {
         SendResponse(c, "200 OK", "application/json", BuildInfoJson());
     else if (path == "/frostserver/protection")
         SendResponse(c, "200 OK", "application/json", BuildProtectionJson());
+    else if (path == "/frostserver/physics")
+        SendResponse(c, "200 OK", "application/json", BuildPhysicsJson());
+    else if (path == "/frostserver/physics/challenge")
+        HandlePhysicsChallenge(c, peerIp);
     else if (path == "/frostserver/maps")
         SendResponse(c, "200 OK", "application/json", BuildMapsJson());
     else if (path == "/frostserver/messages")
@@ -866,7 +936,7 @@ void HttpServerLoop(std::string host, int port, bool pinned) {
     port = got;
 
     Log("[http] listening on %s:%d  (GET /frostserver/info, /frostserver/maps, "
-        "/frostserver/messages, /health; POST /frostserver/announce)", host.c_str(), port);
+        "/frostserver/messages, /frostserver/physics, /health; POST /frostserver/announce)", host.c_str(), port);
     // One thread, many connections: a client that connects and goes quiet is dropped after
     // httpmux::kRequestMs and holds nobody else up meanwhile, and due announcements go out on
     // every pass whatever the clients are doing (security report A10).
@@ -887,7 +957,7 @@ void StartHttpServer() {
         if (!g_cfg.http) { g_httpRunning = false; Log("[http] off by config (http: false)"); return; }
         host = g_cfg.apiHost;
         pinned = g_cfg.apiPort != 0;
-        port = pinned ? g_cfg.apiPort : g_cfg.port ? g_cfg.port : g_gamePort ? g_gamePort : 54210;
+        port = pinned ? g_cfg.apiPort : servermsg::ApiPort(g_cfg.port, g_gamePort);
     }
     // Detached on purpose: we never join. Joining from DllMain/DLL_PROCESS_DETACH
     // would deadlock on the loader lock, and a joinable std::thread still alive at
@@ -1360,6 +1430,98 @@ static void StartRiderCheck(ridercheck::Mode mode) {
         g_riderKick ? "; 10 faults in 10 s removes the rider" : "", (unsigned long long)hub);
 }
 
+// ---- physics profile: proofs off the wire, and the gate on joining (physprofile.h) ------
+using RecvFromFn = int (WSAAPI*)(SOCKET, char*, int, int, sockaddr*, int*);
+using EventFn    = int (*)(int code, int id, int a, int b);
+static RecvFromFn g_recvFromOrig = nullptr;
+static EventFn    g_eventOrig    = nullptr;
+static const physprofile::Profile* g_physProfile = nullptr;
+static bool       g_physRequire  = false;
+static std::atomic<unsigned long long> g_physProofs{0}, g_physBad{0};
+
+// The game's receive. A proof datagram is ours: it is checked and the game is handed the next
+// datagram instead, so the game never parses one.
+static int WSAAPI PhysRecvFrom(SOCKET s, char* buf, int len, int flags, sockaddr* from, int* fromlen) {
+    for (;;) {
+        const int n = g_recvFromOrig(s, buf, len, flags, from, fromlen);
+        std::string nonce, proof;
+        if (n <= 0 || !from || !physprofile::ParseAck(buf, (size_t)n, &nonce, &proof)) return n;
+        bool ok, proven;
+        {
+            const std::string addr = physprofile::AddrKey(from);
+            const uint64_t now = GetTickCount64();
+            std::lock_guard<std::mutex> lk(g_physMutex);
+            ok = g_physGate.Ack(addr, nonce, proof, *g_physProfile, now);
+            proven = g_physGate.Proven(addr, now);
+        }
+        // FrostMod sends each proof twice in case one is lost. The second finds its nonce used,
+        // from an address that is proven, and is not a wrong one.
+        if (ok) {
+            if (g_physProofs.fetch_add(1) == 0)
+                Log("[physics] ran: first proof of '%s' taken off the game socket", g_physProfile->name);
+        } else if (!proven) {
+            const unsigned long long k = g_physBad.fetch_add(1) + 1;
+            if (ShouldLog(k))
+                Log("[physics] a proof did not check: unknown or expired nonce, or '%s' not applied "
+                    "(%llu so far)", g_physProfile->name, k);
+        }
+    }
+}
+
+static int PhysEvent(int code, int id, int a, int b) {
+    if (code == physprofile::kEventLeft) {
+        std::lock_guard<std::mutex> lk(g_physMutex);
+        g_physRiders.erase(id);
+    } else if (code == physprofile::kEventEntering) {
+        const uint8_t* c = physprofile::ClientOf(reinterpret_cast<const uint8_t*>(g_base + physprofile::kRvaClients), id);
+        const std::string addr = c ? physprofile::AddrKey(c + physprofile::kClientAddrAt) : "";
+        bool proven;
+        {
+            std::lock_guard<std::mutex> lk(g_physMutex);
+            proven = g_physGate.Proven(addr, GetTickCount64());
+            if (proven || !g_physRequire) g_physRiders[id] = addr;
+            else ++g_physRefused;
+        }
+        if (!proven && g_physRequire) {
+            Log("[physics] client %d refused on joining: no proof of '%s' from their FrostMod "
+                "(require_physics)", id, g_physProfile->name);
+            return physprofile::kRefused;
+        }
+        Log("[physics] client %d joins: %s", id,
+            proven ? "profile proven" : "no proof, on stock physics (require_physics is off)");
+    }
+    return g_eventOrig(code, id, a, b);
+}
+
+static void StartPhysics(const std::string& physics, bool require) {
+    g_physProfile = physprofile::Find(physics);
+    if (!g_physProfile) {
+        Log("[physics] no profile declared; every rider runs stock physics%s",
+            require ? " (require_physics has nothing to require)" : "");
+        return;
+    }
+    g_physRequire = require;
+    void* recv = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ws2_32.dll"), "recvfrom"));
+    if (!recv || MH_CreateHook(recv, reinterpret_cast<void*>(&PhysRecvFrom), reinterpret_cast<void**>(&g_recvFromOrig)) != MH_OK ||
+        MH_EnableHook(recv) != MH_OK) {
+        Log("[physics] not applied: could not hook the game's receive. '%s' is declared but no proof "
+            "can arrive and nobody is refused.", g_physProfile->name);
+        return;
+    }
+    using namespace physprofile;
+    const uintptr_t event = Located(kRvaEvent), lookup = Located(kRvaClientLookup);
+    if (!CodeIs(event, kEvent, kEventLen) || !CodeIs(lookup, kLookup, kLookupLen) ||
+        !Hook(event, reinterpret_cast<void*>(&PhysEvent), reinterpret_cast<void**>(&g_eventOrig))) {
+        Log("[physics] gate not applied: the server's event code is not beta21g's. '%s' is declared "
+            "and proofs are taken, but riders are not listed and nobody is refused.", g_physProfile->name);
+        return;
+    }
+    g_physArmed.store(true);
+    Log("[physics] on (beta21g): profile '%s'; a rider with no proof from their FrostMod %s (hook at +0x%llX)",
+        g_physProfile->name, require ? "is refused on joining" : "rides on stock physics and is listed",
+        (unsigned long long)event);
+}
+
 static void StartHooks() {
     Config c;
     { std::lock_guard<std::mutex> lk(g_cfgMutex); c = g_cfg; }
@@ -1369,6 +1531,7 @@ static void StartHooks() {
     StartCrashGuards(c.crashGuards);
     StartFairSend(c.fairSend, c.fairSendTicks);
     StartRiderCheck(c.riderCheck);
+    StartPhysics(c.physics, c.requirePhysics);
 }
 
 #else

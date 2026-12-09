@@ -5,6 +5,10 @@
 FrostServer on any stock dedicated server.
 
 ### Added
+- **Animate 1.0.0: its own version and an in-game menu.** `animate.dlo` now has a version of its
+  own (file properties: Animate 1.0.0), released as `animate-vX.Y.Z` on Frostn1/animate and no
+  longer with every FrostMod tag. `Home` opens its menu, in the Spectra menu's look: the watch
+  faces as live previews, and switches for animated paints, screen glow and updates.
 - **All of FrostServer through `dinput8.dll`.** A stock dedicated server never loads plugins,
   so `dinput8.dll` beside `mxbikes.exe` now runs the whole of FrostServer on a `-dedicated`
   start, not only the server fixes. That covers `frostserver.yaml` with an on/off key per fix

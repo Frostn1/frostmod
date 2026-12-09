@@ -22,6 +22,9 @@ string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
 list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
+# animate.dlo has its own version line, apart from FrostMod's: its releases are tagged
+# animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
+set(ANIMATE_VERSION "1.0.0")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on
@@ -36,6 +39,15 @@ function(frostmod_version_rc out_var filetype original_filename description)
     set(FROSTMOD_RC_EXTRA "")
     if(ARGC GREATER 4)
         set(FROSTMOD_RC_EXTRA "${ARGV4}")
+    endif()
+    set(FROSTMOD_RC_PRODUCT "FrostMod")
+    if(original_filename STREQUAL "animate.dlo")
+        set(FROSTMOD_RC_PRODUCT "Animate")
+        set(FROSTMOD_VERSION "${ANIMATE_VERSION}")
+        string(REPLACE "." ";" _parts "${ANIMATE_VERSION}")
+        list(GET _parts 0 FROSTMOD_VERSION_MAJOR)
+        list(GET _parts 1 FROSTMOD_VERSION_MINOR)
+        list(GET _parts 2 FROSTMOD_VERSION_PATCH)
     endif()
     set(FROSTMOD_RC_FILETYPE          "${filetype}")
     set(FROSTMOD_RC_ORIGINAL_FILENAME "${original_filename}")
@@ -98,6 +110,14 @@ FetchContent_Declare(
     GIT_TAG        1e2fe868bfae031db0013b4a51b73bd294ec23d6   # master on 2026-11-30
 )
 FetchContent_MakeAvailable(minhook)
+
+# --- Dear ImGui (MIT): animate.dlo's in-game menu, the same release the Spectra menu vendors -----
+FetchContent_Declare(
+    imgui
+    URL      https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b.tar.gz
+    URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb
+)
+FetchContent_Populate(imgui)
 
 # --- ThorVG (MIT): Lottie player for Animate's effect=lottie paints --------------------------
 # ThorVG builds with meson only, so its CPU engine + Lottie loader are compiled here from the
@@ -209,13 +229,17 @@ set_target_properties(mxbcoach PROPERTIES OUTPUT_NAME "mxbcoach" PREFIX "")
 # animate.dlo ships with a creator's model and goes into <MX Bikes>\plugins\: it draws the
 # frost_custom screens from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
 # Static CRT and MinHook compiled in, like setupfix: one file, no redistributable to install.
-add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp
+add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp src/animate_menu.cpp
+    "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${ANIMATE_DLL_RC})
 set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg)
-target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
+target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32)
+target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
+target_compile_definitions(animate PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 
 # --- offsets invariants test --------------------------------------------------

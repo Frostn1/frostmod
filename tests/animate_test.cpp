@@ -68,6 +68,15 @@ int main() {
         CHECK(Parse("[channel6]\n", &bad).update, "updates are on by default");
         const Config c = Parse("[plugin]\nupdate = off\nupdat = on\n[channel6]\n", &bad);
         CHECK(!c.update && c.on[6] && bad == "updat = on\n", "update = off read, a typo named: %s", bad.c_str());
+        bad.clear();
+        const Config p = Parse("[plugin]\npaints = off\n", &bad);
+        CHECK(!p.paints && p.update && bad.empty(), "paints = off read (the menu's switch): %s", bad.c_str());
+    }
+    // Animate's releases are tagged animate-vX.Y.Z, apart from FrostMod's vX.Y.Z.
+    {
+        CHECK(NewerRelease("animate-v1.0.1", "1.0.0") && NewerRelease("animate-v1.10.0", "1.9.3"), "a newer animate tag is taken");
+        CHECK(!NewerRelease("animate-v1.0.0", "1.0.0") && !NewerRelease("animate-v0.9.9", "1.0.0"), "the same or older is not");
+        CHECK(!NewerRelease("v0.67.0", "1.0.0") && !NewerRelease("v2.0.0", "1.0.0"), "a FrostMod tag is never an Animate release");
     }
 
     // Liveries: rims and number read from the ini, at their template sizes.

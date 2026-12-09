@@ -431,6 +431,12 @@ add_test(NAME tyrefallback COMMAND tyrefallback_test)
 add_executable(lookupguard_test tests/lookupguard_test.cpp)
 add_test(NAME lookupguard COMMAND lookupguard_test)
 
+# --- replay seek guard test ---------------------------------------------------
+# The seek's bytes and the fields it rewinds (src/replayguard.h); on Windows a seek that reads
+# past its buffer answers 1 under the guard, and a fault outside the range is not caught.
+add_executable(replayguard_test tests/replayguard_test.cpp)
+add_test(NAME replayguard COMMAND replayguard_test)
+
 # --- quad-batch map guard test -------------------------------------------------
 # The two call sites rewritten, the map/unmap functions they reach, the GL pointers and flags
 # those read, and the "is this pointer writable" rule (src/mapguard.h). Pure, so it runs on

@@ -50,6 +50,8 @@ RVA_GHS_LOAD                       0x11da30
 RVA_GHS_SAVE                       0x11dd90
 riderinfo.kRvaDispatch             0x120c40
 nanrecover.kRvaJob                 0x124a1a
+replayguard.kRvaDecodeLo           0x12c1a0
+replayguard.kRvaSeek               0x12d410
 RVA_SCAN_FOLDER                    0x158570
 RVA_REGISTRY_RESET                 0x158cd0
 RVA_MOUNT_ONE_PKZ                  0x15a370

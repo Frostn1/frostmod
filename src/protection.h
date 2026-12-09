@@ -46,6 +46,7 @@ enum class Kind : int {
     MipMemory,        // +0x255F1F, +0x255EF0
     EventSettings,    // +0x715F3
     NullObject,       // +0x2544A3, +0x290371
+    Replay,           // +0x12CD79, +0x12CDAC
     Count
 };
 constexpr int kKinds = (int)Kind::Count;
@@ -69,6 +70,7 @@ inline const KindInfo& Info(Kind k) {
         {"menu-image",    "mxbikes.exe+0x255F1F", "texture loaded without the memory for it"},
         {"event-settings", "mxbikes.exe+0x715F3", "menu read the event settings after the event closed"},
         {"null-object",   "mxbikes.exe+0x290371", "a game object that was not there"},
+        {"replay",        "mxbikes.exe+0x12CD79", "replay read past its recording"},
     };
     const int i = (int)k;
     return t[i >= 0 && i < kKinds ? i : 0];

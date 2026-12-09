@@ -13,6 +13,7 @@
 #include "../src/fairsend.h"
 #include "../src/gfxcfg.h"
 #include "../src/lookupguard.h"
+#include "../src/replayguard.h"
 #include "../src/mapguard.h"
 #include "../src/nanrecover.h"
 #include "../src/offsets.h"
@@ -96,6 +97,8 @@ static void Coverage() {
 
     for (const auto& c : nanrecover::kChecks) Covered(c.what, c.rva);
     Covered("nanrecover reset", nanrecover::kRvaReset);
+    Covered("replayguard seek", replayguard::kRvaSeek);
+    Covered("replayguard decoder", replayguard::kRvaDecodeLo);
     for (const auto& c : tyrelog::kChecks) Covered(c.what, c.rva);
     for (const auto& s : gfxcfg::kSites) Covered("gfxcfg", s.rva);
     for (const auto& c : lookupguard::kClamps) {

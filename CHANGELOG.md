@@ -28,6 +28,12 @@ FrostServer on any stock dedicated server.
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.
 - The plugin no longer waits for the game's code on the game's thread.
+- **Crash watching a replay (`mxbikes.exe+0x12CD79`, `+0x12CDAC`).** Moving a replay to a
+  frame, the game decodes the recording forward using lengths read out of the recording
+  itself, and checks none of them against its end. A record that does not fit walks the read
+  off the recording and the game goes to desktop. A seek that does that now leaves the replay
+  where it was and gets the game's own "no such frame" answer. 70 reports from 63 riders since
+  October 15, 68 of them in a replay and 59 on a server. Off with `replayguard=0`.
 
 ## 2026-12-07 - v0.66.0
 

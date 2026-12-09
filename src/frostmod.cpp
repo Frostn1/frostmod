@@ -4903,6 +4903,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     if (!guards::listboxguard_on.load()) fprintf(f, "listboxguard=0\n");
     if (!guards::ptr64fix_on.load()) fprintf(f, "ptr64fix=0\n");
     if (!guards::riderinfoguard_on.load()) fprintf(f, "riderinfoguard=0\n");
+    if (!guards::replayguard_on.load()) fprintf(f, "replayguard=0\n");
     if (!guards::setupguard_on.load()) fprintf(f, "setupguard=0\n");
     if (!g_hwOn.load()) fprintf(f, "hangwatch=0\n");
     if (!guards::mipmapguard_on.load()) fprintf(f, "mipmapguard=0\n");
@@ -4969,6 +4970,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "listboxguard=%d", &v) == 1) guards::listboxguard_on.store(v != 0);
         else if (sscanf_s(line, "ptr64fix=%d", &v) == 1) guards::ptr64fix_on.store(v != 0);
         else if (sscanf_s(line, "riderinfoguard=%d", &v) == 1) guards::riderinfoguard_on.store(v != 0);
+        else if (sscanf_s(line, "replayguard=%d", &v) == 1) guards::replayguard_on.store(v != 0);
         else if (sscanf_s(line, "setupguard=%d", &v) == 1) guards::setupguard_on.store(v != 0);
         else if (sscanf_s(line, "hangwatch=%d", &v) == 1) g_hwOn.store(v != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &v) == 1) guards::mipmapguard_on.store(v != 0);

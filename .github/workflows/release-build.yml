@@ -326,6 +326,8 @@ jobs:
           Copy-Item dist/dinput8.dll $stage
           Copy-Item THIRD-PARTY-LICENSES.txt $stage
           Copy-Item linen-server/linen-setup.ps1, linen-server/setup.bat, README-LINEN-SERVER.md $stage
+          # linen-setup.ps1 refuses a dinput8.dll that does not match this (the signed one in dist).
+          [IO.File]::WriteAllText("$stage/dinput8.dll.sha256", (Get-FileHash dist/dinput8.dll -Algorithm SHA256).Hash.ToLower() + "  dinput8.dll`n")
           $readme = @(
             "FrostServer - for MX Bikes DEDICATED servers (beta21f and beta21g)"
             "https://github.com/Frostn1/frostmod  (docs/FROSTSERVER.md)"

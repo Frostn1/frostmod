@@ -93,6 +93,13 @@ if ((Test-Inside $ServerPath $InstallPath) -or (Test-Inside $InstallPath $Server
 if (-not (Test-Path $Dll)) {
     throw "dinput8.dll not found at $Dll. It comes in FrostServerSetupFix.zip from https://github.com/Frostn1/frostmod/releases/latest"
 }
+# The release build writes dinput8.dll.sha256 from the signed dll it packages.
+$sumFile = "$Dll.sha256"
+if (-not (Test-Path $sumFile)) { throw "$sumFile is missing. Use the files from one FrostServerSetupFix.zip together." }
+$want = ((Get-Content $sumFile -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash $Dll -Algorithm SHA256).Hash -ne $want) {
+    throw "dinput8.dll does not match $sumFile. Download FrostServerSetupFix.zip again."
+}
 
 # ---- settings ----
 $serverIni = Join-Path $ServerPath 'server.ini'
@@ -177,7 +184,9 @@ Write-Ascii (Join-Path $ServerPath 'start.bat') @(
     'rem Starts the Linen MX Bikes server. Steam must be running and signed in.'
     'cd /d "%~dp0"'
     'tasklist /fi "imagename eq steam.exe" | find /i "steam.exe" >nul || echo Steam is not running. Start Steam and sign in first.'
-    "start `"`" mxbikes.exe -dedicated $Port"
+    # -set params names the settings file; a relative name is read from the folder the server
+    # starts in, which the cd above makes the server folder.
+    "start `"`" mxbikes.exe -dedicated $Port -set params server.ini"
 )
 
 # ---- start with Windows ----

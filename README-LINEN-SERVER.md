@@ -13,7 +13,8 @@ Players don't install anything to join. The fixes are all on the server.
 - About 3 GB of free disk space for the server folder.
 - `FrostServerSetupFix.zip` from
   [the latest release](https://github.com/Frostn1/frostmod/releases/latest), unzipped
-  anywhere.
+  anywhere. Keep its files together: setup checks `dinput8.dll` against `dinput8.dll.sha256`
+  from the same zip and stops if they don't match.
 
 ## Set it up
 

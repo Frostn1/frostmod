@@ -61,9 +61,14 @@ int main() {
               "below the fade the joint ends up with the hold's torque: added %.4f, want %.4f", Correction(slow.data()), hold - 0.3);
 
         std::vector<uint8_t> steered = slow;
-        Put<double>(steered, kStick, 0.5);
-        const double toStick = (-228.0 * (-30.0 - 21.0) + -11.5 * -20.0) * kDegToRad + 0.5;
-        CHECK(std::fabs(Correction(steered.data()) - (toStick - 0.3)) < 1e-9, "the hold aims at stick x full lock");
+        Put<double>(steered, kStick, 0.15);
+        const double toStick = (-228.0 * (-30.0 - kStickGain * 0.15 * 42) + -11.5 * -20.0) * kDegToRad + 0.5;
+        CHECK(std::fabs(Correction(steered.data()) - (toStick - 0.3)) < 1e-9, "the hold aims at kStickGain x stick x full lock");
+        std::vector<uint8_t> hard = slow;
+        Put<double>(hard, kStick, 1.0);
+        Put<double>(hard, kBar, 20);
+        const double toLock = (-228.0 * (20.0 - 42.0) + -11.5 * -20.0) * kDegToRad + 0.5;
+        CHECK(std::fabs(Correction(hard.data()) - (toLock - 0.3)) < 1e-9, "but never past full lock");
         Put<int>(steered, kStickFlipped, 1);
         CHECK(Correction(steered.data()) < Correction(slow.data()), "and at the other side when the game flips the stick");
 

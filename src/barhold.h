@@ -14,9 +14,10 @@
 // the turn. The hold is switched off well below the speed where the lean controller works.
 //
 // WHAT THIS DOES. The game's function still runs. Afterwards we work out the torque its own
-// bar-angle hold would have asked for, from the same fields and gains, and add the difference
-// to the steering joint, weighted 1 below 2.5 m/s and fading smoothly to 0 at 3.5 m/s. Above
-// that nothing is added and the step is the game's own.
+// bar-angle hold would have asked for, from the same fields and gains but aiming at
+// kStickGain x stick x full lock, and add the difference to the steering joint, weighted 1
+// below 2.5 m/s and fading smoothly to 0 at 3.5 m/s. Above that nothing is added and the step
+// is the game's own.
 //
 // WHO GETS IT. It changes how the bike rides, so it is a physics fix: on only on a server
 // whose profile lists it (physprofile.h), the same for every rider there, off everywhere else.
@@ -33,6 +34,10 @@ namespace barhold {
 
 constexpr double kThreshold    = 3.0;     // m/s: the middle of the fade
 constexpr double kFadeHalf     = 0.5;     // m/s either side of it
+// Held bar angle per unit of stick, in full locks. At 1 the hold turns the bike half as fast
+// as the lean controller does where it takes over; 2.2 gives the same 17 degrees of bar for
+// 0.15 of stick that the lean controller settles at at 3 m/s, so the fade moves nothing.
+constexpr double kStickGain    = 2.2;
 constexpr double kGameHoldEnds = 1.0;     // m/s: below this the game's own hold is running
 constexpr double kTorqueLimit  = 250.0;   // N*m: the game's clamp on the rider's steering torque
 constexpr double kDegToRad     = 0.017453292519943295;
@@ -105,7 +110,7 @@ inline double Correction(const uint8_t* bike) {
     if (w == 0 || speed < kGameHoldEnds || !Field<int>(bike, kFrontOnGround) || Field<int>(bike, kSteerMode) == kModeDirect)
         return 0;
     const double lock = Field<double>(bike, kLock);
-    const double target = std::clamp(lock * Field<double>(bike, kStick) * (Field<int>(bike, kStickFlipped) ? -1 : 1), -lock, lock);
+    const double target = std::clamp(kStickGain * lock * Field<double>(bike, kStick) * (Field<int>(bike, kStickFlipped) ? -1 : 1), -lock, lock);
     const double pd = (Field<float>(bike, kHoldP) * (Field<double>(bike, kBar) - target) +
                        Field<float>(bike, kHoldD) * Field<double>(bike, kBarRate)) * kDegToRad;
     const double hold = std::clamp(pd + Field<double>(bike, kDamping), -kTorqueLimit, kTorqueLimit);

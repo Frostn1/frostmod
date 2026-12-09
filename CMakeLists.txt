@@ -533,6 +533,9 @@ if(WIN32)
 endif()
 add_executable(announceauth_test tests/announceauth_test.cpp)
 add_test(NAME announceauth COMMAND announceauth_test)
+# serverconfig.h: an admin's frostserver.yaml is rewritten only when it names an older version.
+add_executable(serverconfig_test tests/serverconfig_test.cpp)
+add_test(NAME serverconfig COMMAND serverconfig_test)
 
 # --- frostmod.exe --update trust (security report A13) ----------------------------
 # https on GitHub's release hosts only, and a Creste LLC Authenticode signature before the swap.

@@ -8,26 +8,33 @@
 // system's dinput8.dll untouched, and in a -dedicated process it runs FrostServer
 // (frostserver.cpp, built in with FROSTSERVER_SHIM): frostserver.yaml beside this file with an
 // on/off key per fix, the HTTP API with the declared physics profile, and the server fixes
-// (setup guard, rejoin fix, rider-info crash guard, fair send). The log is setupfix.log beside
-// this file, rewritten each start.
+// (setup guard, rejoin fix, rider-info crash guard, fair send). The log is setupfix-<game port>.log
+// beside this file, rewritten each start.
 //
 // In a normal game (no -dedicated) it does nothing but forward: no config is written, no port is
 // opened. FrostMod covers players who host from the game, since the game does load plugins.
 #include <windows.h>
+#include <cstdlib>
 #include <cstring>
 
-void FrostServerShimMain(HMODULE self);   // frostserver.cpp
+void FrostServerShimMain(HMODULE self, int gamePort);   // frostserver.cpp
 
 namespace {
 
-bool IsDedicated() {
+// The server's game port from `-dedicated [<port>]`, 54210 (the game's own default) when it has
+// none; 0 when this is not a dedicated server.
+int DedicatedPort() {
     const char* cmd = GetCommandLineA();
-    if (!cmd) return false;
+    if (!cmd) return 0;
     for (const char* p = cmd; *p; ++p)
         if ((p == cmd || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '"') && _strnicmp(p, "-dedicated", 10) == 0 &&
-            (p[10] == 0 || p[10] == ' ' || p[10] == '\t' || p[10] == '"'))
-            return true;
-    return false;
+            (p[10] == 0 || p[10] == ' ' || p[10] == '\t' || p[10] == '"')) {
+            const char* q = p + 10;
+            while (*q == ' ' || *q == '\t' || *q == '"') ++q;
+            const int port = atoi(q);
+            return port > 0 && port < 65536 ? port : 54210;
+        }
+    return 0;
 }
 
 bool IsMxBikes() {
@@ -64,10 +71,11 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DirectInput8Create(HINSTANCE ins
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(h);
-    if (!IsDedicated() || !IsMxBikes()) return TRUE;   // a normal game: forward only
+    static int port = DedicatedPort();
+    if (!port || !IsMxBikes()) return TRUE;   // a normal game: forward only
     // Nothing more under the loader lock: FrostServer starts winsock and waits for the game's code.
     HANDLE t = CreateThread(nullptr, 0, [](void* self) -> DWORD {
-        FrostServerShimMain(static_cast<HMODULE>(self));
+        FrostServerShimMain(static_cast<HMODULE>(self), port);
         return 0;
     }, h, 0, nullptr);
     if (t) CloseHandle(t);

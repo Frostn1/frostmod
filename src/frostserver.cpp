@@ -52,6 +52,7 @@
 #include "serverrejoin.h"  // a rider who leaves is taken off everybody's screen
 #include "sessionguards.h" // the host-side crash at +0x7A860 (riderinfo), shared with FrostMod
 #include "setupguard.h"    // beta21f: "Cheat - Bike Setup" on every joiner
+#include "serverconfig.h"   // when an admin's frostserver.yaml may be rewritten
 #include "servermsg.h"  // the announcement model + feed JSON, shared with FrostMod
 #include "httpmux.h"    // the HTTP front: non-blocking, per-connection deadlines
 #include "announceauth.h" // the announce token: minimum length, constant-time, backoff
@@ -69,6 +70,7 @@ char       g_logPath[MAX_PATH]    = {0};
 char       g_configPath[MAX_PATH] = {0};
 char       g_protPath[MAX_PATH]   = {0};   // frostserver-protection.json: lifetime totals
 HMODULE    g_selfModule           = nullptr;   // set in DllMain (DLL build)
+int        g_gamePort             = 0;   // as dinput8.dll: the server's -dedicated port
 
 // Fill 'out' with the folder (trailing '\') that this binary lives in.
 void ModuleDir(char* out, size_t n) {
@@ -87,15 +89,17 @@ void InitPaths() {
     ModuleDir(dir, sizeof(dir));
     if (dir[0]) {
 #ifdef FROSTSERVER_SHIM
-        // As dinput8.dll the log keeps the setup fix's name and is rewritten each start: mxb-agent
-        // and MSM read its "[setup]" line from setupfix.log to show whether the fix is on.
-        _snprintf_s(g_logPath,    sizeof(g_logPath),    _TRUNCATE, "%ssetupfix.log",  dir);
+        // As dinput8.dll the log keeps the setup fix's name, rewritten each start (mxb-agent and
+        // MSM read its "[setup]" line). Several servers can run from one folder, one dinput8.dll,
+        // so the log and the counters are per game port; frostserver.yaml is shared.
+        _snprintf_s(g_logPath,    sizeof(g_logPath),    _TRUNCATE, "%ssetupfix-%d.log", dir, g_gamePort);
         DeleteFileA(g_logPath);
+        _snprintf_s(g_protPath,   sizeof(g_protPath),   _TRUNCATE, "%sfrostserver-protection-%d.json", dir, g_gamePort);
 #else
         _snprintf_s(g_logPath,    sizeof(g_logPath),    _TRUNCATE, "%sfrostserver.log",  dir);
+        _snprintf_s(g_protPath,   sizeof(g_protPath),   _TRUNCATE, "%sfrostserver-protection.json", dir);
 #endif
         _snprintf_s(g_configPath, sizeof(g_configPath), _TRUNCATE, "%sfrostserver.yaml", dir);
-        _snprintf_s(g_protPath,   sizeof(g_protPath),   _TRUNCATE, "%sfrostserver-protection.json", dir);
     } else {
         char t[MAX_PATH];
         if (GetTempPathA(sizeof(t), t)) {
@@ -186,7 +190,14 @@ struct Announce {
 };
 
 struct Config {
-    int         port = 54210;
+    // The API: `http: false` leaves it off. It listens on `api_bind` ("host" or "host:port"),
+    // loopback unless the admin opens it. Its port is the one in api_bind, used exactly; else
+    // `port`; else the server's own game port as dinput8.dll (one per server, even from one
+    // folder) or 54210 as the plugin. Without a pinned port a taken one moves to the next free.
+    bool        http = true;
+    int         port = 0;
+    std::string apiHost = "127.0.0.1";
+    int         apiPort = 0;
     std::string name;                                       // friendly server name (optional)
     std::vector<std::pair<std::string, std::string>> maps;  // {track name, link} in file order
     // Keep a starved rider in the packet so he does not go invisible on other people's
@@ -214,15 +225,18 @@ struct Config {
 std::mutex g_cfgMutex;
 Config     g_cfg;
 
-constexpr const char* kConfigVersion = "# frostserver v1";
-
 const char* kDefaultConfig =
     "# frostserver v1\n"
     "# FrostServer - expose this dedicated server's current map + its mxb-mods.com\n"
     "# download link so FrostMod clients can one-click download it (then live-reload,\n"
     "# no game restart). Read-only HTTP API; see docs/FROSTSERVER.md.\n"
     "\n"
-    "port: 54210          # TCP port for the HTTP API; clients reach <server-ip>:<port>\n"
+    "http: true           # false: no HTTP API at all\n"
+    "api_bind: '127.0.0.1' # who can reach the API: this PC only. '0.0.0.0' opens it to\n"
+    "                     # players (FrostMod's announcements and map links need that);\n"
+    "                     # '0.0.0.0:54210' also pins the port\n"
+    "# port: 54210        # the API's TCP port. Unset: the server's own game port (54210 as\n"
+    "                     # the plugin); a taken port moves to the next free one\n"
     "name: ''             # optional friendly server name reported in /frostserver/info\n"
     "\n"
     "# On a full gate this server cannot fit every rider into one update packet, so it\n"
@@ -280,21 +294,15 @@ const char* kDefaultConfig =
     "                          #   {\"text\":\"...\",\"color\":\"FF3B00\",\"style\":\"pulse\"}\n"
     "                          # Left empty the endpoint is off and returns 404.\n";
 
-bool configIsCurrent() {
-    FILE* f = nullptr;
-    if (fopen_s(&f, g_configPath, "r") != 0 || !f) return false;
-    char first[128] = {0};
-    bool got = fgets(first, sizeof(first), f) != nullptr;
-    fclose(f);
-    return got && trim(first) == kConfigVersion;
-}
-
-// Write defaults if missing or from an older version (backing up the old file).
+// Write defaults if missing, or if its first line names an older config version (backing up the
+// old file). A file the admin saved with a BOM or a header of their own is read as it is.
 void ensureConfig() {
     if (!g_configPath[0]) return;
-    bool exists = GetFileAttributesA(g_configPath) != INVALID_FILE_ATTRIBUTES;
-    if (exists && configIsCurrent()) return;
-    if (exists) {
+    if (FILE* f; fopen_s(&f, g_configPath, "r") == 0 && f) {
+        char first[128] = {0};
+        const bool got = fgets(first, sizeof(first), f) != nullptr;
+        fclose(f);
+        if (!got || !serverconfig::NeedsRewrite(first)) return;
         std::string bak = std::string(g_configPath) + ".bak";
         DeleteFileA(bak.c_str());
         MoveFileA(g_configPath, bak.c_str());
@@ -334,17 +342,17 @@ void LoadConfig() {
     Config c;
     FILE* f = nullptr;
     if (fopen_s(&f, g_configPath, "r") != 0 || !f) {
-        Log("[config] could not open %s; using defaults (port %d, no maps).",
-            g_configPath, c.port);
+        Log("[config] could not open %s; using defaults (no maps).", g_configPath);
         std::lock_guard<std::mutex> lk(g_cfgMutex);
         g_cfg = std::move(c);
         return;
     }
     bool inMaps = false, inAnnounce = false;
     char line[2048];
-    while (fgets(line, sizeof(line), f)) {
-        bool indented = (line[0] == ' ' || line[0] == '\t');
-        std::string s = trim(line);
+    for (bool firstLine = true; fgets(line, sizeof(line), f); firstLine = false) {
+        const std::string raw = firstLine ? serverconfig::StripBom(line) : std::string(line);
+        bool indented = (raw[0] == ' ' || raw[0] == '\t');
+        std::string s = trim(raw);
         if (s.empty() || s[0] == '#') continue;
 
         if (indented && inMaps) {
@@ -393,6 +401,18 @@ void LoadConfig() {
         else if (key == "announce_session") { std::string v = lower(stripComment(val)); c.announceSession = (v == "true" || v == "1" || v == "yes"); }
         else if (key == "port") { int p = atoi(stripComment(val).c_str()); if (p > 0 && p < 65536) c.port = p; }
         else if (key == "name") c.name = unquote(stripComment(val));
+        else if (key == "http") { std::string v = lower(stripComment(val)); c.http = !(v == "false" || v == "0" || v == "no"); }
+        else if (key == "api_bind") {
+            const std::string v = unquote(stripComment(val));
+            const size_t colon = v.find(':');
+            const int p = colon == std::string::npos ? 0 : atoi(v.c_str() + colon + 1);
+            in_addr a{};
+            if (inet_pton(AF_INET, v.substr(0, colon).c_str(), &a) == 1 && (colon == std::string::npos || (p > 0 && p < 65536))) {
+                c.apiHost = v.substr(0, colon);
+                c.apiPort = p;
+            } else Log("[config] api_bind must be an IPv4 address with an optional :port, keeping %s: %s",
+                       c.apiHost.c_str(), v.c_str());
+        }
         else if (key == "physics") c.physics = unquote(stripComment(val));
         else if (key == "rejoin_fix") { std::string v = lower(stripComment(val)); c.rejoinFix = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "setup_guard") { std::string v = lower(stripComment(val)); c.setupGuard = !(v == "false" || v == "0" || v == "no"); }
@@ -424,8 +444,8 @@ void LoadConfig() {
             c.announce.erase(c.announce.begin() + (long)i);
         }
 
-    Log("[config] loaded: port=%d name='%s' maps=%zu announce=%zu session=%d push=%s",
-        c.port, c.name.c_str(), c.maps.size(), c.announce.size(), (int)c.announceSession,
+    Log("[config] loaded: http=%d api_bind=%s port=%d name='%s' maps=%zu announce=%zu session=%d push=%s",
+        (int)c.http, c.apiHost.c_str(), c.apiPort ? c.apiPort : c.port, c.name.c_str(), c.maps.size(), c.announce.size(), (int)c.announceSession,
         c.announceToken.empty() ? "off" : "on");
     Log("[config] fixes: setup_guard=%d rejoin_fix=%d crash_guards=%d fair_send=%d (ticks %d) physics='%s'",
         (int)c.setupGuard, (int)c.rejoinFix, (int)c.crashGuards, (int)c.fairSend, c.fairSendTicks,
@@ -810,38 +830,25 @@ void HandleGuarded(SOCKET c, std::string& req, uint32_t peerIp) {
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("[http] request handler faulted - caught."); }
 }
 
-void HttpServerLoop(int port) {
+void HttpServerLoop(std::string host, int port, bool pinned) {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         Log("[http] WSAStartup failed; API disabled.");
         return;
     }
-    g_listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int got = 0;
+    g_listenSock = httpmux::Listen(host.c_str(), port, pinned, &got);
     if (g_listenSock == INVALID_SOCKET) {
-        Log("[http] socket() failed (%d); API disabled.", WSAGetLastError());
+        Log("[http] could not listen on %s:%d (%d)%s; API disabled.", host.c_str(), port, got,
+            got == WSAEADDRINUSE ? (pinned ? " - port in use, and pinned in api_bind" : " - no free port") : "");
         WSACleanup();
         return;
     }
-    BOOL yes = TRUE;
-    setsockopt(g_listenSock, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof(yes));
+    if (got != port) Log("[http] port %d is taken (another server in this folder?), using %d", port, got);
+    port = got;
 
-    sockaddr_in addr = {};
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;             // reachable from other machines
-    addr.sin_port        = htons((u_short)port);
-    if (bind(g_listenSock, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
-        Log("[http] bind(:%d) failed (%d) - port in use? API disabled.", port, WSAGetLastError());
-        closesocket(g_listenSock); g_listenSock = INVALID_SOCKET; WSACleanup();
-        return;
-    }
-    if (listen(g_listenSock, 8) == SOCKET_ERROR) {
-        Log("[http] listen() failed (%d); API disabled.", WSAGetLastError());
-        closesocket(g_listenSock); g_listenSock = INVALID_SOCKET; WSACleanup();
-        return;
-    }
-
-    Log("[http] listening on 0.0.0.0:%d  (GET /frostserver/info, /frostserver/maps, "
-        "/frostserver/messages, /health; POST /frostserver/announce)", port);
+    Log("[http] listening on %s:%d  (GET /frostserver/info, /frostserver/maps, "
+        "/frostserver/messages, /health; POST /frostserver/announce)", host.c_str(), port);
     // One thread, many connections: a client that connects and goes quiet is dropped after
     // httpmux::kRequestMs and holds nobody else up meanwhile, and due announcements go out on
     // every pass whatever the clients are doing (security report A10).
@@ -856,12 +863,18 @@ void HttpServerLoop(int port) {
 
 void StartHttpServer() {
     if (g_httpRunning.exchange(true)) return;   // already running
-    int port;
-    { std::lock_guard<std::mutex> lk(g_cfgMutex); port = g_cfg.port; }
+    std::string host; int port; bool pinned;
+    {
+        std::lock_guard<std::mutex> lk(g_cfgMutex);
+        if (!g_cfg.http) { g_httpRunning = false; Log("[http] off by config (http: false)"); return; }
+        host = g_cfg.apiHost;
+        pinned = g_cfg.apiPort != 0;
+        port = pinned ? g_cfg.apiPort : g_cfg.port ? g_cfg.port : g_gamePort ? g_gamePort : 54210;
+    }
     // Detached on purpose: we never join. Joining from DllMain/DLL_PROCESS_DETACH
     // would deadlock on the loader lock, and a joinable std::thread still alive at
     // exit calls std::terminate. Stop signals via the atomic + closing the socket.
-    std::thread(HttpServerLoop, port).detach();
+    std::thread(HttpServerLoop, host, port, pinned).detach();
 }
 
 void StopHttpServer() {
@@ -950,9 +963,16 @@ static bool GameCodeReady() {
     g_base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     hookutil::SetLog(&Log);
     hookutil::SetGameContext(g_base, &GAME_MXB);
+#ifdef FROSTSERVER_SHIM
     const uintptr_t scanner = hookutil::WaitForScanner(60000);
+    const int pageWaits = 600;
+#else
+    // The plugin runs on the game's thread, after the code is final: never wait there.
+    const uintptr_t scanner = hookutil::WaitForScanner(0);
+    const int pageWaits = 0;
+#endif
     MEMORY_BASIC_INFORMATION page{};
-    for (int i = 0; scanner && i < 600 && VirtualQuery(reinterpret_cast<void*>(scanner), &page, sizeof(page)) &&
+    for (int i = 0; scanner && i < pageWaits && VirtualQuery(reinterpret_cast<void*>(scanner), &page, sizeof(page)) &&
                     !(page.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
          ++i)
         Sleep(100);
@@ -1270,8 +1290,16 @@ static void StartHooks() {}   // the standalone exe is not inside a game
 void FrostServerInit() {
     InitPaths();
     Log("=============== FrostServer %s starting ===============", FROSTMOD_VERSION);
-    ensureConfig();
-    LoadConfig();
+    {
+        // Servers started together from one folder share frostserver.yaml: one writes it at a time.
+        std::string name = "Local\\FrostServerConfig-";
+        for (const char* p = g_configPath; *p; ++p) name += (*p == '\\') ? '/' : (char)tolower((unsigned char)*p);
+        HANDLE m = CreateMutexA(nullptr, FALSE, name.c_str());
+        if (m) WaitForSingleObject(m, 10000);
+        ensureConfig();
+        LoadConfig();
+        if (m) { ReleaseMutex(m); CloseHandle(m); }
+    }
     LoadProtection();
     StartHttpServer();
     StartHooks();
@@ -1286,8 +1314,9 @@ void FrostServerInit() {
 #ifdef FROSTSERVER_SHIM
 // dinput8.dll (setupfix.cpp) runs this on its own thread in a -dedicated mxbikes.exe: the stock
 // dedicated server never loads plugins, so this is how all of FrostServer gets in.
-void FrostServerShimMain(HMODULE self) {
+void FrostServerShimMain(HMODULE self, int gamePort) {
     g_selfModule = self;
+    g_gamePort = gamePort;
     FrostServerInit();
 }
 #elif !defined(FROSTSERVER_EXE)

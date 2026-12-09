@@ -143,10 +143,12 @@ outside what any game-side guard can fix. Together, they are about 22% of report
 ## FrostServer (dedicated servers)
 
 **FrostServer** is FrostMod's server-side companion — a separate deliverable for
-people who run an MX Bikes **dedicated server**. Drop `frostserver.dlo` into the
-server's `plugins` folder and it publishes, over a tiny read-only HTTP API, the
-track the server is currently running and a mxb-mods.com link to download it (you
-set the per-track links in `frostserver.yaml`). A FrostMod client can then fetch
+people who run an MX Bikes **dedicated server**. Copy `dinput8.dll` next to the
+server's `mxbikes.exe` (a dedicated server never loads `plugins\*.dlo`) and it runs
+FrostServer's server fixes, each with an on/off key in `frostserver.yaml`, and a tiny
+read-only HTTP API: the server's declared physics profile, and the track it is running
+with a mxb-mods.com link to download it (you set the per-track links in
+`frostserver.yaml`). The API answers this PC only until you set `api_bind: '0.0.0.0'`. A FrostMod client can then fetch
 that link and install the track — via the
 [MXB App](https://github.com/Frostn1/mxb-app) — so players join without hunting
 the map down and restarting the game.

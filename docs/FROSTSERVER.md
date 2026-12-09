@@ -34,15 +34,16 @@ from its own folder on every start, so FrostServer ships as that file:
 
 On a `-dedicated` start it runs all of FrostServer: `frostserver.yaml` (written beside it on
 the first start), the HTTP API and every fix below, each with its own key in that file. Its log
-is `setupfix.log` beside it, rewritten on each start. In a normal game, without `-dedicated`,
+is `setupfix-<game port>.log` beside it (`setupfix-54210.log` for `-dedicated 54210`),
+rewritten on each start. In a normal game, without `-dedicated`,
 it only passes DirectInput through to Windows' own copy: no config is written and no port is
 opened, so players see no change. Delete the file to undo.
 
-The first lines of `setupfix.log` show what went in:
+The first lines of the log show what went in:
 
 ```
 [config] fixes: setup_guard=1 rejoin_fix=1 crash_guards=1 fair_send=1 (ticks 9) physics=''
-[http] listening on 0.0.0.0:54210  (...)
+[http] listening on 127.0.0.1:54210  (...)
 [setup] on (beta21g): ...
 [rejoin] on (beta21g): ...
 [guard] on (beta21g): ...
@@ -74,7 +75,9 @@ restart the server (or the `.exe`) to pick up changes.
 
 ```yaml
 # frostserver v1
-port: 54210          # TCP port for the HTTP API; clients reach <server-ip>:<port>
+http: true           # false: no HTTP API at all
+api_bind: '127.0.0.1' # who can reach the API; '0.0.0.0' opens it to players
+# port: 54210        # the API's TCP port; unset = the server's own game port
 name: 'My MX Server' # optional friendly name reported in /frostserver/info
 
 fair_send: true      # keep distant riders from going invisible; see below
@@ -93,8 +96,19 @@ maps:
   'Some MX Track': https://mxb-mods.com/some-mx-track/
 ```
 
-- **`port`** — the API port. Clients reach the server at `http://<server-ip>:<port>`.
-  Make sure it's open in the server's firewall / forwarded, like the game port.
+- **`api_bind`** — who can reach the API. The default `'127.0.0.1'` answers this PC only,
+  so a new install opens nothing to the internet. Set `'0.0.0.0'` to let players reach it
+  at `http://<server-ip>:<port>` (FrostMod's announcements and map links need that), and
+  open the port in the firewall like the game port. `'0.0.0.0:54210'` also pins the port.
+- **`http`** — `false` turns the API off; the fixes still run.
+- **`port`** — the API's TCP port when `api_bind` gives none. Unset (the default), it is the
+  server's own game port: `-dedicated 54210` answers on TCP 54210, `-dedicated 54211` on
+  54211. So several servers started from one folder, sharing one `dinput8.dll` and one
+  `frostserver.yaml`, each get their own. If that port is taken anyway, the server takes the
+  next free one and its log says so (`[http] port 54210 is taken (another server in this
+  folder?), using 54211`). A port pinned in `api_bind` is used exactly; if it is taken, that
+  server's API stays off and its log says why. Each server keeps its own log and counters,
+  named by its game port. The plugin's default is 54210.
 - **`name`** — cosmetic; echoed back in `/frostserver/info`.
 - **`fair_send`** / **`fair_send_ticks`** — see
   [Keeping distant riders visible](#keeping-distant-riders-visible). On by default.
@@ -133,7 +147,7 @@ Nothing to do. Install `dinput8.dll` as above and it is on.
 **Only the server needs it.** Players install nothing, change nothing, and do not
 need FrostMod for this to help them. The packets reaching them are simply better.
 
-Watch `setupfix.log` for the two lines that matter:
+Watch the server's log (`setupfix-<game port>.log`) for the two lines that matter:
 
 ```
 [fairsend] on: a rider silent for 9 ticks goes to the front of the next packet (their game gives up at 10)
@@ -161,7 +175,8 @@ bumping nearby riders more often. There is no reason to change it.
 
 Existing configs keep working without these keys and get the defaults. The config
 version was deliberately **not** bumped, because a bump rewrites the file and would
-put your `maps` list in a `.bak`.
+put your `maps` list in a `.bak`. A file is only ever rewritten when its first line names
+an older version: one saved with a BOM, or with a first line of your own, is read as it is.
 
 ### Limits, so nobody is surprised
 
@@ -218,7 +233,7 @@ the server. Any other setting out of range, or a tyre size past a list the serve
 still gets the game's ban. It only switches on when the game's code matches beta21f exactly; on
 any other build it logs that it was not applied and changes nothing.
 
-It comes with `dinput8.dll` (see [How it loads](#how-it-loads)); `setupfix.log` says
+It comes with `dinput8.dll` (see [How it loads](#how-it-loads)); the log says
 `[setup] on (<build>): ...`. `setup_guard: true` is the default (`false` runs the setup check
 exactly as PiBoSo ships it). FrostMod has the same fix for players who host from the game,
 where plugins do load (`setupguard=0` turns it off there).
@@ -388,7 +403,8 @@ server started, `total` since FrostServer first ran in this folder (`since`, uni
   {"id":"rider-info","name":"Host crash when someone joins (+0x7A860)","on":true,"session":0,"total":2,"unit":"crashes stopped"}]}
 ```
 
-Lifetime totals live in `frostserver-protection.json` beside the log.
+Lifetime totals live beside the log, in `frostserver-protection-<game port>.json` (the plugin:
+`frostserver-protection.json`).
 
 ### `GET /health`
 

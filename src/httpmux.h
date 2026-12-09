@@ -147,4 +147,28 @@ inline void Serve(SOCKET listen, const std::atomic<bool>& running, const Handler
     for (Conn& c : conns) closesocket(c.s);
 }
 
+// A listening socket on host:port. Exclusive: with SO_REUSEADDR Windows lets a second process
+// bind the same port without an error, and the two split the requests. When the port is taken
+// and not `pinned`, the next free one up to port+15 is used, for several servers started from
+// one folder. *bound gets the port, or the WSA error when it returns INVALID_SOCKET.
+inline SOCKET Listen(const char* host, int port, bool pinned, int* bound) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) { *bound = WSAGetLastError(); return INVALID_SOCKET; }
+    BOOL yes = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&yes, sizeof(yes));
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    inet_pton(AF_INET, host, &addr.sin_addr);
+    for (int p = port;; ++p) {
+        addr.sin_port = htons((u_short)p);
+        if (bind(s, (sockaddr*)&addr, sizeof(addr)) == 0 && listen(s, 8) == 0) { *bound = p; return s; }
+        const int err = WSAGetLastError();
+        if (pinned || err != WSAEADDRINUSE || p >= port + 15 || p >= 65535) {
+            closesocket(s);
+            *bound = err;
+            return INVALID_SOCKET;
+        }
+    }
+}
+
 } // namespace httpmux

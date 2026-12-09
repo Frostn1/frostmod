@@ -23,6 +23,8 @@
 #include <deque>
 #include <vector>
 #include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <functional>
 #include <mutex>
 #include <atomic>
@@ -57,6 +59,7 @@
 #include "masterlist.h"
 #include "serverfilter.h"
 #include "session.h"
+#include "paintsync.h" // paint sync when MXB App is not running
 #include "standalone.h" // gi.dlo: the game integration on its own, without MXB App
 #include "sessionlog.h"
 #include "gamefeed.h"  // the Game SDK feed MXB App reads (raw plugin payloads)
@@ -230,6 +233,10 @@ static void SessionClear() {
 #include <Xinput.h>     // XINPUT_STATE (the camera's right-stick look; xinput is loaded at run time)
 #include "hangwatch.h"  // a stack in the log when the game stops presenting frames
 #include <tlhelp32.h>   // the hang report walks the game's threads
+#include <bcrypt.h>     // paint sync: the install key
+#pragma comment(lib, "bcrypt.lib")
+#include <shlobj.h>      // paint sync: SHCreateDirectoryExA for a received paint's folder
+#pragma comment(lib, "shell32.lib")
 
 using hookutil::AllocNear;
 using hookutil::GetExecRange;
@@ -6548,6 +6555,274 @@ static void MsgFeedStop(bool canBlock) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// paint sync without MXB App (src/paintsync.h has the rules)
+//
+// When MXB App is running it does paint sync and tells us to refresh, so this stays out of the
+// way: checked before every join, and a rider who starts the app mid-session leaves the room
+// here so the app's join is the only one. Driven by EventInit / EventDeinit, so only the copy the
+// game calls (never the session-only one) runs it.
+// ---------------------------------------------------------------------------
+static std::mutex              g_psMutex;
+static std::condition_variable g_psWake;
+static std::string             g_psServer, g_psRider, g_psBike;   // "" server: not on one
+static bool                    g_psQuit = false;
+static std::thread             g_psThread;
+
+static constexpr int kPsHeartbeatS = 60;   // the join is the heartbeat and how newcomers are found
+
+// Where the control plane is. A constant in what riders run: a host that could be pointed
+// elsewhere could write files into their mods folder. Dev builds can aim at `wrangler dev`.
+static std::wstring PsBaseUrl() {
+#ifdef FROSTMOD_DEV_CONTROL_PLANE
+    wchar_t env[256];
+    if (GetEnvironmentVariableW(L"MXB_CONTROL_PLANE", env, _countof(env)) > 0) return env;
+#endif
+    return L"https://api.mxbsecure.com";
+}
+
+// One call to the control plane. Returns the status (0: no answer) and fills `out`.
+static DWORD PsHttp(const wchar_t* method, const std::string& path, const std::string& key,
+                    const std::string& contentType, const std::string& body, std::string& out) {
+    out.clear();
+    const std::wstring base = PsBaseUrl();
+    URL_COMPONENTS u = {sizeof(u)};
+    wchar_t host[128] = {0};
+    u.lpszHostName = host;
+    u.dwHostNameLength = _countof(host);
+    if (!WinHttpCrackUrl(base.c_str(), 0, 0, &u)) return 0;
+    const std::wstring wpath(path.begin(), path.end());   // ASCII: routes and hex hashes only
+    std::wstring headers = L"X-Install-Key: " + std::wstring(key.begin(), key.end()) + L"\r\n";
+    if (!contentType.empty()) headers += L"Content-Type: " + std::wstring(contentType.begin(), contentType.end()) + L"\r\n";
+
+    DWORD code = 0;
+    HINTERNET hSes = WinHttpOpen(L"GameIntegration", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSes) return 0;
+    WinHttpSetTimeouts(hSes, 5000, 5000, 30000, 60000);   // a paint can be tens of MB
+    if (HINTERNET hCon = WinHttpConnect(hSes, host, u.nPort, 0)) {
+        const DWORD flags = u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+        if (HINTERNET hReq = WinHttpOpenRequest(hCon, method, wpath.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                                WINHTTP_DEFAULT_ACCEPT_TYPES, flags)) {
+            if (WinHttpSendRequest(hReq, headers.c_str(), (DWORD)-1, (LPVOID)body.data(), (DWORD)body.size(),
+                                   (DWORD)body.size(), 0) &&
+                WinHttpReceiveResponse(hReq, nullptr)) {
+                DWORD sz = sizeof(code);
+                WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
+                for (;;) {
+                    DWORD avail = 0;
+                    if (!WinHttpQueryDataAvailable(hReq, &avail) || avail == 0) break;
+                    if (out.size() + avail > frostmod::paintsync::kMaxPaintBytes) { code = 0; break; }
+                    std::string chunk(avail, '\0');
+                    DWORD got = 0;
+                    if (!WinHttpReadData(hReq, &chunk[0], avail, &got) || got == 0) break;
+                    out.append(chunk.data(), got);
+                }
+            }
+            WinHttpCloseHandle(hReq);
+        }
+        WinHttpCloseHandle(hCon);
+    }
+    WinHttpCloseHandle(hSes);
+    return code;
+}
+
+static bool PsReadFile(const std::string& path, std::string& out) {
+    out.clear();
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") != 0 || !f) return false;
+    char buf[64 * 1024];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
+    fclose(f);
+    return true;
+}
+
+// Written beside and moved over, so a game reading the folder never sees half a paint.
+static bool PsWriteFile(const std::string& path, const std::string& bytes) {
+    const std::string tmp = path + ".gi-part";
+    FILE* f = nullptr;
+    if (fopen_s(&f, tmp.c_str(), "wb") != 0 || !f) return false;
+    const bool ok = fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    fclose(f);
+    if (ok && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileA(tmp.c_str());
+    return false;
+}
+
+static std::string PsSha(const std::string& bytes) {
+    frostmod::Sha256 h;
+    h.Init();
+    h.Update(bytes.data(), bytes.size());
+    unsigned char d[32];
+    h.Final(d);
+    static const char hex[] = "0123456789abcdef";
+    std::string out(64, '0');
+    for (int i = 0; i < 32; ++i) { out[i * 2] = hex[d[i] >> 4]; out[i * 2 + 1] = hex[d[i] & 15]; }
+    return out;
+}
+
+static bool PsAppRunning() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe = {sizeof(pe)};
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = _wcsicmp(pe.szExeFile, L"MXB App.exe") == 0;
+    CloseHandle(snap);
+    return found;
+}
+
+static std::string PsDataDir() {
+    std::string dir = g_logPath;
+    const size_t s = dir.find_last_of("\\/");
+    return s == std::string::npos ? std::string() : dir.substr(0, s + 1);
+}
+
+// This install's key, made once and kept beside the log. "" if it can be neither read nor made.
+static std::string PsInstallKey() {
+    const std::string path = PsDataDir() + "gi_install.key";
+    std::string key;
+    if (PsReadFile(path, key)) {
+        while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' ')) key.pop_back();
+        if (frostmod::paintsync::IsInstallKey(key)) return key;
+    }
+    unsigned char r[16];
+    if (BCryptGenRandom(nullptr, r, sizeof(r), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return "";
+    key = frostmod::paintsync::FormatInstallKey(r);
+    return PsWriteFile(path, key) ? key : "";
+}
+
+// The bike paints this rider wears that exist as loose files, hashed. `sources` maps each hash
+// to its file for the upload.
+static std::vector<frostmod::paintsync::Paint> PsLook(const std::string& bike,
+                                                       std::map<std::string, std::string>& sources) {
+    namespace ps = frostmod::paintsync;
+    std::vector<ps::Paint> look;
+    std::string save = g_savePath;
+    if (!save.empty() && save.back() != '\\') save += '\\';
+    std::string global, profileIni;
+    if (save.empty() || !PsReadFile(save + "global.ini", global)) return look;
+    const std::string profile = stance::IniValue(global, "", "lastprofile");
+    if (profile.empty() || !PsReadFile(save + "profiles\\" + profile + "\\profile.ini", profileIni)) return look;
+    for (const auto& [bikeId, name] : ps::BikePaints(profileIni, bike)) {
+        const std::string rel = ps::BikePaintRel(bikeId, name);
+        const std::string local = ps::SafeRelDest(rel);
+        const std::string file = std::string(g_modsPath) + "\\" + local;
+        std::string bytes;
+        if (local.empty() || !PsReadFile(file, bytes) || bytes.empty() || bytes.size() > ps::kMaxPaintBytes) continue;
+        ps::Paint p{bikeId, name + ".pnt", PsSha(bytes), rel, bytes.size()};
+        sources[p.sha256] = file;
+        look.push_back(p);
+    }
+    return look;
+}
+
+// Fetch the paints this machine lacks. Returns how many were written.
+static int PsFetch(const std::string& key, const std::vector<frostmod::paintsync::Paint>& theirs) {
+    namespace ps = frostmod::paintsync;
+    const std::string manifestPath = PsDataDir() + "gi_paints.txt";
+    std::string text;
+    PsReadFile(manifestPath, text);
+    std::map<std::string, std::string> ours = ps::ParseManifest(text);
+    std::set<std::string> seen;   // two riders, one file name: the first one's variant
+    int written = 0;
+    for (const ps::Paint& p : theirs) {
+        const std::string rel = ps::SafeRelDest(p.relDest);
+        if (rel.empty() || !seen.insert(rel).second) continue;
+        const std::string file = std::string(g_modsPath) + "\\" + rel;
+        std::string disk;
+        const bool exists = PsReadFile(file, disk);
+        const auto mine = ours.find(p.relDest);
+        const ps::Action a = ps::Decide(exists, exists ? PsSha(disk) : "", mine == ours.end() ? "" : mine->second, p.sha256);
+        if (a == ps::Action::KeepYours) { Log("[paintsync] %s is your own file - left as it is", p.relDest.c_str()); continue; }
+        if (a == ps::Action::Have) continue;
+        std::string bytes;
+        const DWORD code = PsHttp(L"GET", "/v1/paints/" + p.sha256, key, "", "", bytes);
+        if (code != 200 || PsSha(bytes) != p.sha256) {
+            Log("[paintsync] %s: not fetched (%lu)", p.relDest.c_str(), code);
+            continue;
+        }
+        const std::string dir = file.substr(0, file.find_last_of('\\'));
+        SHCreateDirectoryExA(nullptr, dir.c_str(), nullptr);
+        if (!PsWriteFile(file, bytes)) { Log("[paintsync] %s: could not write", file.c_str()); continue; }
+        ours[p.relDest] = p.sha256;
+        ++written;
+        Log("[paintsync] got %s (%zu bytes)", p.relDest.c_str(), bytes.size());
+    }
+    if (written) PsWriteFile(manifestPath, ps::FormatManifest(ours));
+    return written;
+}
+
+static void PsLeave(const std::string& key, const std::string& room) {
+    std::string out;
+    const DWORD code = PsHttp(L"POST", "/v1/paintsync/leave", key, "application/json",
+                              "{\"server\":\"" + servermsg::JsonEscape(room) + "\"}", out);
+    Log("[paintsync] left %s (%lu)", room.c_str(), code);
+}
+
+static void PaintSyncThread() {
+    namespace ps = frostmod::paintsync;
+    std::string key, room;   // room: the key the control plane gave the last join, "" if none
+    bool appLogged = false;
+    for (;;) {
+        std::string server, rider, bike;
+        {
+            std::unique_lock<std::mutex> lk(g_psMutex);
+            if (g_psQuit) break;
+            server = g_psServer; rider = g_psRider; bike = g_psBike;
+        }
+        const bool app = !server.empty() && PsAppRunning();
+        if (app && !appLogged) Log("[paintsync] MXB App is running - it does paint sync, not the game integration");
+        appLogged = app;
+        if (!room.empty() && (server.empty() || app)) { PsLeave(key, room); room.clear(); }
+        if (!server.empty() && !app && g_modsPath[0]) {
+            if (key.empty()) key = PsInstallKey();
+            std::map<std::string, std::string> sources;
+            const std::vector<ps::Paint> look = PsLook(bike, sources);
+            std::string out;
+            const DWORD code = PsHttp(L"POST", "/v1/paintsync/join", key, "application/json",
+                                      ps::JoinBody(server, rider, look), out);
+            ps::Joined j;
+            if (code != 200 || !ps::ParseJoined(out, j)) {
+                Log("[paintsync] join refused (%lu): %.200s", code, out.c_str());
+            } else {
+                if (room.empty()) Log("[paintsync] in %s wearing %zu paint(s); %zu rider paint(s) here", j.server.c_str(), look.size(), j.theirs.size());
+                room = j.server;
+                for (const std::string& sha : j.missing) {
+                    std::string bytes, reply;
+                    const auto src = sources.find(sha);
+                    if (src == sources.end() || !PsReadFile(src->second, bytes) || PsSha(bytes) != sha) continue;
+                    const DWORD put = PsHttp(L"PUT", "/v1/paintsync/paints/" + sha, key, "application/octet-stream", bytes, reply);
+                    Log("[paintsync] uploaded %s (%lu)", src->second.c_str(), put);
+                }
+                if (PsFetch(key, j.theirs) > 0) EnqueueGameThreadTask([] { RequestPaintRefresh(); });
+            }
+        }
+        std::unique_lock<std::mutex> lk(g_psMutex);
+        g_psWake.wait_for(lk, std::chrono::seconds(kPsHeartbeatS),
+                          [&] { return g_psQuit || g_psServer != server; });
+    }
+    if (!room.empty()) PsLeave(key, room);
+}
+
+// The game opened (server non-empty) or closed (empty) an event.
+static void PaintSyncSession(const char* server, const char* rider, const char* bike) {
+    if (g_sessionOnly || g_game != &GAME_MXB) return;
+    std::lock_guard<std::mutex> lk(g_psMutex);
+    g_psServer = server; g_psRider = rider; g_psBike = bike;
+    if (!g_psThread.joinable() && server[0] && !g_psQuit) g_psThread = std::thread(PaintSyncThread);
+    g_psWake.notify_all();
+}
+
+static void PaintSyncStop(bool canBlock) {
+    { std::lock_guard<std::mutex> lk(g_psMutex); g_psQuit = true; }
+    g_psWake.notify_all();
+    if (!g_psThread.joinable()) return;
+    if (canBlock) g_psThread.join();
+    else g_psThread.detach();
+}
+
 // One icon, as filled cells of an 8x8 grid, in whatever colour is current.
 static void DrawIconGL(int idx, float x, float y, float px) {
     size_t n = 0;
@@ -12420,6 +12695,7 @@ static void PinSelf() {
 // ---- teardown (src/unload.h has the order and why) -------------------------------------------
 static void TdStopThreads(bool canBlock) {
     MsgFeedStop(canBlock);   // no-op in the plugin copy, which never started one
+    PaintSyncStop(canBlock);
     HangWatchStop(canBlock);
     MdStop(canBlock);
     if (g_nvThread && canBlock) {
@@ -12828,6 +13104,7 @@ __declspec(dllexport) void EventInit(void* _pData, int _iDataSize) {
         frostmod::session::SetField(block->riderName, rider);
         frostmod::session::EndWrite(*block);
     }
+    PaintSyncSession(server, rider, bike);
     Log("[session] rider='%s' server='%s' track='%s' guid=%s",
         rider, server[0] ? server : "<none in this title's event>", track,
         guid[0] ? "yes" : "no");
@@ -12846,6 +13123,7 @@ __declspec(dllexport) void EventDeinit() {
     g_feed.EventDeinit();
     Log("[session] event closed");
     frostmod::crash::Note("event closed");
+    PaintSyncSession("", "", "");
     {
         auto& ctx = frostmod::crash::TheContext();
         ctx.SetTrack(""); ctx.SetServer("");

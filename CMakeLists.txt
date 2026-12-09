@@ -139,6 +139,12 @@ target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxg
 # Be explicit about MinHook's headers in case the target doesn't export them.
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(frostmod PROPERTIES OUTPUT_NAME "frostmod" PREFIX "")
+# Paint sync talks to api.mxbsecure.com only. ON lets MXB_CONTROL_PLANE point it at a
+# `wrangler dev` for a test rig; never for a build anyone is handed.
+option(FROSTMOD_DEV_CONTROL_PLANE "Honour MXB_CONTROL_PLANE (test rigs only)" OFF)
+if(FROSTMOD_DEV_CONTROL_PLANE)
+    target_compile_definitions(frostmod PRIVATE FROSTMOD_DEV_CONTROL_PLANE)
+endif()
 
 option(FROSTMOD_FIXES "Build frostmod_fixes.dlo (crash guards only)" ON)
 if(FROSTMOD_FIXES)
@@ -276,6 +282,8 @@ add_executable(session_test tests/session_test.cpp)
 add_test(NAME session COMMAND session_test)
 add_executable(standalone_test tests/standalone_test.cpp)
 add_test(NAME standalone COMMAND standalone_test)
+add_executable(paintsync_test tests/paintsync_test.cpp)
+add_test(NAME paintsync COMMAND paintsync_test)
 add_executable(sessionlog_test tests/sessionlog_test.cpp)
 add_test(NAME sessionlog COMMAND sessionlog_test)
 

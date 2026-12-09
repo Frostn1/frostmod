@@ -52,6 +52,7 @@
 #include "antifreeze.h"
 #include "physprofile.h" // the physics profile a server declares, and proving we applied it
 #include "barhold.h"     // the bars no longer fall to full lock at walking pace
+#include "wetgrip.h"     // a wet track is slippery: wet ground, the line and puddles as grip
 #include "aussie.h"     // aussiemode=1: other riders' collision bodies on the Beta 20 spring
 #include "servermsg.h" // rider-visibility patch: the numbers and the arithmetic
 #include "trainer.h"
@@ -7161,6 +7162,52 @@ static int              g_physRun   = 0;
 static HANDLE           g_physWake   = nullptr;         // that second datagram: ask now
 static HANDLE           g_physThread = nullptr;
 
+// Wet grip (wetgrip.h). The stub is written the first time a profile lists it and taken out
+// when we leave; the weather the server declared is read by the physics thread every step.
+static std::atomic<double> g_wgWet{0}, g_wgPuddles{0};
+static uintptr_t g_wgSite = 0;
+static uint8_t*  g_wgPage = nullptr;
+static const uint8_t* g_wgSlots = nullptr;
+static std::atomic<bool> g_wgOn{false};
+
+static float WgFactor(uint8_t*, uint8_t* wheel, float factor) {
+    const wetgrip::Weather w{g_wgWet.load(std::memory_order_relaxed), g_wgPuddles.load(std::memory_order_relaxed)};
+    const float* p = reinterpret_cast<const float*>(wheel + wetgrip::kPoint);
+    const double dug = wetgrip::Dug(g_wgSlots, p[0], p[2]);
+    return static_cast<float>(factor * wetgrip::Grip(w, wetgrip::Field<int>(wheel, wetgrip::kMaterial), dug));
+}
+
+static std::string WgSet(bool on, const wetgrip::Weather& w) {
+    g_wgWet.store(w.wet); g_wgPuddles.store(w.puddles);
+    if (on && !g_wgPage && g_game == &GAME_MXB) {
+        const uintptr_t site = Code(wetgrip::kRvaSite);
+        wetgrip::Plan plan;
+        uint8_t* page = site ? static_cast<uint8_t*>(AllocNear(site, wetgrip::kStubLen, PAGE_READWRITE)) : nullptr;
+        if (!site || !CodeMatches(wetgrip::kRvaSite, wetgrip::kCheck, wetgrip::kCheckLen) || !page ||
+            !wetgrip::MakePlan(site, reinterpret_cast<uintptr_t>(page), reinterpret_cast<uint64_t>(&WgFactor), &plan)) {
+            if (page) VirtualFree(page, 0, MEM_RELEASE);
+            Log("[physics] wetgrip not applied: the tyre slip code is not beta21g's (game updated?)");
+        } else {
+            DWORD old = 0;
+            memcpy(page, plan.stub, plan.used);
+            VirtualProtect(page, wetgrip::kStubLen, PAGE_EXECUTE_READ, &old);
+            FlushInstructionCache(GetCurrentProcess(), page, plan.used);
+            g_wgSlots = reinterpret_cast<const uint8_t*>(site - wetgrip::kRvaSite + mxb::RVA_TRACK_SLOTS);
+            g_wgPage = page;
+            g_wgSite = site;
+        }
+    }
+    if (g_wgPage && on != g_wgOn) {
+        wetgrip::Plan plan;
+        wetgrip::MakePlan(g_wgSite, reinterpret_cast<uintptr_t>(g_wgPage), reinterpret_cast<uint64_t>(&WgFactor), &plan);
+        if (AuWrite(g_wgSite, on ? plan.site : wetgrip::kCheck, wetgrip::kSiteLen)) g_wgOn = on;
+    }
+    if (!g_wgOn) return "";
+    char live[16];
+    snprintf(live, sizeof live, "wetgrip=%02x", *reinterpret_cast<const uint8_t*>(g_wgSite));
+    return live;
+}
+
 // The bar hold (barhold.h). Hooked the first time a profile lists it, then switched on and off
 // as the player moves between servers. Returns what a server can check: the first byte of the
 // game's steering function as it reads now, which is ours only while the hook is in.
@@ -7229,12 +7276,13 @@ static DWORD WINAPI PhysThread(LPVOID) {
             if (on) Log("[physics] left the server: profile '%s' off, stock physics.", on->name);
             on = nullptr;
             BhSet(false);
+            WgSet(false, {});
         }
         if (!ip || fails >= kMsgMaxFail) continue;
 
-        std::string profile, nonce;
+        std::string profile, nonce, declared;
         if (!physprofile::ParseChallenge(MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), port), L"/frostserver/physics/challenge"),
-                                         &profile, &nonce)) {
+                                         &profile, &nonce, &declared)) {
             // No FrostServer, or one that declares no profile. Once a profile is on, a missed
             // answer changes nothing: it stays until we leave.
             if (!on) ++fails;
@@ -7248,8 +7296,16 @@ static DWORD WINAPI PhysThread(LPVOID) {
             continue;
         }
         // Fixes go on and off here: on for the ids the profile lists, off for every other one,
-        // each appending "id=<bytes read back from the patched code>" to `live`.
-        const std::string live = BhSet(strstr(p->fixes, "barhold=") != nullptr);
+        // each appending "id=<bytes read back from the patched code>" to `live`, in the order
+        // kProfiles lists them. The weather is proven as we read it, so a value we parsed
+        // differently proves something else.
+        const bool wet = strstr(p->fixes, "wetgrip=") != nullptr;
+        wetgrip::Weather weather;
+        if (wet && sscanf(declared.c_str(), "wet=%lf puddles=%lf", &weather.wet, &weather.puddles) != 2) weather = {};
+        std::string fixes = BhSet(strstr(p->fixes, "barhold=") != nullptr);
+        const std::string wg = WgSet(wet, weather);
+        if (!wg.empty()) fixes += (fixes.empty() ? "" : " ") + wg;
+        const std::string live = physprofile::Live(fixes, wet ? wetgrip::Declared(weather) : "");
         if (p != on) {
             on = p;
             Log("[physics] this server runs physics profile '%s': applied (fixes: %s).", p->name,
@@ -12443,6 +12499,7 @@ static void TdRevertPatches(bool) {
     guards::RevertLookupGuard(); // 48 sites that jump into stubs that jump back into the game
     AfRevert();             // points at our cell, not our code, but the game gets its bytes back
     AuRevert();             // same shape as antifreeze
+    WgSet(false, {});       // the slip function's jump into the wet-grip stub
     guards::RevertMapGuard(); // two calls into stubs that jump into this dll
     guards::RevertShockGuard(); // one call into a stub that jumps back into the game
     SwapNetEvent(false);    // the game's net-event pointer
@@ -12878,6 +12935,13 @@ __declspec(dllexport) void RunInit(void* _pData, int _iDataSize) {
     if (g_standDown.load()) return;
     g_feed.RunInit(_pData, _iDataSize);
     if (!g_sessionOnly) LtReset(false);   // on track again: no lap until the line; last/best stay
+}
+// For Spectra, so it draws the wet track our tyres ride: the wet= and puddles= this server
+// declared (wetgrip.h), each 0..1. 0 when no wet track is applied.
+__declspec(dllexport) int FrostWetTrack(float* wet, float* puddles) {
+    if (!g_wgOn.load()) return 0;
+    *wet = static_cast<float>(g_wgWet.load()), *puddles = static_cast<float>(g_wgPuddles.load());
+    return 1;
 }
 __declspec(dllexport) void RunDeinit()  { g_simRunning.store(false); if (!g_standDown.load()) g_feed.RunDeinit(); }
 __declspec(dllexport) void RunStart()   { g_simRunning.store(true);  if (!g_standDown.load()) g_feed.RunStart(); }

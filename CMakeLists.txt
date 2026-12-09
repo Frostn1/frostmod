@@ -549,6 +549,9 @@ add_test(NAME physprofile COMMAND physprofile_test)
 # barhold.h: the one physics fix a profile can list, as arithmetic on a bike's fields.
 add_executable(barhold_test tests/barhold_test.cpp)
 add_test(NAME barhold COMMAND barhold_test)
+# wetgrip.h: wet ground, the line and puddles as grip, and the stub into the slip function.
+add_executable(wetgrip_test tests/wetgrip_test.cpp)
+add_test(NAME wetgrip COMMAND wetgrip_test)
 
 # --- frostmod.exe --update trust (security report A13) ----------------------------
 # https on GitHub's release hosts only, and a Creste LLC Authenticode signature before the swap.

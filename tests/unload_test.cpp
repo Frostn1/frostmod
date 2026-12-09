@@ -184,15 +184,16 @@ static void TestInventory() {
     // Hand-written code patches: the antifreeze displacement, the Aussie-mode spring sites, the tyre-fallback
     // spans (bike list and trainer), the map-guard calls and the shock-guard call. Each VirtualProtect is one of these (apply,
     // verify-revert, revert) - a new one is a new patch that needs a revert in TdRevertPatches.
-    CHECK(Count(fm, "VirtualProtect(") == 27,
-          "VirtualProtect is called %d times (27 known: antifreeze 6, aussie 3, tyre fallback 4, lookup guard 2, "
-          "trainer tyre fallback 4, "
+    CHECK(Count(fm, "VirtualProtect(") == 28,
+          "VirtualProtect is called %d times (28 known: antifreeze 6, aussie 3, tyre fallback 4, lookup guard 2, "
+          "trainer tyre fallback 4, wet grip 1, "
           "map guard 4, shock guard 4); a new code "
           "patch must be reverted in TdRevertPatches - then update this count", Count(fm, "VirtualProtect("));
     const std::string patches = Body(fm, "static void TdRevertPatches(");
     CHECK(Has(patches, "guards::RevertTyreFallback()"), "teardown reverts the tyre fallback span");
     CHECK(Has(patches, "AfRevert()"), "teardown reverts the antifreeze displacement");
     CHECK(Has(patches, "AuRevert()"), "teardown reverts the Aussie-mode spring sites");
+    CHECK(Has(patches, "WgSet(false"), "teardown takes the wet-grip jump out of the slip function");
     CHECK(Has(patches, "guards::RevertMapGuard()"), "teardown reverts the map-guard calls");
     CHECK(Has(patches, "guards::RevertShockGuard()"), "teardown reverts the shock-guard call");
 

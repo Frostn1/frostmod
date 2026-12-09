@@ -23,6 +23,7 @@
 #include "hookutil.h"
 #include "lookupguard.h"
 #include "setupguard.h"
+#include "replayguard.h"
 
 namespace guards {
 
@@ -45,6 +46,7 @@ std::atomic<bool> wakeguard_on{true};
 std::atomic<bool> listboxguard_on{true};
 std::atomic<bool> ptr64fix_on{true};
 std::atomic<bool> riderinfoguard_on{true};
+std::atomic<bool> replayguard_on{true};
 std::atomic<bool> setupguard_on{true};
 std::atomic<bool> mipmapguard_on{true};
 std::atomic<bool> eventcfgguard_on{true};
@@ -1695,6 +1697,58 @@ static void InstallSetupBanGuard() {
         "client the game's own answer stands.", (unsigned long long)kRvaValidator);
 }
 
+// ---- +0x12CD79: a replay seek that reads past its recording (replayguard.h) ------------
+using ReplaySeekFn = int (*)(int replay, int frame, int* out);
+static ReplaySeekFn           g_origReplaySeek = nullptr;
+static uintptr_t              g_rsLo = 0, g_rsHi = 0;   // the decoder: the only faults we answer
+static uint8_t**              g_rsTable = nullptr;      // decoded from the seek's own lea, never from an RVA
+static std::atomic<uint32_t>  g_rsCaught{0};
+
+static int hkReplaySeek(int replay, int frame, int* out) {
+    uintptr_t at = 0;
+    const int rc = replayguard::CallCatching(g_origReplaySeek, replay, frame, out, g_rsLo, g_rsHi, &at);
+    if (!at) return rc;
+    // The fault came from inside the decoder, so the seek's own checks passed and the slot
+    // holds a replay. Put it back where the last good seek left it.
+    replayguard::Rewind(g_rsTable[replay - 1]);
+    const uint32_t n = g_rsCaught.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        Log("[replay] seeking replay %d to frame %d read past the recording at +0x%llX - the "
+            "crash at mxbikes.exe+0x12CD79. The replay stays where it was and the seek answered "
+            "\"no such frame\". %u so far.", replay, frame, (unsigned long long)(at - g_base), n);
+        frostmod::crash::Note("replay seek read past its recording at +0x%llX (%u so far)",
+                              (unsigned long long)(at - g_base), n);
+    }
+    ProtCatch(protection::Kind::Replay);
+    return 1;
+}
+
+static void InstallReplayGuard() {
+    using namespace replayguard;
+    if (!SsgMxbOnly("replay")) return;
+    if (!replayguard_on.load()) { Log("[replay] guard off by config (replayguard=0)"); return; }
+    if (g_origReplaySeek || g_unloading.load()) return;
+    const uintptr_t seek = Code(kRvaSeek), lo = Code(kRvaDecodeLo);
+    int32_t disp = 0;
+    if (seek) memcpy(&disp, (const void*)(seek + kSeekLeaAt + 3), sizeof(disp));
+    // The decoder must still run straight on into the seek, as on beta21g, or [lo, seek) would
+    // take in code we know nothing about.
+    if (!seek || !lo || seek - lo != kRvaSeek - kRvaDecodeLo || !CodeMatches(kRvaSeek, kSeekBytes, kSeekLen)) {
+        Log("[replay] guard not applied: the replay seek at +0x%X is not what we expect (game "
+            "updated?). Nothing patched.", kRvaSeek);
+        return;
+    }
+    g_rsLo = lo;
+    g_rsHi = seek;
+    g_rsTable = (uint8_t**)(seek + kSeekLeaAt + 7 + disp);
+    if (!InstallHook((void*)seek, (void*)&hkReplaySeek, (void**)&g_origReplaySeek, "replaySeek(0x12d410)")) {
+        g_origReplaySeek = nullptr;
+        return;
+    }
+    Log("[replay] guard on: a replay seek that reads past its recording answers \"no such frame\" "
+        "instead of the crash at +0x%X / +0x%X.", kRvaFault, kRvaFault2);
+}
+
 static void InstallSessionGuardsImpl() {
     InstallBikeListGuard();
     InstallWakeGuard();
@@ -1705,6 +1759,7 @@ static void InstallSessionGuardsImpl() {
     InstallEventCfgGuard();
     InstallLookupGuard();
     InstallSetupBanGuard();
+    InstallReplayGuard();
 }
 
 // ===========================================================================

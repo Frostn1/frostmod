@@ -7230,7 +7230,19 @@ static DWORD WINAPI PhysThread(LPVOID) {
             on = nullptr;
             BhSet(false);
         }
-        if (!ip || fails >= kMsgMaxFail) continue;
+        if (!ip) {
+            // LOCAL TEST BUILD ONLY: off any server (Testing, offline) the bar hold is on, unless
+            // an empty barhold_off.flag sits next to frostmod.log. Looked at every 15 s.
+            char flag[MAX_PATH] = {0};
+            strcpy_s(flag, g_logPath);
+            if (char* s = strrchr(flag, '\')) { *(s + 1) = 0; strcat_s(flag, "barhold_off.flag"); }
+            static int was = -1;
+            const int now = !BhSet(GetFileAttributesA(flag) == INVALID_FILE_ATTRIBUTES).empty();
+            if (now != was) Log("[physics] local test build: bar hold %s (not on a server)", now ? "ON" : "off");
+            was = now;
+            continue;
+        }
+        if (fails >= kMsgMaxFail) continue;
 
         std::string profile, nonce;
         if (!physprofile::ParseChallenge(MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), port), L"/frostserver/physics/challenge"),

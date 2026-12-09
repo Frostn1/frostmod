@@ -59,6 +59,7 @@ setupguard.kRvaSetupJob            0x1684d0
 nanrecover.kRvaReset               0x1970b0
 setupguard.kRvaValidator           0x198ad0
 riderinfo.kRvaFill                 0x19a850
+barhold.kRvaSteer                  0x19d3e0
 shockguard.kRvaCall                0x1a2f33
 riderinfo.kRvaFn                   0x1b4530
 RVA_TRACK_SLOT_ACCESSOR            0x1bb5b0
@@ -87,6 +88,7 @@ ridercheck.kRvaReadI32             0x2836f0
 fairsend.kRvaWriterInit            0x2837f0
 lookupguard.kNull2Site             0x2903b1
 physprofile.kRvaClientLookup       0x298820
+barhold.kRvaJointTorque            0x2b3490
 serverrejoin.kRvaEntityRemove      0x298ca0
 serverrejoin.kRvaRemoveWalk        0x298cf9
 serverrejoin.kRvaClientLeft        0x2990a0

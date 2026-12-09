@@ -55,6 +55,7 @@ struct Profile {
 };
 inline constexpr Profile kProfiles[] = {
     {"aequa-0", ""},   // no physics fix: FrostMod is there and answers, the bike is stock
+    {"aequa-1", "barhold=e9"},   // the bars hold the stick below 3 m/s (barhold.h)
 };
 
 inline const Profile* Find(std::string_view name) {

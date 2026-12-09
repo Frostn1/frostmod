@@ -57,6 +57,7 @@
 #include "masterlist.h"
 #include "serverfilter.h"
 #include "session.h"
+#include "standalone.h" // gi.dlo: the game integration on its own, without MXB App
 #include "sessionlog.h"
 #include "gamefeed.h"  // the Game SDK feed MXB App reads (raw plugin payloads)
 #include "changefree.h" // bike change: free the old own-vehicle record
@@ -118,6 +119,12 @@ static bool ModuleIsSessionPlugin(HMODULE self) {
     name = name ? name + 1 : path;
     return _stricmp(name, frostmod::session::kSessionPluginFileName) == 0;
 }
+
+// gi.dlo with no MXB App beside it (standalone.h). Its files are plugins\gi\ and plugins\gi.ini,
+// and nothing only the app reads is written: no session block, Game SDK feed, command files,
+// master list or protection log.
+static bool g_standalone = false;
+static bool g_besideApp = false;   // gi.dlo beside MXB App's frostmod.dlo: the app's copy runs
 
 namespace { void Log(const char* fmt, ...); }
 
@@ -360,13 +367,19 @@ void InitLogPath(HMODULE self) {
         if (!g_sessionOnly && ReadBasePointer(p, based)) {
             sprintf_s(g_baseNote, "[init] frostmod.dir: FrostMod's files are in %s", based);
             strcpy_s(p, based);
+        } else if (g_standalone) {
+            // One folder of ours in plugins, as Animate keeps plugins\animate\.
+            strcat_s(p, frostmod::standalone::kFolderName);
+            CreateDirectoryA(p, nullptr);
+            strcat_s(p, "\\");
         }
         char cand[MAX_PATH];
         strcpy_s(cand, p);
         // Its own file: the session plugin's folder is the game's `plugins`, which is also
         // where a hand-installed `frostmod.dlo` logs, and two of us appending to one file
         // makes both halves harder to read at the moment someone needs them.
-        strcat_s(cand, g_sessionOnly ? "frostmod_session.log" : "frostmod.log");
+        strcat_s(cand, g_sessionOnly ? "frostmod_session.log"
+                       : g_standalone ? frostmod::standalone::kLogFileName : "frostmod.log");
         if (FILE* f = OpenLogShared(cand)) {
             fclose(f);
             if (g_logPath[0] && _stricmp(g_logPath, cand) != 0)
@@ -2137,7 +2150,7 @@ bool g_sbHideEnabled = true;
 static std::vector<frostmod::masterlist::Row> g_mlPass, g_mlLast;
 
 static void MasterListPublish() {
-    if (g_mlPass.empty() || g_mlPass == g_mlLast || !g_logPath[0]) return;
+    if (g_standalone || g_mlPass.empty() || g_mlPass == g_mlLast || !g_logPath[0]) return;
     std::string path = g_logPath;
     if (size_t s = path.find_last_of("\\/"); s != std::string::npos) path.resize(s + 1);
     else path.clear();
@@ -4791,16 +4804,31 @@ static void StartNvThread() {
     if (!g_nvThread) Log("[nvthread] could not start worker (error %lu) - skipped", GetLastError());
 }
 
+// The settings file: frostmod_radar.cfg next to the log, or gi.ini beside a standalone gi.dlo
+// (standalone.h). Settings saves write `write`; everything reads `fallback` until it exists.
+static frostmod::standalone::SettingsFiles SettingsFiles() {
+    std::string base = g_logPath, plugin;
+    base.resize(base.find_last_of('\\') == std::string::npos ? 0 : base.find_last_of('\\') + 1);
+    char self[MAX_PATH] = {0};
+    if (g_selfModule && GetModuleFileNameA(g_selfModule, self, sizeof(self))) {
+        plugin = self;
+        plugin.resize(plugin.find_last_of('\\') + 1);
+    }
+    return frostmod::standalone::Settings(g_standalone, plugin, base);
+}
 static void OverlaySettingsPath(char* out, size_t n) {
-    strncpy_s(out, n, g_logPath, _TRUNCATE);
-    char* slash = strrchr(out, '\\');
-    if (slash) slash[1] = 0; else out[0] = 0;
-    strncat_s(out, n, "frostmod_radar.cfg", _TRUNCATE);
+    const auto files = SettingsFiles();
+    const bool fresh = GetFileAttributesA(files.write.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                       GetFileAttributesA(files.fallback.c_str()) != INVALID_FILE_ATTRIBUTES;
+    strncpy_s(out, n, (fresh ? files.fallback : files.write).c_str(), _TRUNCATE);
 }
 
 // devmenu=1 in frostmod_radar.cfg shows the developer rows of the F8 menu (the
 // experimental rider rebuild). Off for players.
 static bool g_devMenu = false;
+// filter=0 in gi.ini: no server-browser filter. Standalone only; under MXB App (or frostmod.exe)
+// frostmod_filter.flag decides, as before.
+static bool g_filterOn = true;
 // memdiag=1 in frostmod_radar.cfg: the GL memory diagnostic (MEMDIAG section). Read early
 // by MdFlagSet() so the hooks go in before the game uploads anything; kept here so a save
 // of the overlay settings does not drop it.
@@ -4844,6 +4872,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     // MXB App writes Pip, texcompress=, nantrap= and aussiemode= while the game runs, and the game
     // only keeps those for this save: what the file says now wins over what was read at load, or
     // an F8 toggle would undo the app. F8 > P's own save (pipMoved) keeps where Pip was just put.
+    std::string notes;
     FILE* r = nullptr;
     if (!fopen_s(&r, p, "r") && r) {
         petride::Look look;
@@ -4853,7 +4882,8 @@ static void SaveOverlaySettings(bool pipMoved = false) {
         nantrap::Config nt;
         char line[128];
         while (fgets(line, sizeof(line), r)) {
-            if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
+            if (line[0] == ';' || line[0] == '#' || line[0] == '[') notes += line;   // gi.ini's own lines
+            else if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
             else if (sscanf_s(line, "petbike=%d", &v) == 1) bike = (int)pip3d::MountFromCfg(v);
             else if (pipMoved && (!strncmp(line, "petx=", 5) || !strncmp(line, "pety=", 5))) {}
             else if (petride::ParseLookLine(line, look)) {}
@@ -4865,7 +4895,9 @@ static void SaveOverlaySettings(bool pipMoved = false) {
         g_petCorner.store(corner); g_petBike.store(bike); g_petLook = look;
         g_texCompress.store(tc); g_auOn.store(au); g_ntCfg = nt;
     }
-    FILE* f = nullptr; if (fopen_s(&f, p, "w") || !f) return;
+    FILE* f = nullptr; if (fopen_s(&f, SettingsFiles().write.c_str(), "w") || !f) return;
+    fputs(notes.c_str(), f);
+    if (!g_filterOn) fputs("filter=0\n", f);
     fprintf(f, "uiscale=%d\nantifreeze=%d\nantifreezems=%d\n",
             g_uiPct.load(), g_afOn.load() ? 1 : 0, (int)(g_afLimit * 1000.0 + 0.5));
     fprintf(f, "servermsg=%d\nservermsgy=%d\nservermsgport=%d\n",
@@ -4927,6 +4959,7 @@ static void LoadOverlaySettings() {
     while (fgets(line, sizeof(line), f)) {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
+        else if (sscanf_s(line, "filter=%d",   &v) == 1) g_filterOn = (v != 0);
         else if (dyncam::ParseCfgLine(line, g_camCfg)) {}
         else if (roost::ParseCfgLine(line, g_roostCfg)) {}
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store((int)petride::CornerFromCfg(v));
@@ -11233,7 +11266,7 @@ void HandleFrostModCommand() {
 void PollCommandFiles() {
     static ULONGLONG lastPoll = 0;
     ULONGLONG now = GetTickCount64();
-    if (now - lastPoll < 200) return;
+    if (g_standalone || now - lastPoll < 200) return;
     lastPoll = now;
 
     for (const auto& [path, doc] : g_inbox.Fresh(ReadCommandFiles()))
@@ -11398,7 +11431,7 @@ static void ProtTrim(const char* path) {
 
 static void ProtTick() {
     char path[MAX_PATH];
-    if (!ProtPath(path, sizeof(path))) return;
+    if (g_standalone || !ProtPath(path, sizeof(path))) return;
     if (!g_protTrimmed) { g_protTrimmed = true; ProtTrim(path); }
     auto& ctx = frostmod::crash::TheContext();
     // Read the session the catches belong to before deciding whether a new one began: what
@@ -11785,6 +11818,9 @@ DWORD WINAPI Init(LPVOID) {
         Log("[init] mode: %s (%s)", plugin ? "game plugin - loaded by the game, nothing injected"
                                            : "injected by frostmod.exe", name);
         if (g_baseNote[0]) Log("%s", g_baseNote);
+        if (g_standalone)
+            Log("[init] game integration on its own (gi.dlo, no MXB App): settings in gi.ini beside it; "
+                "the session block, Game SDK feed, command files, master list and protection log stay off");
         LogPathNote();
     }
 
@@ -11809,11 +11845,13 @@ DWORD WINAPI Init(LPVOID) {
     if (MH_Initialize() != MH_OK) { Log("[init] MinHook init failed"); return 1; }
 
     // MXB App -> FrostMod commands (payload file + this event); see HandleFrostModCommand.
-    g_cmdEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModCommand");
-    if (!g_cmdEvent) Log("[init] note: could not create command event (%lu)", GetLastError());
-    // Whatever command file is already on disk belongs to a previous session. Record it
-    // so the poll doesn't open this one by running it.
-    SeedCommandFiles();
+    if (!g_standalone) {
+        g_cmdEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModCommand");
+        if (!g_cmdEvent) Log("[init] note: could not create command event (%lu)", GetLastError());
+        // Whatever command file is already on disk belongs to a previous session. Record it
+        // so the poll doesn't open this one by running it.
+        SeedCommandFiles();
+    }
 
     // triggers shared with frostmod.exe: R = reload, D = dump server list.
     g_reloadEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModReload");
@@ -12077,6 +12115,14 @@ DWORD WINAPI Init(LPVOID) {
                 fclose(f);
             }
         }
+        // No launcher wrote that file (gi.dlo, or frostmod.dlo installed by hand): mods\ is in
+        // the game's save folder, which Startup() hands us.
+        if (!g_modsPath[0] && g_savePath[0]) {
+            strcpy_s(g_modsPath, g_savePath);
+            const size_t L = strlen(g_modsPath);
+            if (L && g_modsPath[L - 1] != '\\') strcat_s(g_modsPath, "\\");
+            strcat_s(g_modsPath, "mods");
+        }
         if (g_modsPath[0]) {
             strcpy_s(g_inactivePath, g_modsPath);
             if (char* s = strrchr(g_inactivePath, '\\')) *s = 0;   // strip trailing "\mods"
@@ -12100,7 +12146,9 @@ DWORD WINAPI Init(LPVOID) {
         frostmod::serverfilter::Init(cfg, &SfLog);
         // The app may attach before or after us, so the block exists from the moment we
         // load rather than from the moment someone asks for it.
-        if (SessionInit()) {
+        if (g_standalone) {
+            // No app to read it.
+        } else if (SessionInit()) {
             Log("[session] block ready for MXB App");
         } else {
             Log("[session] block unavailable - MXB App cannot see this session");
@@ -12143,8 +12191,10 @@ DWORD WINAPI Init(LPVOID) {
             // at unrelated code, and the hook writes a jump at one of them.
             Log("[filter] not available on %s - the server browser offsets are MX Bikes' "
                 "and have not been ported.", g_game->display);
-        else if (fflag[0] && GetFileAttributesA(fflag) != INVALID_FILE_ATTRIBUTES)
+        else if (g_standalone ? g_filterOn : fflag[0] && GetFileAttributesA(fflag) != INVALID_FILE_ATTRIBUTES)
             InstallServerFilterHook();
+        else if (g_standalone)
+            Log("[filter] off (filter=0 in gi.ini)");
         else
             Log("[filter] rules loaded (inert). Run frostmod.exe --filter-servers to "
                 "install the read-only dump hook and preview the server list ([srv]).");
@@ -12326,6 +12376,12 @@ static void RunTeardown(bool canBlock, const char* why) {
 void EnsureInit() {
     bool expected = false;
     if (!g_initStarted.compare_exchange_strong(expected, true)) return;
+    if (g_besideApp) {
+        g_standDown.store(true);
+        Log("[init] gi.dlo sits beside MXB App's frostmod.dlo: the app's copy runs the game integration "
+            "in this game, so this one stands down (no hooks, no overlay). Delete gi.dlo to keep only the app's.");
+        return;
+    }
     if (!ClaimProcess()) {
         g_standDown.store(true);
         char self[MAX_PATH] = {0};
@@ -12353,6 +12409,19 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
         DisableThreadLibraryCalls(hModule);
         g_selfModule = hModule;
         g_sessionOnly = ModuleIsSessionPlugin(hModule);
+        if (char path[MAX_PATH] = {0}; GetModuleFileNameA(hModule, path, sizeof(path))) {
+            char* name = strrchr(path, '\\');
+            if (name) {
+                *name++ = 0;
+                const auto mode = frostmod::standalone::Decide(name, [&](const char* file) {
+                    char f[MAX_PATH];
+                    sprintf_s(f, "%s\\%s", path, file);
+                    return GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES;
+                });
+                g_standalone = mode == frostmod::standalone::Mode::Standalone;
+                g_besideApp  = mode == frostmod::standalone::Mode::StandDown;
+            }
+        }
         InitLogPath(hModule);   // resolve <dll folder>\frostmod.log before we log
         // No Init in session-only mode, and that is the whole design: the injected copy
         // owns the hooks, the overlay and the offsets, and two copies installing the same
@@ -12425,7 +12494,8 @@ __declspec(dllexport) int Startup(char* _szSavePath) {
         return frostmod::gamefeed::kTelemetryRate;
     }
     EnsureInit();
-    Log("[gamefeed] %s", FeedInit(HostGame()) ? "Game SDK feed ready for MXB App" : "Game SDK feed unavailable");
+    if (!g_standalone && !g_standDown.load())
+        Log("[gamefeed] %s", FeedInit(HostGame()) ? "Game SDK feed ready for MXB App" : "Game SDK feed unavailable");
     return 3;
 }
 
@@ -12460,17 +12530,19 @@ __declspec(dllexport) int DrawInit(int* _piNumSprites, char** _pszSpriteName, in
     const void* p = data ? LockResource(data) : nullptr;
     const DWORD n = res ? SizeofResource(g_selfModule, res) : 0;
     if (!p || n == 0) { Log("[overlay] DrawInit: no embedded font - on-track text will not show"); return -1; }
-    std::string folder = std::string(dir) + "frostmod_data";
+    // Standalone, everything of ours but gi.dlo and gi.ini is in plugins\gi\.
+    const char* sub = g_standalone ? frostmod::standalone::kFolderName : "frostmod_data";
+    std::string folder = std::string(dir) + sub;
     CreateDirectoryA(folder.c_str(), nullptr);
+    sprintf_s(g_fontName, "%s\\%s", sub, g_standalone ? "gi.fnt" : "frostmod.fnt");
     FILE* f = nullptr;
-    if (fopen_s(&f, (folder + "\\frostmod.fnt").c_str(), "wb") || !f) {
-        Log("[overlay] DrawInit: could not write %s\\frostmod.fnt", folder.c_str());
+    if (fopen_s(&f, (std::string(dir) + g_fontName).c_str(), "wb") || !f) {
+        Log("[overlay] DrawInit: could not write %s%s", dir, g_fontName);
         return -1;
     }
     const size_t wrote = fwrite(p, 1, n, f);
     fclose(f);
     if (wrote != n) return -1;
-    strcpy_s(g_fontName, "frostmod_data\\frostmod.fnt");
     *_piNumFonts  = 1;
     *_pszFontName = g_fontName;
     Log("[overlay] DrawInit: font %s (%lu bytes)", g_fontName, (unsigned long)n);

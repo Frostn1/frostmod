@@ -40,7 +40,9 @@ function(frostmod_version_rc out_var filetype original_filename description)
     if(ARGC GREATER 4)
         set(FROSTMOD_RC_EXTRA "${ARGV4}")
     endif()
-    set(FROSTMOD_RC_PRODUCT "FrostMod")
+    if(NOT DEFINED FROSTMOD_RC_PRODUCT)
+        set(FROSTMOD_RC_PRODUCT "FrostMod")
+    endif()
     if(original_filename STREQUAL "animate.dlo")
         set(FROSTMOD_RC_PRODUCT "Animate")
         set(FROSTMOD_VERSION "${ANIMATE_VERSION}")
@@ -61,8 +63,12 @@ endfunction()
 # with none registered every string is dropped and only the panel's empty boxes show (the
 # "dark bar" players saw on track). frostmod.dlo embeds Coach's font and writes it out at
 # DrawInit (src/frostmod.cpp), like mxbcoach.dlo does.
-frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "FrostMod in-game overlay / mod loader for PiBoSo sims"
+# Players see this binary as gi.dlo (the mxb-mods download) and MXB App's "Game integration":
+# its file properties say so too.
+set(FROSTMOD_RC_PRODUCT "Game integration")
+frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "Game integration for MX Bikes"
                     "200 RCDATA \"${CMAKE_SOURCE_DIR}/src/font/coach.fnt\"\n")
+unset(FROSTMOD_RC_PRODUCT)
 frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod Fixes - crash guards only for MX Bikes")
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
@@ -291,6 +297,8 @@ add_test(NAME command_channel COMMAND command_channel_test)
 # runs in CI rather than only on a machine with the game on it.
 add_executable(session_test tests/session_test.cpp)
 add_test(NAME session COMMAND session_test)
+add_executable(standalone_test tests/standalone_test.cpp)
+add_test(NAME standalone COMMAND standalone_test)
 add_executable(sessionlog_test tests/sessionlog_test.cpp)
 add_test(NAME sessionlog COMMAND sessionlog_test)
 
@@ -732,6 +740,13 @@ add_custom_command(TARGET frostmod POST_BUILD
             "$<TARGET_FILE:frostmod>" "$<TARGET_FILE_DIR:frostmod>/frostmod.dlo"
     VERBATIM
     COMMENT "Copying frostmod.dll -> frostmod.dlo (PiBoSo plugin)")
+# gi.dlo: the same bytes again, under the name that runs the game integration on its own
+# (src/standalone.h). This is what the mxb-mods download ships; MXB App keeps frostmod.dlo.
+add_custom_command(TARGET frostmod POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:frostmod>" "$<TARGET_FILE_DIR:frostmod>/gi.dlo"
+    VERBATIM
+    COMMENT "Copying frostmod.dll -> gi.dlo (standalone game integration)")
 
 if(FROSTMOD_FIXES)
     add_custom_command(TARGET frostmod_fixes POST_BUILD

@@ -19,6 +19,14 @@ FrostServer on any stock dedicated server.
 - **`api_bind`**: who can reach the HTTP API. It answers this PC only (`127.0.0.1`) until you
   set `'0.0.0.0'`, so an update opens no new port to the internet. `http: false` turns the API
   off.
+- **The game integration on its own: `gi.dlo`.** The same binary as `frostmod.dll`, dropped into
+  the game's `plugins` folder under the name `gi.dlo`, runs with no MXB App and no injector. Its
+  settings are `gi.ini` beside it (the same keys as `frostmod_radar.cfg`, which it reads until
+  `gi.ini` exists), the rest of its files go in `plugins\gi\`, and the server filter is on
+  unless `filter=0`. What only MXB App reads (session block, Game SDK feed, command files,
+  master list, protection log) stays off. Next to the app's `frostmod.dlo` it stands down and
+  says so in the log, so the copy the app keeps current is the one that runs. MXB App's install
+  names and files are unchanged.
 
 ### Changed
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,

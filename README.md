@@ -92,6 +92,12 @@ injector needed. Run `frostmod.exe --install-plugin` to copy it there for you.
 In plugin mode the in-game overlay renders through the game's sanctioned `Draw()`
 callback. See [docs/PLUGIN.md](docs/PLUGIN.md).
 
+The build also makes **`gi.dlo`**, the same binary under the name that runs the game
+integration on its own (the mxb-mods download): no MXB App, no injector. Settings are `gi.ini`
+beside it (same keys as `frostmod_radar.cfg`, plus `filter=0` to turn the server filter off);
+its log and other files go in `plugins\gi\`. Beside MXB App's `frostmod.dlo` it stands down,
+so only the app's copy runs.
+
 ## FrostMod Fixes (crash guards only)
 
 `frostmod_fixes.dlo` is the crash-guard part of FrostMod as a separate MX Bikes

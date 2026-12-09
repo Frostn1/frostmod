@@ -101,9 +101,10 @@ jobs:
           foreach ($name in 'frostmod','frostserver','mxbcoach','frostmod_fixes','animate') {
             Copy-Item "$bin/$name.dll" "$bin/$name.dlo" -Force
           }
+          Copy-Item "$bin/frostmod.dll" "$bin/gi.dlo" -Force   # the standalone game integration (src/standalone.h)
           # Every PE that ships must now verify.
           $signtool = $env:ARTIFACT_SIGNING_SIGNTOOL
-          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
+          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo','gi.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
                          'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             $verification = & $signtool verify /pa /tw /v "$bin/$f" 2>&1
@@ -126,7 +127,7 @@ jobs:
           # build/bin/Release (the config is appended to RUNTIME_OUTPUT_DIRECTORY).
           $bin = 'build/bin/Release'
           New-Item -ItemType Directory -Force dist | Out-Null
-          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
+          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo','gi.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
                          'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             if (-not (Test-Path "$bin/$f")) { Write-Error "missing $bin/$f"; exit 1 }

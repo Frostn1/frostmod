@@ -296,6 +296,52 @@ static void SidecarCarriesTheFacts() {
           "a hostile server name is escaped rather than dropped");
 }
 
+// Registers and stack words go to our server, so none may carry the bytes of a path with
+// the player's name in it, while a pointer into a module still reads as module+offset.
+static void RegistersLeaveNoTextBehind() {
+    char out[kWordLen];
+    // "C:\Users" and "\Alex\Do" as one register each, the way a copy loop leaves them.
+    unsigned long long path, name;
+    std::memcpy(&path, "C:\\Users", 8);
+    std::memcpy(&name, "\\Alex\\Do", 8);
+    Word(path, nullptr, out, sizeof(out));
+    CHECK(std::string(out) == "text", "a path chunk goes out as text, got %s", out);
+    Word(name, nullptr, out, sizeof(out));
+    CHECK(std::string(out) == "text", "a name chunk goes out as text, got %s", out);
+    // The same name in UTF-16 ("Alex"), and its last three letters alone.
+    Word(0x00780065006C0041ull, nullptr, out, sizeof(out));
+    CHECK(std::string(out) == "text", "UTF-16 text goes out as text, got %s", out);
+    Word(0x78656Cull, nullptr, out, sizeof(out));
+    CHECK(std::string(out) == "text", "three letters go out as text, got %s", out);
+
+    Word(0x00007FFF3F800000ull, nullptr, out, sizeof(out));
+    CHECK(std::string(out) == "0x7FFF3F800000", "a pointer with a float in it stays hex, got %s", out);
+    Word(0x3A, nullptr, out, sizeof(out));
+    CHECK(std::string(out) == "0x3A", "a small number stays hex, got %s", out);
+    Word(0x78656Cull, "mxbcoach.dlo+0x2B800", out, sizeof(out));
+    CHECK(std::string(out) == "mxbcoach.dlo+0x2B800", "a module address is module+offset, got %s", out);
+
+    Fault f;
+    f.site = "mxbcoach.dlo+0x2B800";
+    f.haveRegs = true;
+    for (int i = 0; i < kRegs; ++i) Word(i == 0 ? path : 0x10, nullptr, f.regs[i], kWordLen);
+    f.stackCount = 2;
+    Word(name, nullptr, f.stack[0], kWordLen);
+    Word(0x68, nullptr, f.stack[1], kWordLen);
+    Context ctx;
+    Trail t;
+    std::vector<std::string> lines;
+    WriteJson(f, ctx, t, nullptr, 0, 1'000, &Collect, &lines);
+    const std::string all = Joined(lines);
+    CHECK(LooksLikeJson(all), "with registers it is still JSON");
+    CHECK(all.find("\"rax\": \"text\"") != std::string::npos, "rax is in, as text");
+    CHECK(all.find("\"r15\": \"0x10\"") != std::string::npos, "every register is named");
+    CHECK(all.find("\"stack\": [") != std::string::npos && all.find("\"0x68\"") != std::string::npos,
+          "the stack words are in");
+    CHECK(all.find("Users") == std::string::npos && all.find("Alex") == std::string::npos,
+          "and no byte of the path or the name");
+}
+
 // Absent and zero are different answers, and a dashboard that cannot tell them apart will
 // draw conclusions from the wrong one.
 static void SidecarSaysNullWhenItDoesNotKnow() {
@@ -355,6 +401,7 @@ int main() {
     EscapeKeepsItParseable();
     SidecarCarriesTheFacts();
     SidecarSaysNullWhenItDoesNotKnow();
+    RegistersLeaveNoTextBehind();
     TrailKeepsTheNewest();
     ReportSaysWhereTheyWere();
     ASessionWithoutFramesIsNotTheMenus();

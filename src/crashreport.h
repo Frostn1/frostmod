@@ -267,6 +267,39 @@ inline void Escape(const char* in, char* out, size_t n) {
 }
 
 /// What the fault itself was. The session half comes from Context, the history from Trail.
+// ---------------------------------------------------------------------------
+// Registers and stack words, as they may leave the player's machine.
+//
+// A register can hold a few bytes of a string (a copy loop stopped halfway through
+// `C:\Users\<name>\...`), and an inline std::string buffer can sit on the stack. So no word
+// goes out as raw bytes when it could be text: a word inside a loaded module goes out as
+// "module+0xRVA", one whose non-zero bytes are all printable ASCII (ASCII or UTF-16 text) as
+// "text", and anything else as hex. Nothing is read through a word.
+// ---------------------------------------------------------------------------
+inline constexpr int kRegs       = 16;  // the general registers; rip is the site already
+inline constexpr int kStackWords = 16;  // from [rsp] up
+inline constexpr int kWordLen    = 48;
+inline constexpr const char* kRegNames[kRegs] = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp",
+                                                 "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+
+inline bool LooksLikeText(unsigned long long v) {
+    int printable = 0;
+    for (int i = 0; i < 8; ++i) {
+        const unsigned b = unsigned(v >> (8 * i)) & 0xFFu;
+        if (!b) continue;
+        if (b < 0x20 || b > 0x7E) return false;
+        ++printable;
+    }
+    return printable >= 3;
+}
+
+/// `inModule` is the "module+0xRVA" form when `v` points into a loaded module, else null.
+inline void Word(unsigned long long v, const char* inModule, char* out, size_t n) {
+    if (inModule && *inModule) std::snprintf(out, n, "%s", inModule);
+    else if (LooksLikeText(v)) std::snprintf(out, n, "text");
+    else                       std::snprintf(out, n, "0x%llX", v);
+}
+
 struct Fault {
     const char* kind = "";        // "access violation", and the rest of ExceptionName
     unsigned code = 0;            // 0xC0000005
@@ -280,6 +313,10 @@ struct Fault {
     const char* dumpFile = "";    // the .dmp beside this, or empty
     const char* ringFile = "";    // tyrelog's frostmod-nan-ring-*.csv beside this, or empty
     unsigned long long uptimeMs = 0;
+    bool haveRegs = false;        // each already passed through Word()
+    char regs[kRegs][kWordLen] = {};
+    int  stackCount = 0;
+    char stack[kStackWords][kWordLen] = {};
 };
 
 /// One JSON object, emitted as lines. `frames` is nearest-first.
@@ -337,6 +374,23 @@ inline void WriteJson(const Fault& f, const Context& ctx, const Trail& trail,
         emit(user, line);
     }
     emit(user, "  ],");
+
+    if (f.haveRegs) {
+        emit(user, "  \"registers\": {");
+        for (int i = 0; i < kRegs; ++i) {
+            Escape(f.regs[i], esc, sizeof(esc));
+            std::snprintf(line, sizeof(line), "    \"%s\": \"%s\"%s", kRegNames[i], esc, i + 1 < kRegs ? "," : "");
+            emit(user, line);
+        }
+        emit(user, "  },");
+        emit(user, "  \"stack\": [");
+        for (int i = 0; i < f.stackCount; ++i) {
+            Escape(f.stack[i], esc, sizeof(esc));
+            std::snprintf(line, sizeof(line), "    \"%s\"%s", esc, i + 1 < f.stackCount ? "," : "");
+            emit(user, line);
+        }
+        emit(user, "  ],");
+    }
 
     const Where w = (Where)ctx.where.load(std::memory_order_relaxed);
     const int riders = ctx.riders.load(std::memory_order_relaxed);

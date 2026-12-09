@@ -87,6 +87,7 @@
 #include "guards.h"      // shared crash-guard installers, hooks, state and periodic logs
 #include "hookutil.h"    // shared hook/scanner primitives used by both plugins
 #include "unload.h"       // Shutdown/unload: threads, hooks, patches, handlers - in that order
+#include "menutabs.h"     // the menu's pill row and rows: one layout for both renderers + the mouse
 #include "hotkey.h"       // menukey=: the key that opens the FrostMod menu (F8 by default)
 #include "ridersync.h"    // content-addressed rider, helmet and boots model sync
 #include "shaderup.h"     // shaders=1: upgraded material shading in the game's own GLSL (off by default)
@@ -5922,32 +5923,33 @@ std::atomic<ULONGLONG> g_statusUntil{0};        // show g_statusText until this 
 std::mutex             g_statusMutex;
 char                   g_statusText[128] = {0};
 
-// The FrostMod menu (the menu key, F8 by default). One entry per action - press its key.
-// New features add a row here instead of another global F-key. Keep labels short (they set
-// the width). `action` is what MenuAction() runs; the key is only what is shown and
-// pressed. `dev` rows show only with devmenu=1 in frostmod_radar.cfg, and sit last.
-struct MenuItem { char key; const char* label; bool showsSize; int action; bool dev; };
+// The menu (the menu key, F8 by default). One entry per action - press its key, from any tab.
+// New features add a row here instead of another global F-key. `tab` is the pill it sits under
+// (menutabs::kTabNames), at most menutabs::kMaxRows per tab. `action` is what MenuAction() runs;
+// the key is only what is shown and pressed. `dev` rows show only with devmenu=1 in
+// frostmod_radar.cfg, and sit last.
+struct MenuItem { char key; const char* label; bool showsSize; int action; int tab; bool dev; };
 static const MenuItem kMenu[] = {
     // Refresh kinds (refreshgate.h): the smaller ones skip the slow lists (tracks, bikes).
-    { '1', "Refresh paints",                false, 11 },
-    { '2', "Refresh gear and paints",       false, 12 },
-    { 'T', "Refresh tracks",                false, 13 },
-    { 'B', "Refresh bikes",                 false, 14 },
-    { '3', "Reload all mods",               false, 1  },
-    { '4', "Change bike / gear (pits)",     false, 10 },
-    { '5', "Bike model swap",               false, 3  },
-    { '6', "Server announcements",          false, 8  },
-    { 'G', "Watch gfx.cfg",                 false, 15 },
-    { 'S', "Material shaders",              false, 17 },
-    { '7', "Overlay size",                  true,  6  },
-    { '8', "Toggle this overlay",           false, 2  },
-    { '9', "Hide overlay (recording)",      false, 7  },
-    { '0', "Rebuild riders (new gear)", false, 9 },
-    { 'K', "Change menu key",               false, 16 },
-    { 'P', "Pet",                           false, 18 },
-    { 'V', "Video screen",                  false, 19 },
-    { 'C', "Camera",                        false, 20 },
-    { 'R', "Roost and dust",                 false, 21 },
+    { '1', "Refresh paints",                false, 11, 0 },
+    { '2', "Refresh gear and paints",       false, 12, 0 },
+    { 'T', "Refresh tracks",                false, 13, 0 },
+    { 'B', "Refresh bikes",                 false, 14, 0 },
+    { '3', "Reload all mods",               false, 1,  0 },
+    { '0', "Rebuild riders (new gear)",     false, 9,  0 },
+    { '4', "Change bike / gear (pits)",     false, 10, 1 },
+    { '5', "Bike model swap",               false, 3,  1 },
+    { 'G', "Watch gfx.cfg",                 false, 15, 1 },
+    { 'C', "Camera",                        false, 20, 1 },
+    { 'S', "Material shaders",              false, 17, 2 },
+    { 'R', "Roost and dust",                false, 21, 2 },
+    { 'V', "Video screen",                  false, 19, 2 },
+    { 'P', "Pet",                           false, 18, 2 },
+    { '7', "Overlay size",                  true,  6,  3 },
+    { '8', "Toggle this overlay",           false, 2,  3 },
+    { '9', "Hide overlay (recording)",      false, 7,  3 },
+    { '6', "Server announcements",          false, 8,  3 },
+    { 'K', "Change menu key",               false, 16, 3 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
     // Track list, Direct connect. Re-add a row here to expose one again.
 };
@@ -5957,36 +5959,110 @@ static int MenuCount() {                 // the rows shown: the dev rows only on
     for (int i = 0; i < kMenuRows; ++i) if (!kMenu[i].dev || g_devMenu) ++n;
     return n;
 }
+static std::atomic<int> g_menuTab{0};    // the open pill; kept while the game runs, not saved
+// The kMenu[] indices of the open tab's rows, in order; returns how many.
+static int TabRows(int idx[frostmod::menutabs::kMaxRows]) {
+    int n = 0;
+    for (int i = 0; i < MenuCount() && n < frostmod::menutabs::kMaxRows; ++i)
+        if (kMenu[i].tab == g_menuTab.load()) idx[n++] = i;
+    return n;
+}
+// The design extent of the whole viewport the menu was last drawn into, for Tick's mouse.
+static std::atomic<float> g_menuViewW{1920}, g_menuViewH{1080};
 
-// A row's text, for both renderers. The size row carries its current value, so pressing
-// 6 reads as a setting changing rather than as nothing happening.
-static void MenuRowText(int i, char* out, size_t n) {
-    if (kMenu[i].showsSize)
-        sprintf_s(out, n, "  %c   %s  (%d%%)", kMenu[i].key, kMenu[i].label, g_uiPct.load());
-    else if (kMenu[i].action == 16) {                // the menu key row shows the key
-        char mk[48]; MenuKeyName(mk, sizeof(mk));
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, mk);
-    } else if (kMenu[i].action == 18) {              // the pet row shows where it sits
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
-                  petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
-    } else if (kMenu[i].action == 19) {              // the screen row: on / off, and the mouse key
-        sprintf_s(out, n, "  %c   %s  (%s, %s, \\ mouse)", kMenu[i].key, kMenu[i].label, g_scr.on ? "on" : "off",
-                  g_scr.bike ? "on the bike" : "in the view");
-    } else if (kMenu[i].action == 20) {              // the camera row shows on / off
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_camCfg.on ? "on" : "off");
-    } else if (kMenu[i].action == 21) {
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_roostCfg.on ? "on" : "off");
-    } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
-    } else
-        sprintf_s(out, n, "  %c   %s", kMenu[i].key, kMenu[i].label);
+// A row's state, for both renderers: 1 on / 0 off for the switch (-1: no switch), and a short
+// value text (the size, the key, where Pip sits) right-aligned before it.
+static int MenuRowSwitch(int i) {
+    switch (kMenu[i].action) {
+    case 2:  return g_overlayOn.load();
+    case 8:  return g_msgOn.load();
+    case 15: return g_gfxWatch.load();
+    case 17: return g_suCfg.on;
+    case 19: return g_scr.on;
+    case 20: return g_camCfg.on;
+    case 21: return g_roostCfg.on;
+    default: return -1;
+    }
+}
+static void MenuRowValue(int i, char* out, size_t n) {
+    out[0] = 0;
+    if (kMenu[i].showsSize) sprintf_s(out, n, "%d%%", g_uiPct.load());
+    else if (kMenu[i].action == 16) MenuKeyName(out, n);
+    else if (kMenu[i].action == 18) strcpy_s(out, n, petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
+    else if (kMenu[i].action == 19) sprintf_s(out, n, "%s   \\ mouse", g_scr.bike ? "on the bike" : "in the view");
 }
 
 // The menu's last line: how to close it, or, while "Change menu key" waits, what to press.
 static void MenuFooterText(char* out, size_t n) {
-    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "  press the new key   Esc cancel"); return; }
+    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "Press the new key     Esc  cancel"); return; }
     char mk[48]; MenuKeyName(mk, sizeof(mk));
-    sprintf_s(out, n, "  %s / Esc   close", mk);
+    sprintf_s(out, n, "Tab / arrows  switch     %s / Esc  close", mk);
+}
+
+// The menu, once, for both renderers. P places in menutabs design pixels (top-left origin):
+// P::Rect(x0, y0, x1, y1, r, g, b, a) and P::Text(x, yCentre, s, r, g, b, a, justify 0/1/2).
+// Flat colours only; rounded ends are stepped quads that never overlap, so a translucent fill
+// stays one even shade. Draw() shares 128 quads with Pip: the fullest tab takes ~65.
+template <class P> static void PaintMenu(const P& p) {
+    namespace mt = frostmod::menutabs;
+    const float B[3] = {0.0f, 0.443f, 0.890f};        // mxbsecure blue #0071e3
+    auto rounded = [&p](mt::Box b, float r, float cr, float cg, float cb, float ca) {
+        const float s = r * 0.3f;
+        p.Rect(b.x0 + r, b.y0, b.x1 - r, b.y1, cr, cg, cb, ca);
+        p.Rect(b.x0 + s, b.y0 + s, b.x0 + r, b.y1 - s, cr, cg, cb, ca);
+        p.Rect(b.x1 - r, b.y0 + s, b.x1 - s, b.y1 - s, cr, cg, cb, ca);
+        p.Rect(b.x0, b.y0 + r, b.x0 + s, b.y1 - r, cr, cg, cb, ca);
+        p.Rect(b.x1 - s, b.y0 + r, b.x1, b.y1 - r, cr, cg, cb, ca);
+    };
+    const mt::Box panel = mt::Panel(), head = mt::Header();
+    rounded(panel, 10, 0.055f, 0.06f, 0.075f, 0.90f);
+    const float hc = (head.y0 + head.y1) / 2;
+    p.Text(head.x0, hc, "Game Integration", 0.96f, 0.97f, 1.0f, 1.0f, 0);
+    p.Text(head.x1, hc, "v" FROSTMOD_VERSION, 0.55f, 0.58f, 0.64f, 1.0f, 2);
+
+    const int tab = g_menuTab.load();
+    for (int i = 0; i < mt::kTabs; ++i) {
+        const mt::Box b = mt::Pill(i);
+        const float c = (b.y0 + b.y1) / 2;
+        if (i == tab) {
+            rounded(b, 12, B[0], B[1], B[2], 1.0f);
+            p.Text((b.x0 + b.x1) / 2, c, mt::kTabNames[i], 1.0f, 1.0f, 1.0f, 1.0f, 1);
+        } else {
+            rounded(b, 12, 1.0f, 1.0f, 1.0f, 0.08f);
+            p.Text((b.x0 + b.x1) / 2, c, mt::kTabNames[i], 0.70f, 0.73f, 0.78f, 1.0f, 1);
+        }
+    }
+    p.Rect(head.x0, mt::SepY(), head.x1, mt::SepY() + 1, 1.0f, 1.0f, 1.0f, 0.08f);
+
+    int idx[mt::kMaxRows];
+    const int n = TabRows(idx);
+    for (int r = 0; r < n; ++r) {
+        const int i = idx[r];
+        const mt::Box row = mt::Row(r);
+        const float c = (row.y0 + row.y1) / 2, xl = head.x0, xr = head.x1;
+        p.Rect(xl, c - 11, xl + 22, c + 11, 1.0f, 1.0f, 1.0f, 0.10f);   // the key
+        const char key[2] = {kMenu[i].key, 0};
+        p.Text(xl + 11, c, key, 0.86f, 0.89f, 0.94f, 1.0f, 1);
+        p.Text(xl + 36, c, kMenu[i].label, 0.93f, 0.95f, 0.98f, 1.0f, 0);
+        float vx = xr;
+        const int sw = MenuRowSwitch(i);
+        if (sw >= 0) {                                                   // an on/off switch
+            const mt::Box t = {xr - 34, c - 9, xr, c + 9};
+            if (sw) rounded(t, 7, B[0], B[1], B[2], 1.0f);
+            else    rounded(t, 7, 1.0f, 1.0f, 1.0f, 0.20f);
+            const float kx = sw ? t.x1 - 16 : t.x0 + 4;
+            rounded({kx, c - 6, kx + 12, c + 6}, 4.5f, sw ? 1.0f : 0.80f, sw ? 1.0f : 0.82f, sw ? 1.0f : 0.86f, 1.0f);
+            vx = t.x0 - 12;
+        }
+        char val[64]; MenuRowValue(i, val, sizeof(val));
+        if (val[0]) p.Text(vx, c, val, 0.60f, 0.64f, 0.71f, 1.0f, 2);
+    }
+
+    const mt::Box f = mt::Footer();
+    p.Rect(f.x0, f.y0, f.x1, f.y0 + 1, 1.0f, 1.0f, 1.0f, 0.08f);
+    char foot[96]; MenuFooterText(foot, sizeof(foot));
+    if (g_menuKeyCapture.load()) p.Text(f.x0, (f.y0 + f.y1) / 2 + 2, foot, 0.47f, 0.78f, 1.0f, 1.0f, 0);
+    else                         p.Text(f.x0, (f.y0 + f.y1) / 2 + 2, foot, 0.50f, 0.54f, 0.60f, 1.0f, 0);
 }
 // The corner hint: the version and the key that opens the menu.
 static void HintText(char* out, size_t n) {
@@ -6236,8 +6312,8 @@ static void DrawModelSwap(int w, int h, int lh) {
     int y = y1 - 17;
     glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
     char title[160];
-    if (lvl1) sprintf_s(title, "FrostMod - Model Swap   %s   (%d)", g_msBike.c_str(), n);
-    else      sprintf_s(title, "FrostMod - Model Swap   (%d bikes)", n);
+    if (lvl1) sprintf_s(title, "Model Swap   %s   (%d)", g_msBike.c_str(), n);
+    else      sprintf_s(title, "Model Swap   (%d bikes)", n);
     GlText(x0 + 8, y, title); y -= lh;
 
     if (n == 0) {
@@ -6632,23 +6708,29 @@ void DrawOverlay(HDC hdc) {
     } else if (dc) {
         DrawDirectConnect(w, h, lh);
     } else if (menu) {
-        // The action menu: title + one row per item + a footer. Press a row's key.
-        const int rows = MenuCount() + 2;        // title + items + footer
-        const int bw = 280, bh = rows * lh + 8;
-        const int x0 = 10, x1 = x0 + bw, y1 = h - 10, y0 = y1 - bh;
-        glColor4f(0.04f, 0.05f, 0.08f, 0.86f);
-        FillRect(x0, y0, x1, y1);
-        int y = y1 - 17;
-        glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
-        GlText(x0 + 8, y, "FrostMod v" FROSTMOD_VERSION "  -  menu"); y -= lh;
-        glColor4f(0.90f, 0.94f, 1.0f, 1.0f);
-        for (int i = 0; i < MenuCount(); ++i) {
-            char row[96]; MenuRowText(i, row, sizeof(row));
-            GlText(x0 + 8, y, row); y -= lh;
-        }
-        glColor4f(0.6f, 0.66f, 0.76f, 1.0f);
-        char foot[64]; MenuFooterText(foot, sizeof(foot));
-        GlText(x0 + 8, y, foot);
+        // menutabs is top-left design pixels; this projection is bottom-up, and the font's
+        // widths are device pixels (S of them to a design pixel).
+        struct GlPaint {
+            float h, S;
+            void Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) const {
+                glColor4f(r, g, b, a);
+                glBegin(GL_QUADS);
+                  glVertex2f(x0, h - y1); glVertex2f(x1, h - y1); glVertex2f(x1, h - y0); glVertex2f(x0, h - y0);
+                glEnd();
+            }
+            void Text(float x, float yc, const char* s, float r, float g, float b, float a, int justify) const {
+                if (!g_fontBase) return;
+                float tw = 0;
+                for (const char* c = s; *c; ++c) tw += g_charW[(unsigned char)*c];
+                x -= justify == 1 ? tw / S / 2 : justify == 2 ? tw / S : 0;
+                glColor4f(r, g, b, a);                   // latched by the raster position
+                glRasterPos2f(x, h - yc - 0.36f * frostmod::menutabs::kFont);
+                glListBase(g_fontBase);
+                glCallLists((GLsizei)strlen(s), GL_UNSIGNED_BYTE, s);
+            }
+        } p{(float)h, S};
+        PaintMenu(p);
+        g_menuViewW.store((float)w); g_menuViewH.store((float)h);
     } else if (g_overlayOn.load() || reloading || GetTickCount64() < g_statusUntil.load()) {
         // compact pill: hint / status, or the reload progress bar
         const int bw = 250, bh = reloading ? 38 : 24;
@@ -6731,6 +6813,10 @@ static void DQuad(float x0, float y0, float x1, float y1, unsigned long abgr) {
     q.m_iSprite = 0;
     q.m_ulColor = abgr;
 }
+
+// The engine font against a design pixel of a 1080-high screen: the old menu's 0.021 sat on the
+// GL path's 15 px rows. Mid is where the glyphs' middle falls below `y`, as a share of the size.
+static constexpr float kDrawFontPerPx = 0.021f / 15.0f, kDrawFontMid = 0.5f;
 
 static void DText(float x, float y, const char* s, unsigned long abgr, float size, int justify = 0) {
     if (g_nDrawStrs >= (int)(sizeof(g_drawStrs) / sizeof(g_drawStrs[0])) || !s || !*s) return;
@@ -6934,8 +7020,8 @@ static void BuildOverlayDrawLists() {
         DQuad(MX, MY, MX + w, MY + h, cPanel);
         float y = MY + 0.006f;
         char title[160];
-        if (lvl1) sprintf_s(title, "FrostMod - Model Swap   %s   (%d)", g_msBike.c_str(), n);
-        else      sprintf_s(title, "FrostMod - Model Swap   (%d bikes)", n);
+        if (lvl1) sprintf_s(title, "Model Swap   %s   (%d)", g_msBike.c_str(), n);
+        else      sprintf_s(title, "Model Swap   (%d bikes)", n);
         DText(MX + PADX, y, title, cBlue, FS); y += LH;
         if (n == 0) {
             DText(MX + PADX, y, "  (no bikes found under mods\\bikes)", ToABGR(0.80f, 0.62f, 0.62f, 1.0f), FS);
@@ -7050,17 +7136,21 @@ static void BuildOverlayDrawLists() {
         }
         DText(MX + PADX, y, "  digits . :   Enter connect   Esc cancel", cGray, FS);
     } else if (menu) {
-        const int rows = MenuCount() + 2;
-        const float w = 0.24f, h = rows * LH + 0.010f;   // wide enough for the size row
-        DQuad(MX, MY, MX + w, MY + h, ToABGR(0.04f, 0.05f, 0.08f, 0.86f));
-        float y = MY + 0.006f;
-        DText(MX + PADX, y, "FrostMod v" FROSTMOD_VERSION "  -  menu", cBlue, FS); y += LH;
-        for (int i = 0; i < MenuCount(); ++i) {
-            char row[96]; MenuRowText(i, row, sizeof(row));
-            DText(MX + PADX, y, row, cWhite, FS); y += LH;
-        }
-        char foot[64]; MenuFooterText(foot, sizeof(foot));
-        DText(MX + PADX, y, foot, cGray, FS);
+        // menutabs design pixels -> the engine's 0..1 screen (DQuad/DText add the overlay size).
+        // The engine font's size is a share of the screen height, its y the top of the text.
+        struct DrawPaint {
+            float sx, sy;
+            void Rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a) const {
+                DQuad(x0 * sx, y0 * sy, x1 * sx, y1 * sy, ToABGR(r, g, b, a));
+            }
+            void Text(float x, float yc, const char* s, float r, float g, float b, float a, int justify) const {
+                const float fs = frostmod::menutabs::kFont * kDrawFontPerPx;
+                DText(x * sx, yc * sy - fs * kDrawFontMid, s, ToABGR(r, g, b, a), fs, justify);
+            }
+        };
+        const float viewW = 1080.0f * g_screenAspect.load();
+        PaintMenu(DrawPaint{1.0f / viewW, 1.0f / 1080.0f});
+        g_menuViewW.store(viewW / g_dScale); g_menuViewH.store(1080.0f / g_dScale);
     } else if (g_overlayOn.load() || reloading || GetTickCount64() < g_statusUntil.load()) {
         char line[128];
         if (reloading) {
@@ -9673,7 +9763,7 @@ void Tick() {
         if (down && !prevHide) {
             const bool on = !g_cleanView.load();
             g_cleanView.store(on);
-            if (!on) SetStatus("FrostMod overlay back", 1500);
+            if (!on) SetStatus("Overlay back", 1500);
             Log("[clean] overlay %s", on ? "hidden" : "shown");
         }
         prevHide = down;
@@ -9785,6 +9875,29 @@ void Tick() {
             if (rowsLive && k && !prevKey[d]) MenuAction(kMenu[i].action);
             prevKey[d] = k;
         }
+        // The pills: Tab / Right next, Shift+Tab / Left back, or a click on one. A click on a row
+        // runs it like its key. The mouse is read in the units the menu was last drawn in.
+        static bool prevTab = false, prevLeft = false, prevRight = false, prevClick = false;
+        const bool tabDown   = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+        const bool leftDown  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+        const bool rightDown = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+        const bool clickDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        namespace mt = frostmod::menutabs;
+        int step = 0;
+        if (tabDown && !prevTab) step = shiftDown ? -1 : 1;
+        if (rightDown && !prevRight) step = 1;
+        if (leftDown && !prevLeft) step = -1;
+        if (rowsLive && step) g_menuTab.store((g_menuTab.load() + step + mt::kTabs) % mt::kTabs);
+        POINT cur; RECT rc; HWND wnd;
+        if (rowsLive && clickDown && !prevClick && (wnd = WindowFromDC(wglGetCurrentDC())) && GetCursorPos(&cur) &&
+            ScreenToClient(wnd, &cur) && GetClientRect(wnd, &rc) && rc.right > 0 && rc.bottom > 0) {
+            const float x = cur.x * g_menuViewW.load() / rc.right, y = cur.y * g_menuViewH.load() / rc.bottom;
+            int idx[mt::kMaxRows];
+            const int pill = mt::PillAt(x, y), row = mt::RowAt(x, y, TabRows(idx));
+            if (pill >= 0) g_menuTab.store(pill);
+            else if (row >= 0) MenuAction(kMenu[idx[row]].action);
+        }
+        prevTab = tabDown; prevLeft = leftDown; prevRight = rightDown; prevClick = clickDown;
         if (!g_menuKeyCapture.load() && escDown && !prevEsc) g_menuOpen.store(false);
         prevEsc = escDown;
     }

@@ -514,7 +514,7 @@ static uint8_t*              g_mgStubs = nullptr;       // kept after revert: a 
 static uintptr_t             g_mgMapFn = 0, g_mgUnmapFn = 0, g_mgBindFn = 0;   // where this build has them
 static uint8_t               g_mgMapOrig[mapguard::kCallLen], g_mgUnmapOrig[mapguard::kCallLen];
 
-static mapguard::Verdict MgClassify(const void* p, size_t size, mapguard::Region* bad) {
+static mapguard::Verdict MgQuery(const void* p, size_t size, mapguard::Region* bad) {
     return mapguard::Classify((uintptr_t)p, size, [](uintptr_t a, mapguard::Region* r) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (!VirtualQuery((const void*)a, &mbi, sizeof(mbi))) return false;
@@ -522,6 +522,35 @@ static mapguard::Verdict MgClassify(const void* p, size_t size, mapguard::Region
         r->state = mbi.State; r->protect = mbi.Protect;
         return true;
     }, bad);
+}
+
+// Write one byte in every page of [p, p + size), and say whether all of them took it. A RAM
+// buffer gets its own byte back. A fresh glMapBuffer mapping gets a 0: 0x22AC50 orphaned the
+// buffer first, so the contents are undefined until the game writes, and reading from
+// write-combined memory is slow. No C++ objects here: the SEH frame needs that.
+static bool MgPagesWritable(uint8_t* p, size_t size, bool keepBytes) {
+    __try {
+        uint8_t* const end = p + size;
+        for (uint8_t* q = p; q < end; q = (uint8_t*)(((uintptr_t)q | 0xFFF) + 1)) {
+            volatile uint8_t* b = q;
+            *b = keepBytes ? *b : 0;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// VirtualQuery has to work out how far a region's attributes run, which on a big heap segment or
+// a driver mapping cost ~80 us per map (Test Lab, Hawkstone, 2 maps a frame). Touching each page
+// asks the one question that matters, can the game write here, for a few us. Only a pointer that
+// fails is described by VirtualQuery, for the verdict and the log.
+static mapguard::Verdict MgClassify(void* p, size_t size, mapguard::Path path, mapguard::Region* bad) {
+    if (!p) return mapguard::Verdict::Null;
+    if ((uintptr_t)p + size < (uintptr_t)p) return MgQuery(p, size, bad);   // wraps: Classify says so
+    if (MgPagesWritable((uint8_t*)p, size, path != mapguard::Path::GlMap)) return mapguard::Verdict::Ok;
+    const mapguard::Verdict v = MgQuery(p, size, bad);
+    return v == mapguard::Verdict::Ok ? mapguard::Verdict::NotWritable : v;
 }
 
 // Which of 0x22AC50's paths this record takes right now (same three ints the game tests).
@@ -555,12 +584,12 @@ static void* MgMap(void* vb) {
     const size_t size = mapguard::BufferBytes(*(const int32_t*)(rec + mapguard::kVbCount),
                                               *(const int32_t*)(rec + mapguard::kVbStride));
     mapguard::Region bad{};
-    const mapguard::Verdict v = forced ? mapguard::Verdict::Forced : MgClassify(p, size, &bad);
+    const mapguard::Path path = MgPath(rec);
+    const mapguard::Verdict v = forced ? mapguard::Verdict::Forced : MgClassify(p, size, path, &bad);
     if (v == mapguard::Verdict::Ok) return p;
 
     // Whatever path the game is on, a bad pointer is never handed to the flush: it writes
     // into our scratch, and MgUnmap does the right thing with that for the path.
-    const mapguard::Path path = MgPath(rec);
     MgSlot* s = size ? MgSlotFor(vb, size) : nullptr;
     const unsigned n = g_mgFired.fetch_add(1, std::memory_order_relaxed) + 1;
     const unsigned k = ++g_mgKindFired[mapguard::KindIndex(path, v)];

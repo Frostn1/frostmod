@@ -1354,8 +1354,9 @@ void Panel(int width, int height, float scale) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
     Contents(scale);
-    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - 8 * scale;
-    ImGui::SetCursorScreenPos(ImVec2(right - ImGui::CalcTextSize("Home").x - h * 0.5f, ImGui::GetWindowPos().y + 8 * scale));
+    // placed from the contents' right edge, not the window's: the window sizes itself to what is in it
+    const float right = ImGui::GetItemRectMax().x;
+    ImGui::SetCursorScreenPos(ImVec2(right - ImGui::CalcTextSize("Home").x - h * 0.5f, at.y));
     if (animate_menu::Keycap("close", "Home", ImVec2(0, h), 0, true)) animate_menu::Close();
     ImGui::End();
 }

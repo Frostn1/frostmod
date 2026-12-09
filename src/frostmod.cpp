@@ -6558,10 +6558,10 @@ static void MsgFeedStop(bool canBlock) {
 // ---------------------------------------------------------------------------
 // paint sync without MXB App (src/paintsync.h has the rules)
 //
-// When MXB App is running it does paint sync and tells us to refresh, so this stays out of the
-// way: checked before every join, and a rider who starts the app mid-session leaves the room
-// here so the app's join is the only one. Driven by EventInit / EventDeinit, so only the copy the
-// game calls (never the session-only one) runs it.
+// gi.dlo on its own always runs it: MXB App does not manage that game, so it cannot sync it. The
+// app's own copy (frostmod.dlo) runs it only while MXB App is not running, checked before every
+// join, and leaves the room when the app starts so the app's join is the only one. Driven by
+// EventInit / EventDeinit, so only the copy the game calls (never the session-only one) runs it.
 // ---------------------------------------------------------------------------
 static std::mutex              g_psMutex;
 static std::condition_variable g_psWake;
@@ -6772,7 +6772,7 @@ static void PaintSyncThread() {
             if (g_psQuit) break;
             server = g_psServer; rider = g_psRider; bike = g_psBike;
         }
-        const bool app = !server.empty() && PsAppRunning();
+        const bool app = !server.empty() && !g_standalone && PsAppRunning();
         if (app && !appLogged) Log("[paintsync] MXB App is running - it does paint sync, not the game integration");
         appLogged = app;
         if (!room.empty() && (server.empty() || app)) { PsLeave(key, room); room.clear(); }

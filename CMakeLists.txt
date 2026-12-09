@@ -517,6 +517,10 @@ add_test(NAME worldwatch COMMAND worldwatch_test)
 add_executable(fairsend_test tests/fairsend_test.cpp)
 add_test(NAME fairsend COMMAND fairsend_test)
 
+# FrostServer's rider check: mxbserver's rider_check.rs rule, and the CLIENT_DATA bytes it reads.
+add_executable(ridercheck_test tests/ridercheck_test.cpp)
+add_test(NAME ridercheck COMMAND ridercheck_test)
+
 # servermsg.h is spoken by BOTH halves - FrostServer publishes the feed and FrostMod parses
 # it - in two processes that never compile together, so the round trip is proved here.
 add_executable(servermsg_test tests/servermsg_test.cpp)

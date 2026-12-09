@@ -42,12 +42,13 @@ opened, so players see no change. Delete the file to undo.
 The first lines of the log show what went in:
 
 ```
-[config] fixes: setup_guard=1 rejoin_fix=1 crash_guards=1 fair_send=1 (ticks 9) physics=''
+[config] fixes: setup_guard=1 rejoin_fix=1 crash_guards=1 fair_send=1 (ticks 9) rider_check=log-only physics=''
 [http] listening on 127.0.0.1:54210  (...)
 [setup] on (beta21g): ...
 [rejoin] on (beta21g): ...
 [guard] on (beta21g): ...
 [fairsend] on (beta21g): ...
+[ridercheck] on (beta21g, log-only): ...
 ```
 
 Each fix says `on (<build>)`, `off by config`, or `not applied` with the reason (usually a game
@@ -85,6 +86,7 @@ fair_send_ticks: 9   # how far into a rider's silence to act, in 30ms ticks
 rejoin_fix: true     # riders who leave are removed from every screen
 crash_guards: true   # the host crash at +0x7A860
 setup_guard: true    # beta21f "Cheat - Bike Setup" on every joiner
+rider_check: log-only # off | log-only | kick; see below
 physics: ''          # physics profile declared in /frostserver/info; '' = stock
 
 # For each track this server runs, its mxb-mods.com download page.
@@ -114,6 +116,7 @@ maps:
   [Keeping distant riders visible](#keeping-distant-riders-visible). On by default.
 - **`rejoin_fix`**, **`crash_guards`**, **`setup_guard`** — one fix each, described below. All
   on by default; `false` leaves that part of the server exactly as PiBoSo ships it.
+- **`rider_check`** — see [Rider check](#rider-check). `log-only` by default.
 - **`physics`** — the physics profile this server declares, e.g. `'fix-v1'`. It is reported as
   `physics` in `/frostserver/info` and changes nothing on the server itself: each rider
   simulates their own bike, so a physics fix runs in each rider's FrostMod, and only on a
@@ -237,6 +240,35 @@ It comes with `dinput8.dll` (see [How it loads](#how-it-loads)); the log says
 `[setup] on (<build>): ...`. `setup_guard: true` is the default (`false` runs the setup check
 exactly as PiBoSo ships it). FrostMod has the same fix for players who host from the game,
 where plugins do load (`setupguard=0` turns it off there).
+
+## Rider check
+
+Each rider's game tells the server where its bike is, about thirty times a second, and a stock
+server takes that as it comes. FrostServer checks every sample against the one before it, with
+the same limits mxbserver's `rider_check` uses, so both servers answer a rider the same way:
+
+- a position that is not a number;
+- a step longer than 65 m/s allows, or rising or falling faster than 25 m/s;
+- a clock running ahead of the server's. The time a step may cover is the rider's own clock
+  advance, capped by how far the server's clock moved plus 780 ms of jitter, so a fast clock
+  buys no distance and packets that arrive in a bunch are not faults.
+
+A fault is a `[ridercheck] client <id> ...` line in `setupfix.log` (the first 20 from a rider,
+then fewer). A reset to the track or a grid placement is one fault.
+
+```yaml
+rider_check: log-only   # off | log-only | kick
+```
+
+| Value | What a fault costs |
+|---|---|
+| `off` | nothing; positions are not checked |
+| `log-only` | a log line. A position that is not a number is also dropped |
+| `kick` | the same, and 10 faults inside 10 s remove the rider, the way an admin's kick does |
+
+The limits are not calibrated against real races yet: a long fall on a hill track may pass
+25 m/s. Read the `[ridercheck]` lines from a few races before setting `kick`. There is no
+track-bounds check. beta21g only; on another build it logs `not applied` and changes nothing.
 
 ## Styled announcements
 

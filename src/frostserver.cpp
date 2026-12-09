@@ -38,6 +38,7 @@
 #include <cstdarg>
 #include <cstring>
 #include <cctype>
+#include <unordered_map>
 #include <cstdlib>
 #include <ctime>
 
@@ -49,6 +50,7 @@
 #endif
 
 #include "fairsend.h"   // the promotion rule, and the game's candidate-list layout
+#include "ridercheck.h" // is a rider's position sample one a bike could have ridden to
 #include "serverrejoin.h"  // a rider who leaves is taken off everybody's screen
 #include "sessionguards.h" // the host-side crash at +0x7A860 (riderinfo), shared with FrostMod
 #include "setupguard.h"    // beta21f: "Cheat - Bike Setup" on every joiner
@@ -213,6 +215,8 @@ struct Config {
     bool        crashGuards   = true;
     // beta21f bans every joiner for "Cheat - Bike Setup". See setupguard.h.
     bool        setupGuard    = true;
+    // What a rider's impossible position sample costs them. See ridercheck.h.
+    ridercheck::Mode riderCheck = ridercheck::Mode::LogOnly;
     // The physics profile this server declares in /frostserver/info, for FrostMod to apply the
     // same physics patch set on every rider here. Empty: stock physics, nothing declared.
     std::string physics;
@@ -257,6 +261,14 @@ const char* kDefaultConfig =
     "                     # find crashed the host at +0x7A860)\n"
     "setup_guard: true    # beta21f bans every joiner for \"Cheat - Bike Setup\"; this lets\n"
     "                     # a valid setup through and still bans a real setup cheat\n"
+    "\n"
+    "# Every position a rider's game reports is checked: a position that is not a number,\n"
+    "# a step no bike could ride (over 65 m/s, or 25 m/s up or down) and a clock running\n"
+    "# ahead of this server's are faults, logged as [ridercheck] lines in the log. A reset\n"
+    "# to the track or a grid placement is one fault. kick removes a rider after 10 faults\n"
+    "# in 10 seconds; read the log from a few real races before turning it on.\n"
+    "rider_check: log-only   # off | log-only | kick\n"
+    "\n"
     "physics: ''          # physics profile this server declares in /frostserver/info;\n"
     "                     # empty = stock physics. Changes nothing on the server itself\n"
     "\n"
@@ -417,6 +429,11 @@ void LoadConfig() {
         else if (key == "rejoin_fix") { std::string v = lower(stripComment(val)); c.rejoinFix = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "setup_guard") { std::string v = lower(stripComment(val)); c.setupGuard = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "crash_guards") { std::string v = lower(stripComment(val)); c.crashGuards = !(v == "false" || v == "0" || v == "no"); }
+        else if (key == "rider_check") {
+            if (!ridercheck::ParseMode(lower(unquote(stripComment(val))), &c.riderCheck))
+                Log("[config] rider_check must be off, log-only or kick, keeping %s",
+                    ridercheck::ModeName(c.riderCheck));
+        }
         else if (key == "fair_send") { std::string v = lower(stripComment(val)); c.fairSend = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "fair_send_ticks") {
             // Clamped, not trusted. Above the cliff the promotion would arrive too late to
@@ -447,9 +464,10 @@ void LoadConfig() {
     Log("[config] loaded: http=%d api_bind=%s port=%d name='%s' maps=%zu announce=%zu session=%d push=%s",
         (int)c.http, c.apiHost.c_str(), c.apiPort ? c.apiPort : c.port, c.name.c_str(), c.maps.size(), c.announce.size(), (int)c.announceSession,
         c.announceToken.empty() ? "off" : "on");
-    Log("[config] fixes: setup_guard=%d rejoin_fix=%d crash_guards=%d fair_send=%d (ticks %d) physics='%s'",
+    Log("[config] fixes: setup_guard=%d rejoin_fix=%d crash_guards=%d fair_send=%d (ticks %d) "
+        "rider_check=%s physics='%s'",
         (int)c.setupGuard, (int)c.rejoinFix, (int)c.crashGuards, (int)c.fairSend, c.fairSendTicks,
-        c.physics.c_str());
+        ridercheck::ModeName(c.riderCheck), c.physics.c_str());
     std::lock_guard<std::mutex> lk(g_cfgMutex);
     g_cfg = std::move(c);
 }
@@ -1273,6 +1291,79 @@ static void StartFairSend(bool on, int ticks) {
         ticks, kCliffTicks);
 }
 
+// ---- rider check: a position no bike could have ridden to (ridercheck.h) ------------------
+using HubFn   = int (*)(void* client, void* reader);
+using EjectFn = int (*)(int id, int reason, int detail);
+struct RiderSeat {
+    int32_t           id = 0;
+    ridercheck::Watch watch;
+    unsigned long long faults = 0;
+};
+static HubFn   g_hubOrig = nullptr;
+static EjectFn g_eject   = nullptr;
+static bool    g_riderKick = false;
+static std::unordered_map<void*, RiderSeat> g_riderSeats;   // by client record; the hub runs on one thread
+static std::atomic<bool> g_riderRan{false};
+
+static int RiderCheckHub(void* client, void* reader) {
+    const auto* r = static_cast<const uint8_t*>(reader);
+    const int32_t len = *reinterpret_cast<const int32_t*>(r + ridercheck::kReaderLenAt);
+    const int32_t pos = *reinterpret_cast<const int32_t*>(r + ridercheck::kReaderPosAt);
+    ridercheck::Sample s;
+    // A failed read leaves the game's reader past its end.
+    if (pos >= len || !ridercheck::Parse(*reinterpret_cast<const uint8_t* const*>(r) + pos, (size_t)(len - pos), &s))
+        return g_hubOrig(client, reader);
+    const int32_t id = *static_cast<const int32_t*>(client);
+    if (!g_riderRan.exchange(true)) Log("[ridercheck] ran: first position sample, from client %d", id);
+    RiderSeat& seat = g_riderSeats[client];
+    if (seat.id != id) seat = RiderSeat{id};
+    if (!s.onTrack) {
+        seat.watch.LeaveTrack();
+        return g_hubOrig(client, reader);
+    }
+    const ULONGLONG now = GetTickCount64();
+    const std::string fault = seat.watch.Observe(s.tick, (int32_t)(now / 30), s.position);
+    if (fault.empty()) return g_hubOrig(client, reader);
+    const bool kick = seat.watch.Fault(now) && g_riderKick;
+    // A moved bike faults thirty times a second.
+    ++seat.faults;
+    if (kick || ShouldLog(seat.faults))
+        Log("[ridercheck] client %d %s%s (%llu from this rider)", id, fault.c_str(), kick ? ": kicked" : "",
+            seat.faults);
+    if (kick) {
+        g_riderSeats.erase(client);
+        g_eject(id, ridercheck::kEjectKicked, 0);
+        return 0;
+    }
+    // A position that is not a number never reaches the game, in either mode.
+    return ridercheck::Finite(s.position) ? g_hubOrig(client, reader) : 0;
+}
+
+static void StartRiderCheck(ridercheck::Mode mode) {
+    if (mode == ridercheck::Mode::Off) { Log("[ridercheck] off by config; rider positions are not checked"); return; }
+    using namespace ridercheck;
+    const uintptr_t hub = Located(kRvaHub), dataCase = Located(kRvaCase), read = Located(kRvaReadI32),
+                    eject = Located(kRvaEject);
+    // The hub's tables must send type 0x28 to the case we check.
+    uint8_t index = 0, entry[4];
+    if (!CodeIs(hub, kHub, kHubLen) || !CodeIs(dataCase, kCase, kCaseLen) || !CodeIs(read, kReadI32, kReadI32Len) ||
+        !CodeIs(eject, kEject, kEjectLen) || !ReadCode(kRvaCaseIndex + kClientData - 8, &index, 1) ||
+        !ReadCode(kRvaCaseTable + 4 * index, entry, sizeof(entry)) ||
+        (uint32_t)sessionguards::Disp32(entry) != (uint32_t)dataCase) {
+        Log("[ridercheck] not applied: the rider-state handler is not beta21g's. Nothing patched.");
+        return;
+    }
+    g_eject = reinterpret_cast<EjectFn>(g_base + eject);
+    g_riderKick = mode == Mode::Kick;
+    if (!Hook(hub, reinterpret_cast<void*>(&RiderCheckHub), reinterpret_cast<void**>(&g_hubOrig))) {
+        Log("[ridercheck] not applied: could not hook +0x%llX", (unsigned long long)hub);
+        return;
+    }
+    Log("[ridercheck] on (beta21g, %s): every rider's position is checked for a step no bike could ride and "
+        "a clock ahead of this server's%s (hook at +0x%llX)", ModeName(mode),
+        g_riderKick ? "; 10 faults in 10 s removes the rider" : "", (unsigned long long)hub);
+}
+
 static void StartHooks() {
     Config c;
     { std::lock_guard<std::mutex> lk(g_cfgMutex); c = g_cfg; }
@@ -1281,6 +1372,7 @@ static void StartHooks() {
     StartRejoinFix(c.rejoinFix);
     StartCrashGuards(c.crashGuards);
     StartFairSend(c.fairSend, c.fairSendTicks);
+    StartRiderCheck(c.riderCheck);
 }
 
 #else

@@ -19,8 +19,22 @@ FrostServer on any stock dedicated server.
 - **`api_bind`**: who can reach the HTTP API. It answers this PC only (`127.0.0.1`) until you
   set `'0.0.0.0'`, so an update opens no new port to the internet. `http: false` turns the API
   off.
+- **The game integration on its own: `gi.dlo`.** The same binary as `frostmod.dll`, dropped into
+  the game's `plugins` folder under the name `gi.dlo`, runs with no MXB App and no injector. Its
+  settings are `gi.ini` beside it (the same keys as `frostmod_radar.cfg`, which it reads until
+  `gi.ini` exists), the rest of its files go in `plugins\gi\`, and the server filter is on
+  unless `filter=0`. What only MXB App reads (session block, Game SDK feed, command files,
+  master list, protection log) stays off. Next to the app's `frostmod.dlo` it stands down and
+  says so in the log, so the copy the app keeps current is the one that runs. MXB App's install
+  names and files are unchanged.
 
 ### Changed
+- **The in-game menu (F8) has tabs.** A row of pills across the top (Mods, Bike, Overlay)
+  picks what shows under it; Tab or the arrow keys switch, and so does a click on a pill. A
+  click on a row runs it. Every row keeps its key, which works from any tab, and on/off rows
+  show a switch. The menu is titled Game Integration.
+- Material shaders, Roost and dust, Video screen and Pet are no longer in the F8 menu: they
+  belong to Spectra and Animate. Their settings and saved values are unchanged.
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,
   their own counters, and their own API port: through `dinput8.dll` the API listens on the
   server's own game port unless `port` or `api_bind` sets one, and moves to the next free port

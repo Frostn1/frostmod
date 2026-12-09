@@ -450,7 +450,7 @@ add_executable(tyrefallback_test tests/tyrefallback_test.cpp)
 add_test(NAME tyrefallback COMMAND tyrefallback_test)
 
 # --- lookup guard test ----------------------------------------------------------
-# The 45 clamped "nothing found" exits, the animation and NULL stubs (src/lookupguard.h); on
+# The 46 clamped "nothing found" exits, the animation and NULL stubs (src/lookupguard.h); on
 # Windows the clamp and animation stubs run on an executable page.
 add_executable(lookupguard_test tests/lookupguard_test.cpp)
 add_test(NAME lookupguard COMMAND lookupguard_test)

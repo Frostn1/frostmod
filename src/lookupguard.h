@@ -18,9 +18,17 @@
 //    The sites were picked by tracing each exit forward (tools: the beta21f image): the index
 //    must reach `imul <it>, <entry size>` for that same list before anything tests it for -1
 //    or a sign, nothing may read the flags the clamp leaves, and no branch may land inside the
-//    patched bytes. 43 exits pass; two more are consumers of an index that comes in junk:
+//    patched bytes. 43 exits pass; three more are consumers of an index that comes in junk:
 //      +0x2075D  the second trainer loader's tyre (beta21e +0x208B4, 6 reports)
 //      +0x41B42  the bike-list entry's tyre argument (beta21e +0x41C88)
+//      +0x5D073  the series of an online setup load. When the event mode ([r15+0x270]) is not
+//                0 or 3 the function skips the series lookup and loads the series index from
+//                [rsp+0xb8], the slot that holds the bike index. A bike index past the end of
+//                the series list builds `%sseries\%s\%s\%s.cfg` from whatever follows the
+//                list, and sprintf walks off it (msvcr90+0x36EDE under +0x5DD91; beta21e
+//                +0x5DE04). The only reader on that path, +0x5DD48, takes -1 as "no series",
+//                the value the lookup itself gives for an empty name (+0x5D155), so this site
+//                becomes -1 instead of 0: the first series' setup is not a safe stand-in.
 //
 // 2. A NaN ANIMATION PHASE (+0x2686C0). 0x22016E samples a keyframed animation channel at
 //    phase t ([rbp+0x84]): key = (int)((keys - 1) * t). A NaN t turns into INT_MIN, which is
@@ -61,12 +69,14 @@ struct ClampSite {
     uint32_t stride;       // the list's entry size, for the log and the test
     uint32_t cmpRva;       // the loop's `cmp r32, [rip+count]` (0 for the two consumers)
     uint8_t  cmpLen;       // its length; its last four bytes are the disp to `count`
+    int8_t   none = 0;     // what an index out of range becomes: 0, or -1 where the game reads -1 as "none"
 };
 
 constexpr ClampSite kClamps[] = {
     {0x01CFC7, 6, {0x8b, 0x5c, 0x24, 0x68, 0xeb, 0x04}, 4,  3, 0x0F3DC98, 0x01CFD1, 0, 0x234, 0x01CFBF, 6},   // ebx series
     {0x02075D, 7, {0x4d, 0x69, 0xc9, 0x08, 0x06, 0x00, 0x00}, 7,  9, 0x109DECC, 0x020764, 1, 0x608, 0x000000, 0},   // r9d tyre
     {0x041B42, 8, {0x4c, 0x63, 0x9c, 0x24, 0x38, 0x08, 0x00, 0x00}, 8, 11, 0x109DECC, 0x041B4A, 0, 0x608, 0x000000, 0},   // r11d tyre
+    {0x05D073, 7, {0x8b, 0xac, 0x24, 0xb8, 0x00, 0x00, 0x00}, 7,  5, 0x0F3DC98, 0x05D07A, 0, 0x234, 0x000000, 0, -1},   // ebp series, online
     {0x05D1A8, 7, {0x8b, 0xac, 0x24, 0xb8, 0x00, 0x00, 0x00}, 7,  5, 0x0F3DC98, 0x05D1AF, 0, 0x234, 0x05D1A0, 6},   // ebp series
     {0x05DA8C, 7, {0x8b, 0xbc, 0x24, 0xb0, 0x00, 0x00, 0x00}, 7,  7, 0x0F3DC64, 0x05DA93, 0, 0x268, 0x05DA84, 6},   // edi list
     {0x05DC58, 8, {0x44, 0x8b, 0xa4, 0x24, 0xb4, 0x00, 0x00, 0x00}, 8, 12, 0x109DECC, 0x05DC60, 0, 0x608, 0x05DC50, 6},   // r12d tyre
@@ -157,8 +167,13 @@ inline size_t BuildClamp(uint8_t* s, uintptr_t stubVa, uint64_t base, const Clam
     const size_t jbAt = e.o;
     e.b(0x72); e.b(0);                                                        // jb ok
     e.lockInc(counter);
-    if (r >= 8) e.b(0x45);
-    e.b(0x31); e.b((uint8_t)(0xc0 | ((r & 7) << 3) | (r & 7)));               // xor r32, r32
+    if (c.none == -1) {
+        if (r >= 8) e.b(0x41);
+        e.b(0x83); e.b((uint8_t)(0xc8 | (r & 7))); e.b(0xff);                 // or r32, -1
+    } else {
+        if (r >= 8) e.b(0x45);
+        e.b(0x31); e.b((uint8_t)(0xc0 | ((r & 7) << 3) | (r & 7)));           // xor r32, r32
+    }
     s[jbAt + 1] = (uint8_t)(e.o - (jbAt + 2));
     if (c.clampFirst) for (int i = 0; i < c.replay; ++i) e.b(c.bytes[i]);
     e.jmpAbs(base + c.back);

@@ -7235,7 +7235,7 @@ static DWORD WINAPI PhysThread(LPVOID) {
             // an empty barhold_off.flag sits next to frostmod.log. Looked at every 15 s.
             char flag[MAX_PATH] = {0};
             strcpy_s(flag, g_logPath);
-            if (char* s = strrchr(flag, '\')) { *(s + 1) = 0; strcat_s(flag, "barhold_off.flag"); }
+            if (char* s = strrchr(flag, '\\')) { *(s + 1) = 0; strcat_s(flag, "barhold_off.flag"); }
             static int was = -1;
             const int now = !BhSet(GetFileAttributesA(flag) == INVALID_FILE_ATTRIBUTES).empty();
             if (now != was) Log("[physics] local test build: bar hold %s (not on a server)", now ? "ON" : "off");

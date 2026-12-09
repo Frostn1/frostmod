@@ -325,9 +325,13 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item dist/dinput8.dll $stage
           Copy-Item THIRD-PARTY-LICENSES.txt $stage
+          Copy-Item linen-server/linen-setup.ps1, linen-server/setup.bat, README-LINEN-SERVER.md $stage
           $readme = @(
             "FrostServer - for MX Bikes DEDICATED servers (beta21f and beta21g)"
             "https://github.com/Frostn1/frostmod  (docs/FROSTSERVER.md)"
+            ""
+            "NEW SERVER: double-click setup.bat. It builds a separate server folder with every fix"
+            "on and a start.bat. See README-LINEN-SERVER.md."
             ""
             "Server fixes, nothing to install for players: the beta21f 'Cheat - Bike Setup' ban,"
             "riders who left staying on screen, the join crash at +0x7A860, distant riders vanishing."

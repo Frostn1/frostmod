@@ -109,9 +109,11 @@ more than one. The model's own screen from `animate.ini` always comes first. The
 is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
 runs are picked up within two seconds.
 
-**The menu.** `Home` opens Animate's menu in game, and closes it. It shows each screen's faces as live
-previews (click one to pick it, the same pick `]` and `[` make), and switches for animated paints, screen
-glow and updates. While it is open the game takes no keyboard or mouse input.
+**The menu.** `Home` opens Animate's menu in game, a strip at the bottom centre, and closes it. It holds
+only what is animated on the bike and gear you ride: each screen's faces as live previews (click one, or
+the `[` and `]` keys beside them), the paint switch when an animated paint is loaded, and the glow switch
+when a screen glows. With nothing animated it says so. While it is open the game takes no keyboard
+or mouse input.
 
 ### pack.ini
 
@@ -203,15 +205,14 @@ it downloads it next to itself. The new file goes in only if Windows confirms it
 Creste LLC, and it loads the next time the game starts. `plugins\animate.log` records each step,
 in lines that start with `update:`.
 
-A rider who wants to keep the version they have turns updates off in the menu, which writes this
-to `plugins\animate.ini` (by hand works too):
+A rider who wants to keep the version they have puts this in `plugins\animate.ini`:
 
 ```ini
 [plugin]
 update = off
 ```
 
-`paints = off` in the same section, or the menu's switch, keeps animated paints still on their first frame.
+`paints = off` in the same section, or the menu's Paints switch, keeps animated paints still on their first frame.
 
 ## With the game integration or MXB App installed
 

@@ -8243,12 +8243,41 @@ static std::unordered_map<uint64_t, TrSpec> g_trSpecs;   // (name << 8 | level) 
 static std::atomic<uint64_t>                 g_trInPlace{0}, g_trInPlaceBytes{0};
 static uint64_t TrKey(GLuint id, GLint level) { return (uint64_t)id << 8 | (uint64_t)level; }
 
+// The check costs a glGetIntegerv on every upload, and the game uploads these textures every
+// frame. Under NVIDIA threaded optimization (which nvthreadopt=1 turns on) that call waits for
+// the driver thread to empty its queue, which costs more than the re-allocation it saves.
+// So the first kTrProbe checks are timed, and if they averaged above kTrProbeMaxUs, the check
+// stops for the session and the game's uploads go through as they are.
+static constexpr unsigned kTrProbe = 64;
+static constexpr double   kTrProbeMaxUs = 20.0;
+static std::atomic<bool>     g_trOff{false};
+static std::atomic<unsigned> g_trProbeN{0};
+static std::atomic<int64_t>  g_trProbeTicks{0};
+
 // True when the glTexImage2D about to happen re-specifies the bound level exactly as it is.
 // The driver's own width/height/compressed state is checked too: glCompressedTexImage2D and
 // glCopyTexImage2D can change a level without passing through this hook.
 static bool TrSameSpec(GLint level, GLint ifmt, GLsizei w, GLsizei h, GLuint* id) {
     GLint bound = 0;
+    const bool probe = g_trProbeN.load(std::memory_order_relaxed) < kTrProbe;
+    LARGE_INTEGER t0, t1;
+    if (probe) QueryPerformanceCounter(&t0);
     glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
+    if (probe) {
+        QueryPerformanceCounter(&t1);
+        const int64_t dt = t1.QuadPart - t0.QuadPart;
+        const int64_t ticks = g_trProbeTicks.fetch_add(dt) + dt;
+        if (g_trProbeN.fetch_add(1) + 1 == kTrProbe) {
+            LARGE_INTEGER f;
+            QueryPerformanceFrequency(&f);
+            const double us = 1e6 * (double)ticks / (double)f.QuadPart / kTrProbe;
+            if (us > kTrProbeMaxUs) g_trOff.store(true);
+            Log("[texrespec] the bound-texture check takes %.1f us on average (%u uploads)%s", us, kTrProbe,
+                us > kTrProbeMaxUs ? " - the driver queues GL on another thread, so asking costs more than "
+                                     "re-allocating: same-size uploads go through as the game makes them"
+                                   : "");
+        }
+    }
     *id = (GLuint)bound;
     if (!bound) return false;
     {
@@ -8277,7 +8306,8 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
             use = TcChoose(target, level, ifmt, w, h, border, format, type, px, _ReturnAddress(), &id);
         } catch (...) { use = ifmt; g_tcLive.store(false); Log("[texcompress] error - swapping off"); }
     }
-    const bool track = !face && use == ifmt && target == GL_TEXTURE_2D && border == 0 && level >= 0 && level < 16;
+    const bool track = !face && use == ifmt && target == GL_TEXTURE_2D && border == 0 && level >= 0 && level < 16 &&
+                       !g_trOff.load(std::memory_order_relaxed);
     GLuint bound = 0;
     if (track) {
         bool same = false;
@@ -9848,7 +9878,16 @@ void Tick() {
     AdvanceReload();   // run at most one reload step, so a frame presents between steps
 }
 
-BOOL WINAPI hkSwapBuffers(HDC hdc)      { Tick(); return g_origSwapBuffers(hdc); }
+// gdi32!SwapBuffers (what MX Bikes calls) presents through opengl32!wglSwapBuffers, so both
+// hooks run for one frame. One Tick per present: the wgl hook skips its own inside this one.
+static thread_local bool t_inGdiSwap = false;
+BOOL WINAPI hkSwapBuffers(HDC hdc) {
+    Tick();
+    t_inGdiSwap = true;
+    const BOOL r = g_origSwapBuffers(hdc);
+    t_inGdiSwap = false;
+    return r;
+}
 // ===========================================================================
 // PIP3D: Pip riding on the bike itself (petbike=1..3), a low-poly 3D chicken drawn into the
 // game's 3D view at swap time (src/pip3d.h has the mesh, the pose and the bike frame).
@@ -10586,7 +10625,7 @@ static void Swap(HDC hdc) {
 static void Pip3dTelemetry(const void* data, int size) { pip3dgl::Telemetry(data, size); }
 
 BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
-    Tick();
+    if (!t_inGdiSwap) Tick();
     // Draw the GL overlay only when the sanctioned Draw() path is NOT feeding the
     // engine this frame. On track the game calls Draw() every frame (g_drawCalls
     // advances) -> skip GL, no double image. In menus / injected mode Draw() never

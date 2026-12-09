@@ -205,15 +205,14 @@ it downloads it next to itself. The new file goes in only if Windows confirms it
 Creste LLC, and it loads the next time the game starts. `plugins\animate.log` records each step,
 in lines that start with `update:`.
 
-A rider who wants to keep the version they have turns updates off in the menu, which writes this
-to `plugins\animate.ini` (by hand works too):
+A rider who wants to keep the version they have puts this in `plugins\animate.ini`:
 
 ```ini
 [plugin]
 update = off
 ```
 
-`paints = off` in the same section, or the menu's switch, keeps animated paints still on their first frame.
+`paints = off` in the same section, or the menu's Paints switch, keeps animated paints still on their first frame.
 
 ## With the game integration or MXB App installed
 

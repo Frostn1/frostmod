@@ -50,6 +50,7 @@
 #include "MinHook.h"
 #include "offsets.h"
 #include "antifreeze.h"
+#include "physprofile.h" // the physics profile a server declares, and proving we applied it
 #include "aussie.h"     // aussiemode=1: other riders' collision bodies on the Beta 20 spring
 #include "servermsg.h" // rider-visibility patch: the numbers and the arithmetic
 #include "trainer.h"
@@ -6323,13 +6324,12 @@ static void MsgResetForNewServer() {
     g_msgQueue.Reset();
 }
 
-// GET the feed from <ip>:<port>. "" on any failure, which the caller counts.
-static std::string MsgHttpGet(uint32_t ipNet, int port, uint32_t since) {
+// GET `path` from the FrostServer at <ip>:<port>. "" on any failure, which the caller counts.
+static std::string MsgHttpGet(uint32_t ipNet, int port, const wchar_t* path) {
     std::string out;
     const unsigned char* b = (const unsigned char*)&ipNet;
-    wchar_t host[32], path[64];
+    wchar_t host[32];
     _snwprintf_s(host, _countof(host), _TRUNCATE, L"%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
-    _snwprintf_s(path, _countof(path), _TRUNCATE, L"/frostserver/messages?since=%u", (unsigned)since);
 
     // NO_PROXY: this is a direct address on the player's own route to the game server, and
     // a corporate proxy has no business in the middle of it.
@@ -6395,7 +6395,9 @@ static DWORD WINAPI MsgFeedThread(LPVOID) {
         uint32_t since;
         { std::lock_guard<std::mutex> lk(g_msgMutex); since = g_msgQueue.LastSeq(); }
 
-        const std::string body = MsgHttpGet(ip, g_msgPort.load(), since);
+        wchar_t path[64];
+        _snwprintf_s(path, _countof(path), _TRUNCATE, L"/frostserver/messages?since=%u", (unsigned)since);
+        const std::string body = MsgHttpGet(ip, g_msgPort.load(), path);
         std::vector<servermsg::Message> msgs;
         uint32_t head = 0;
         if (body.empty() || !servermsg::ParseFeedJson(body, msgs, head)) {
@@ -7141,12 +7143,116 @@ static void CapLog(const char* dir, const void* sa, const char* buf, int len) {
     if (n) { LogHexTag("[cap.hex]", buf, (size_t)n); LogPrintableRuns("[cap.str]", buf, (size_t)n); }
 }
 
+// ---------------------------------------------------------------------------
+// Physics profile (physprofile.h). The server we are on says which physics fixes every rider
+// runs there. We apply exactly those, prove it with one datagram on the game's own socket, and
+// take them off when we leave. On a server that declares nothing, no physics fix is on.
+// ---------------------------------------------------------------------------
+static std::mutex       g_physMutex;
+static SOCKET           g_physSock  = INVALID_SOCKET;   // the game's socket and where it sends:
+static sockaddr_storage g_physTo{};                     // the proof goes out the same way
+static int              g_physToLen = 0;
+// Datagrams in a row to g_physTo. The server browser asks each listed server once; a join
+// sends a second. Only a second makes us ask that server anything.
+static int              g_physRun   = 0;
+static HANDLE           g_physWake   = nullptr;         // that second datagram: ask now
+static HANDLE           g_physThread = nullptr;
+
+static DWORD WINAPI PhysThread(LPVOID) {
+    const physprofile::Profile* on = nullptr;   // the profile whose fixes are applied
+    SOCKET           sock = INVALID_SOCKET;     // the server we are on, as the game reaches it
+    sockaddr_storage to{};
+    int      toLen  = 0;
+    uint32_t ip     = 0;
+    uint32_t lastIp = 0;
+    int      fails  = 0;
+    while (!g_msgQuit.load()) {
+        WaitForSingleObject(g_physWake, (DWORD)physprofile::kRefreshMs);
+        if (g_msgQuit.load()) break;
+
+        {
+            std::lock_guard<std::mutex> lk(g_physMutex);
+            uint16_t port;
+            if (!g_msgServerIp.load()) {
+                // MsgFeedThread zeroes it when the traffic stops: we left. Forget the address,
+                // so joining the same server again counts its datagrams from one.
+                ip = 0;
+                g_physToLen = 0;
+            } else if (g_physRun >= 2 && SockV4(&g_physTo, &ip, &port)) {
+                sock = g_physSock; to = g_physTo; toLen = g_physToLen;
+            }
+            // Otherwise the game sent one datagram somewhere else: still on the server we had.
+        }
+        if (ip != lastIp) {
+            lastIp = ip; fails = 0;
+            if (on) Log("[physics] left the server: profile '%s' off, stock physics.", on->name);
+            on = nullptr;
+        }
+        if (!ip || fails >= kMsgMaxFail) continue;
+
+        std::string profile, nonce;
+        if (!physprofile::ParseChallenge(MsgHttpGet(ip, g_msgPort.load(), L"/frostserver/physics/challenge"),
+                                         &profile, &nonce)) {
+            // No FrostServer, or one that declares no profile. Once a profile is on, a missed
+            // answer changes nothing: it stays until we leave.
+            if (!on) ++fails;
+            continue;
+        }
+        const physprofile::Profile* p = physprofile::Find(profile);
+        if (!p) {
+            Log("[physics] this server runs physics profile '%s', which this FrostMod does not have. "
+                "Nothing applied, nothing proven: update FrostMod to ride here.", profile.c_str());
+            fails = kMsgMaxFail;
+            continue;
+        }
+        // Fixes go on and off here: on for the ids the profile lists, off for every other one,
+        // each appending "id=<bytes read back from the patched code>" to `live`. No physics fix
+        // exists yet, so there is nothing to switch and `live` is empty.
+        const std::string live;
+        if (p != on) {
+            on = p;
+            Log("[physics] this server runs physics profile '%s': applied (fixes: %s).", p->name,
+                *p->fixes ? p->fixes : "none");
+        }
+        const std::string ack = physprofile::BuildAck(nonce, physprofile::Proof(nonce, p->name, live));
+        for (int i = 0; i < 2; ++i)   // one may be lost; FrostServer ignores the second
+            g_origSendto(sock, ack.data(), (int)ack.size(), 0, (const sockaddr*)&to, toLen);
+    }
+    return 0;
+}
+
+static void PhysStart() {
+    if (g_physThread) return;
+    g_physWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_physThread = CreateThread(nullptr, 0, PhysThread, nullptr, 0, nullptr);
+}
+
+// g_msgQuit is already set: MsgFeedStop runs first.
+static void PhysStop(bool canBlock) {
+    if (g_physWake) SetEvent(g_physWake);
+    if (g_physThread && canBlock) {
+        WaitForSingleObject(g_physThread, 2000);
+        CloseHandle(g_physThread);
+        g_physThread = nullptr;
+    }
+}
+
 // Where the game is sending, which is the server the player joined. Only the destination
-// address is read - never the datagram - and only to know who to ask for announcements.
-static void MsgLatchServer(const sockaddr* to) {
+// address is read - never the datagram - and only to know who to ask for announcements and
+// for its physics profile.
+static void MsgLatchServer(SOCKET s, const sockaddr* to, int tolen) {
     uint32_t ip; uint16_t port;
     if (!SockV4(to, &ip, &port) || !ip) return;
     if (CapIsMaster(to)) return;                 // the master server, not a game server
+    if (tolen > 0 && (size_t)tolen <= sizeof(g_physTo)) {
+        std::lock_guard<std::mutex> lk(g_physMutex);
+        if (s == g_physSock && tolen == g_physToLen && memcmp(&g_physTo, to, (size_t)tolen) == 0) {
+            if (++g_physRun == 2 && g_physWake) SetEvent(g_physWake);
+        } else {
+            g_physSock = s; g_physToLen = tolen; g_physRun = 1;
+            memcpy(&g_physTo, to, (size_t)tolen);
+        }
+    }
     const unsigned char* p = (const unsigned char*)&ip;
     g_msgServerSeenMs.store(GetTickCount64(), std::memory_order_relaxed);
     if (g_msgServerIp.exchange(ip) != ip)
@@ -7155,7 +7261,7 @@ static void MsgLatchServer(const sockaddr* to) {
 }
 
 int WSAAPI hkSendto(SOCKET s, const char* buf, int len, int flags, const sockaddr* to, int tolen) {
-    MsgLatchServer(to);
+    MsgLatchServer(s, to, tolen);
     if (CapIsMaster(to)) CapLog("SEND", to, buf, len);
     return g_origSendto(s, buf, len, flags, to, tolen);
 }
@@ -12181,6 +12287,7 @@ DWORD WINAPI Init(LPVOID) {
     }
 
     MsgFeedStart();
+    PhysStart();
 
     Log("[init] ready%s. If loaded as a plugin (or injected before launch) watch for a "
         "[capture] scan line with ext='pkz' - that's the mods scan we need.",
@@ -12218,6 +12325,7 @@ static void PinSelf() {
 // ---- teardown (src/unload.h has the order and why) -------------------------------------------
 static void TdStopThreads(bool canBlock) {
     MsgFeedStop(canBlock);   // no-op in the plugin copy, which never started one
+    PhysStop(canBlock);
     HangWatchStop(canBlock);
     MdStop(canBlock);
     if (g_nvThread && canBlock) {

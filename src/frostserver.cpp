@@ -1317,22 +1317,18 @@ static int RiderCheckHub(void* client, void* reader) {
     if (!g_riderRan.exchange(true)) Log("[ridercheck] ran: first position sample, from client %d", id);
     RiderSeat& seat = g_riderSeats[client];
     if (seat.id != id) seat = RiderSeat{id};
-    if (s.entities != ridercheck::Entities::State) {
-        if (s.entities == ridercheck::Entities::None) seat.watch.LeaveTrack();
-        return g_hubOrig(client, reader);
-    }
     const ULONGLONG now = GetTickCount64();
-    const std::string fault = seat.watch.Observe(s.tick, (int32_t)(now / 30), s.position);
+    const std::string fault = seat.watch.Take(s, (int32_t)(now / 30));
     if (fault.empty()) return g_hubOrig(client, reader);
     const bool kick = seat.watch.Fault(now) && g_riderKick;
+    const bool kicked = kick && g_eject(id, ridercheck::kEjectKicked, 0) == 0;
     // A moved bike faults thirty times a second.
     ++seat.faults;
-    if (kick || ShouldLog(seat.faults))
-        Log("[ridercheck] client %d %s%s (%llu from this rider)", id, fault.c_str(), kick ? ": kicked" : "",
-            seat.faults);
-    if (kick) {
+    if (kicked || ShouldLog(seat.faults))
+        Log("[ridercheck] client %d %s%s (%llu from this rider)", id, fault.c_str(),
+            kicked ? ": kicked" : kick ? ": eject refused" : "", seat.faults);
+    if (kicked) {
         g_riderSeats.erase(client);
-        g_eject(id, ridercheck::kEjectKicked, 0);
         return 0;
     }
     // A position that is not a number never reaches the game, in either mode.

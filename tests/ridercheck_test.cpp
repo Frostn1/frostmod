@@ -49,15 +49,16 @@ int main() {
         CHECK(faults > 60, "a doubled clock faults once its 26 ticks of slack are spent");
         CHECK(first.find("ticks ahead") != std::string::npos, first.c_str());
     }
+    // A position that is not a number is a fault whatever the entity list says, and is never kept.
     {
         Watch w;
-        const float nan[3] = {NAN, 0.0f, 0.0f}, inf[3] = {0.0f, INFINITY, 0.0f};
-        CHECK(w.Observe(0, 0, nan) == "position is not finite", "NaN is a fault on the first sample");
-        CHECK(w.Observe(1, 1, inf) == "position is not finite", "so is an infinity");
-        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0};
-        w.Observe(2, 2, a);
-        w.Observe(3, 3, nan);
-        CHECK(!w.Observe(4, 4, far).empty(), "a position that is not a number does not move where the next step starts");
+        const Sample nanPits{0, {NAN, 0.0f, 0.0f}, Entities::None}, infIdle{1, {0.0f, INFINITY, 0.0f}, Entities::NoState};
+        CHECK(w.Take(nanPits, 0) == "position is not finite", "NaN from the pits is a fault");
+        CHECK(w.Take(infIdle, 1) == "position is not finite", "so is an infinity with no entity state");
+        w.Take({2, {0, 0, 0}, Entities::State}, 2);
+        CHECK(w.Take({3, {NAN, 0, 0}, Entities::State}, 3) == "position is not finite", "and on track");
+        CHECK(!w.Take({4, {500, 0, 0}, Entities::State}, 4).empty(),
+              "a position that is not a number does not move where the next step starts");
     }
     // A 6 m drop in one tick is under the 65 m/s step but not a fall.
     {
@@ -75,34 +76,72 @@ int main() {
         }
         CHECK(faults == 0, "a burst of late samples is not a clock running ahead");
     }
-    // A duplicate or late sample is not judged, and does not move where the next step starts.
+    // A sample not newer than the last kept moves nothing: a frozen clock is no way to ride.
     {
         Watch w;
         const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0};
         w.Observe(1000, 0, a);
-        CHECK(w.Observe(1000, 1, far).empty() && w.Observe(990, 2, far).empty(), "not newer: not judged");
-        CHECK(!w.Observe(1001, 3, far).empty(), "the next newer sample is measured from the last judged one");
+        CHECK(w.Observe(1000, 1, a).empty(), "a duplicate is clean");
+        CHECK(!w.Observe(1000, 1, far).empty() && !w.Observe(990, 2, far).empty(), "an old tick somewhere else is a fault");
+        CHECK(!w.Observe(1001, 3, far).empty(), "and the next newer sample is still measured from the last kept one");
     }
-    // A restarted clock (a tick far behind) is no way to move: the step is judged over server time.
+    // A clock see-sawing 27 ticks back and forth, 52 m further on each forward sample.
     {
         Watch w;
-        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0}, near[3] = {3, 0, 0};
-        w.Observe(1000, 0, a);
+        const float start[3] = {0, 0, 0};
+        w.Observe(5000, 0, start);
+        int faults = 0;
+        for (int i = 0; i < 200; ++i) {
+            const float at[3] = {52.0f * ((i + 1) / 2), 0, 0};
+            faults += !w.Observe(i % 2 ? 5000 : 5000 - 27, i + 1, at).empty();
+        }
+        CHECK(faults >= 100, "every jump behind a see-sawing clock is a fault");
+    }
+    // A sample overtaken in flight by a full second is not a restart: no fault, now or after.
+    {
+        Watch w;
+        int faults = 0;
+        for (int tick = 0; tick <= 100; ++tick) {
+            const float at[3] = {0.6f * tick, 0, 0};
+            faults += !w.Observe(tick, tick, at).empty();
+        }
+        const float late[3] = {0.6f * 67, 0, 0};
+        faults += !w.Observe(67, 101, late).empty();
+        for (int tick = 101; tick < 150; ++tick) {
+            const float at[3] = {0.6f * tick, 0, 0};
+            faults += !w.Observe(tick, tick + 1, at).empty();
+        }
+        CHECK(faults == 0, "a sample 33 ticks late faults nothing");
+    }
+    // A restarted clock (30 s behind) is one fault and no way to move.
+    {
+        Watch w;
+        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0}, near[3] = {3, 0, 0}, on[3] = {3.6f, 0, 0};
+        w.Observe(5000, 0, a);
         CHECK(w.Observe(10, 3, far).rfind("moved 500.00 m in 0.090 s", 0) == 0, "a teleport behind a clock restart");
         Watch honest;
-        honest.Observe(1000, 0, a);
-        CHECK(honest.Observe(10, 3, near).empty(), "a restart with the bike where three ticks put it is clean");
-        const float on[3] = {3.6f, 0, 0};
+        honest.Observe(5000, 0, a);
+        CHECK(honest.Observe(10, 3, near) == "its clock restarted", "a restart is one fault");
         CHECK(honest.Observe(11, 4, on).empty(), "and riding goes on under the new clock");
     }
-    // Only the pits start the next step from nothing.
+    // The pits start the next step from nothing only after three seconds there.
     {
         Watch w;
-        const float a[3] = {0, 0, 0}, far[3] = {500, 0, 0};
-        w.Observe(11, 4, a);
-        w.LeaveTrack();
-        CHECK(w.Observe(12, 5, far).empty(), "the first sample back on track is measured from nothing");
-        CHECK(!w.Observe(13, 6, a).empty(), "and the next one is checked again");
+        int faults = 0;
+        for (int i = 0; i < 100; ++i) {
+            faults += !w.Take({2 * i, {500.0f * i, 0, 0}, Entities::State}, 2 * i).empty();
+            w.Take({2 * i + 1, {0, 0, 0}, Entities::None}, 2 * i + 1);
+        }
+        CHECK(faults == 99, "one pits sample between two places is still a jump");
+        Watch gone;
+        gone.Take({0, {0, 0, 0}, Entities::State}, 0);
+        for (int tick = 1; tick <= 1 + kPitsTicks; ++tick) gone.Take({tick, {0, 0, 0}, Entities::None}, tick);
+        CHECK(gone.Take({200, {500, 0, 0}, Entities::State}, 200).empty(), "back from the pits is measured from nothing");
+        CHECK(!gone.Take({201, {0, 0, 0}, Entities::State}, 201).empty(), "and the next one is checked again");
+        Watch idle;
+        idle.Take({0, {0, 0, 0}, Entities::State}, 0);
+        for (int tick = 1; tick < 300; ++tick) idle.Take({tick, {0, 0, 0}, Entities::NoState}, tick);
+        CHECK(!idle.Take({300, {0, 0, 3000}, Entities::State}, 300).empty(), "entities without state are not the pits");
     }
     // Ten faults inside ten seconds; a slower trickle never gets there.
     {

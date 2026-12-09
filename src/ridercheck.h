@@ -11,10 +11,17 @@
 //     tick) may pass the rider's first one by 26 ticks of jitter and no more, so a sender
 //     cannot buy distance with a fast clock. A late sample has a smaller lead, so a burst
 //     held up by a stall or a Wi-Fi batch is not a fault.
-// Two departures from rider_check.rs as it stands in mxbserver #495, both from its review: the
-// lead rule above replaces a credit that was cut to 26 ticks after every sample (a 1.2 s
-// stall then faulted every rider), and only a rider in the pits, or a restarted clock judged
-// against the server's, starts the next step from somewhere new.
+// Departures from rider_check.rs as it stands in mxbserver #495, from review:
+//   - the lead rule above replaces a credit that was cut to 26 ticks after every sample (a
+//     1.2 s stall then faulted every rider);
+//   - the next step starts from somewhere new only after 3 s of pits samples (an empty entity
+//     list), not after one, and not after a sample naming an entity without state;
+//   - a sample not newer than the last kept is never kept and must sit where the bike was, so
+//     a frozen or see-sawing clock moves nothing; a clock 30 s behind is a restart and a fault.
+//
+// WHAT IT DOES NOT COVER. The position checked is the one in the message's header. What other
+// riders draw comes from the per-entity state blob after it, which is not decoded here, so
+// `kick` is not full protection against a teleporting bike.
 // A reset to the track or a grid placement is one fault. `rider_check: kick` removes a rider
 // only after 10 faults inside 10 s, which a moved or sped-up bike reaches in a third of a
 // second. There is no track-bounds check, here or in mxbserver.
@@ -119,6 +126,8 @@ constexpr double kTeleportSlackM = 0.3;    // per step, for a landing's settle
 constexpr double kMaxVerticalMps = 25.0;
 constexpr double kTickS          = 0.030;
 constexpr int32_t kClockSlackTicks = 26;   // 780 ms of jitter
+constexpr int32_t kRestartTicks = 1000;    // 30 s behind: no packet is that late
+constexpr int32_t kPitsTicks    = 100;     // 3 s in the pits before the track is left
 constexpr uint32_t kKickFaults    = 10;
 constexpr uint64_t kFaultWindowMs = 10000;
 
@@ -154,21 +163,43 @@ inline const char* ModeName(Mode m) {
     return m == Mode::Off ? "off" : m == Mode::Kick ? "kick" : "log-only";
 }
 
-/// One rider's samples, checked each against the one before.
+/// One rider's samples, checked each against the last one kept.
 struct Watch {
     bool     seen = false;
     int32_t  lastSender = 0, lastArrival = 0;
     double   lastPosition[3] = {0, 0, 0};
     int32_t  lead = 0;     // sender tick minus arrival tick that the rider's clock is held to
+    bool     inPits = false;
+    int32_t  pitsSince = 0;   // arrival tick of the first pits sample of this stay
     uint32_t faults = 0;
     bool     windowOpen = false;
     uint64_t windowStartMs = 0;
 
-    /// Check one on-track sample; the fault, or empty. A sample not newer than the last (a
-    /// duplicate, or overtaken in flight) is not judged. A sender tick far behind is a
-    /// restarted clock: the step is judged over the server's time, and the clock held anew.
+    /// Check one sample; the fault, or empty.
+    std::string Take(const Sample& s, int32_t arrivalTick) {
+        if (!Finite(s.position)) return "position is not finite";
+        if (s.entities == Entities::State) return Observe(s.tick, arrivalTick, s.position);
+        if (s.entities == Entities::None && seen) {
+            // One pits sample is not a way to move: the next step starts from nothing only
+            // after the rider has stayed there.
+            if (!inPits) {
+                inPits = true;
+                pitsSince = arrivalTick;
+            } else if (Sub(arrivalTick, pitsSince) >= kPitsTicks) {
+                seen = false;
+            }
+        }
+        return "";
+    }
+
+    /// Check one on-track sample with a finite position.
+    ///
+    /// A sample not newer than the last kept (a duplicate, or overtaken in flight) is never
+    /// kept, so it moves neither the rider nor its clock; its position must still be one the
+    /// bike had that many ticks before. A tick `kRestartTicks` behind is a restarted clock:
+    /// one fault, and the clock is held anew.
     std::string Observe(int32_t senderTick, int32_t arrivalTick, const float position[3]) {
-        if (!Finite(position)) return "position is not finite";
+        inPits = false;
         const double now[3] = {position[0], position[1], position[2]};
         const int32_t nowLead = Sub(senderTick, arrivalTick);
         if (!seen) {
@@ -177,13 +208,14 @@ struct Watch {
             return "";
         }
         const int32_t advanced = Sub(senderTick, lastSender);
-        if (advanced <= 0 && advanced >= -kClockSlackTicks) return "";
         const double from[3] = {lastPosition[0], lastPosition[1], lastPosition[2]};
+        if (advanced <= 0 && advanced > -kRestartTicks) return StepFault(from, now, -advanced * kTickS);
         const int32_t arrived = Sub(arrivalTick, lastArrival);
         Keep(senderTick, arrivalTick, now);
         if (advanced < 0) {
             lead = nowLead;
-            return StepFault(from, now, (arrived > 0 ? arrived : 0) * kTickS);
+            const std::string moved = StepFault(from, now, (arrived > 0 ? arrived : 0) * kTickS);
+            return moved.empty() ? "its clock restarted" : moved;
         }
         const int32_t ahead = Sub(nowLead, lead) - kClockSlackTicks;
         if (ahead > 0) {
@@ -204,9 +236,6 @@ struct Watch {
         }
         return ++faults >= kKickFaults;
     }
-
-    /// The rider left the track: its next sample is measured from nothing.
-    void LeaveTrack() { seen = false; }
 
 private:
     static int32_t Sub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }

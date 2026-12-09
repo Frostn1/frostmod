@@ -254,8 +254,8 @@ the same limits mxbserver's `rider_check` uses, so both servers answer a rider t
   late or in a bunch, after a stall or over Wi-Fi, are not faults.
 
 A fault is a `[ridercheck] client <id> ...` line in the log (the first 20 from a rider,
-then fewer). A reset to the track or a grid placement is one fault. Only going
-to the pits starts a rider's next step from somewhere new.
+then fewer). A reset to the track or a grid placement is one fault. A rider's
+next step starts from somewhere new only after 3 seconds in the pits.
 
 ```yaml
 rider_check: log-only   # off | log-only | kick
@@ -269,7 +269,14 @@ rider_check: log-only   # off | log-only | kick
 
 The limits are not calibrated against real races yet: a long fall on a hill track may pass
 25 m/s. Read the `[ridercheck]` lines from a few races before setting `kick`. There is no
-track-bounds check. beta21g only; on another build it logs `not applied` and changes nothing.
+track-bounds check.
+
+`kick` is not full protection against a teleporting bike. The position checked is the one a
+rider's game reports to the server about itself; what other riders draw comes from a second,
+packed copy in the same message, which FrostServer does not read. And up to 9 faults in any
+10 seconds go unpunished by design.
+
+beta21g only; on another build it logs `not applied` and changes nothing.
 
 ## Styled announcements
 

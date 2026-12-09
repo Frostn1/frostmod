@@ -61,22 +61,6 @@ int main() {
         CHECK(!ParseChallenge("{\"profile\":\"aequa-0\",\"nonce\":\"zz\"}", &profile, &nonce), "a nonce must be hex of the right length");
     }
 
-    {   // the declared weather rides along, and a rider on another wet level is not proven
-        std::string profile, nonce, weather = "stale";
-        const std::string hex = Hex(kRandomA, kNonceBytes);
-        CHECK(ParseChallenge(BuildChallenge("aequa-wet-0", hex, "wet=0.80 puddles=1.00"), &profile, &nonce, &weather) &&
-              weather == "wet=0.80 puddles=1.00", "weather '%s'", weather.c_str());
-        CHECK(ParseChallenge(BuildChallenge("aequa-0", hex), &profile, &nonce, &weather) && weather.empty(), "no weather declared");
-        const Profile& wet = *Find("aequa-wet-0");
-        Gate g;
-        std::string n = g.Challenge(1, kRandomA, 0);
-        CHECK(g.Ack(rider, n, Proof(n, wet.name, Live(wet.fixes, "wet=0.80 puddles=1.00")), wet, 0, "wet=0.80 puddles=1.00"),
-              "applied under the declared weather: proven");
-        n = g.Challenge(1, kRandomA, 0);
-        CHECK(!g.Ack(rider, n, Proof(n, wet.name, Live(wet.fixes, "wet=0.00 puddles=0.00")), wet, 0, "wet=0.80 puddles=1.00"),
-              "riding it dry: not proven");
-    }
-
     {   // step 3, both ends
         const std::string nonce = Hex(kRandomA, kNonceBytes);
         const std::string proof = Proof(nonce, "aequa-0", "");

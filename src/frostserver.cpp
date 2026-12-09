@@ -62,7 +62,6 @@
 #include "httpmux.h"    // the HTTP front: non-blocking, per-connection deadlines
 #include "announceauth.h" // the announce token: minimum length, constant-time, backoff
 #include "physprofile.h"  // the physics profile handshake, shared with FrostMod
-#include "wetgrip.h"      // the wet track a profile with wetgrip declares to every rider
 #include "version.h"
 
 #pragma comment(lib, "ws2_32.lib")   // harmless duplicate of the CMake link
@@ -228,9 +227,6 @@ struct Config {
     std::string physics;
     // Refuse a joining rider whose FrostMod has not proven that profile (physprofile.h).
     bool        requirePhysics = false;
-    // How wet the track is and how much water the ruts hold, 0..1 each, for a profile that lists
-    // wetgrip. Every rider's FrostMod rides exactly this and proves it did.
-    wetgrip::Weather weather;
     // Styled announcements. These do not travel as chat - FrostMod fetches them and draws
     // them itself, so a rider without it is unaffected and still sees ordinary server chat.
     std::vector<Announce> announce;              // timed lines from this file
@@ -285,8 +281,6 @@ const char* kDefaultConfig =
     "require_physics: false  # true: a rider whose FrostMod has not proven that profile is\n"
     "                     # refused when they join. false: they ride on stock\n"
     "                     # physics and GET /frostserver/physics lists them as not applied\n"
-    "wet: 0               # with physics 'aequa-wet-0': how wet the track is, 0 dry .. 1 soaked\n"
-    "puddles: 0           # and how much water stands in the ruts, 0 none .. 1 full\n"
     "\n"
     "# For each track this server runs, the mxb-mods.com page to download it.\n"
     "# The KEY must be the track name EXACTLY as FrostServer logs it - watch\n"
@@ -442,8 +436,6 @@ void LoadConfig() {
                        c.apiHost.c_str(), v.c_str());
         }
         else if (key == "physics") c.physics = unquote(stripComment(val));
-        else if (key == "wet") c.weather.wet = std::clamp(atof(stripComment(val).c_str()), 0.0, 1.0);
-        else if (key == "puddles") c.weather.puddles = std::clamp(atof(stripComment(val).c_str()), 0.0, 1.0);
         else if (key == "require_physics") { std::string v = lower(stripComment(val)); c.requirePhysics = (v == "true" || v == "1" || v == "yes"); }
         else if (key == "rejoin_fix") { std::string v = lower(stripComment(val)); c.rejoinFix = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "setup_guard") { std::string v = lower(stripComment(val)); c.setupGuard = !(v == "false" || v == "0" || v == "no"); }
@@ -688,9 +680,6 @@ std::string BuildProtectionJson() {
 // ---------------------------------------------------------------------------
 std::mutex                           g_physMutex;
 physprofile::Gate                    g_physGate;
-// wetgrip::Declared for a profile that lists wetgrip, else "": sent with every challenge and
-// part of every proof. Fixed at start, like the profile.
-static std::string g_physWeather;
 std::unordered_map<int, std::string> g_physRiders;   // client id -> address, riders let in
 unsigned long long                   g_physRefused = 0;
 std::atomic<bool>                    g_physArmed{false};   // the gate is in
@@ -826,7 +815,7 @@ void HandlePhysicsChallenge(SOCKET c, uint32_t peerIp) {
     } else {
         std::string nonce;
         { std::lock_guard<std::mutex> lk(g_physMutex); nonce = g_physGate.Challenge(peerIp, random, GetTickCount64()); }
-        SendResponse(c, "200 OK", "application/json", physprofile::BuildChallenge(physics, nonce, g_physWeather));
+        SendResponse(c, "200 OK", "application/json", physprofile::BuildChallenge(physics, nonce));
     }
 }
 
@@ -1559,7 +1548,7 @@ static int WSAAPI PhysRecvFrom(SOCKET s, char* buf, int len, int flags, sockaddr
             const std::string addr = physprofile::AddrKey(from);
             const uint64_t now = GetTickCount64();
             std::lock_guard<std::mutex> lk(g_physMutex);
-            ok = g_physGate.Ack(addr, nonce, proof, *g_physProfile, now, g_physWeather);
+            ok = g_physGate.Ack(addr, nonce, proof, *g_physProfile, now);
             proven = g_physGate.Proven(addr, now);
         }
         // FrostMod sends each proof twice in case one is lost. The second finds its nonce used,
@@ -1601,16 +1590,12 @@ static int PhysEvent(int code, int id, int a, int b) {
     return g_eventOrig(code, id, a, b);
 }
 
-static void StartPhysics(const std::string& physics, bool require, const wetgrip::Weather& weather) {
+static void StartPhysics(const std::string& physics, bool require) {
     g_physProfile = physprofile::Find(physics);
     if (!g_physProfile) {
         Log("[physics] no profile declared; every rider runs stock physics%s",
             require ? " (require_physics has nothing to require)" : "");
         return;
-    }
-    if (strstr(g_physProfile->fixes, "wetgrip=")) {
-        g_physWeather = wetgrip::Declared(weather);
-        Log("[physics] declared track: %s", g_physWeather.c_str());
     }
     g_physRequire = require;
     void* recv = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("ws2_32.dll"), "recvfrom"));
@@ -1644,7 +1629,7 @@ static void StartHooks() {
     StartFairSend(c.fairSend, c.fairSendTicks);
     StartRiderCheck(c.riderCheck);
     StartInputGuards();
-    StartPhysics(c.physics, c.requirePhysics, c.weather);
+    StartPhysics(c.physics, c.requirePhysics);
 }
 
 #else

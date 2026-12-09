@@ -295,26 +295,6 @@ require_physics: true    # refuse a rider whose FrostMod has not proven it
 |---|---|
 | `aequa-0` | none: FrostMod is there and answers, the bike is stock |
 | `aequa-1` | `barhold`: below 3 m/s the handlebars hold where the stick is instead of falling to full lock (fades out between 2.5 and 3.5 m/s) |
-| `aequa-wet-0` | wet grip: a wet track is slippery. Set how wet with `wet:` and `puddles:` |
-
-### A wet track
-
-With `physics: 'aequa-wet-0'` the server also declares the track's state, and every rider's
-tyres ride it:
-
-```yaml
-physics: 'aequa-wet-0'
-wet: 0.8        # 0 dry .. 1 soaked: wet ground has less grip
-puddles: 1      # 0 none .. 1 full: water stands in ruts dug deeper than 3 cm
-```
-
-- Wet ground has less grip; dirt loses more than hard ground.
-- The line the riders wear in dries first, so it gets grip back as the race goes on.
-- Water stands in the deeper ruts, and the deeper the water, the less grip.
-
-The ruts are the game's own, synced to everyone, so every rider has the same puddles in the same
-places. The two numbers are part of the proof: a rider who rides another wet level than the
-server declared is not proven. They are read once, when the server starts.
 
 A name FrostServer does not know is logged and dropped, and the server declares nothing.
 
@@ -467,8 +447,6 @@ What FrostMod asks when it joins. `404` when the server declares no profile.
 ```json
 { "profile": "aequa-0", "nonce": "6f6ef93696f5e55f28673f3ba843635c" }
 ```
-
-A profile with wet grip also sends `"weather": "wet=0.80 puddles=1.00"`.
 
 The nonce is good for one answer within 15 seconds.
 

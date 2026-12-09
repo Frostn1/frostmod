@@ -307,10 +307,11 @@ How a rider's FrostMod and the server agree:
    the nonce, the profile and what the patched game code reads back. FrostServer takes that
    datagram before the game sees it, so it knows the answer came from that rider's
    connection, not just from their IP address.
-4. When the rider goes to the track FrostServer looks their connection up. With
-   `require_physics: true` a rider with no fresh proof is refused there, the way the game
-   refuses a rider itself. With `false` they ride on stock physics and
-   `GET /frostserver/physics` lists them as not applied.
+4. When the rider's game has finished loading the session, before they are on the bike,
+   FrostServer looks their connection up. With `require_physics: true` a rider with no fresh
+   proof is refused there, the way the game refuses a rider itself: they see the game's
+   "Data Mismatch" box and the server log says `Drop (Wrong Data)`. With `false` they ride
+   on stock physics and `GET /frostserver/physics` lists them as not applied.
 
 FrostMod repeats this every 15 seconds while it is on the server; a proof stands for 45.
 
@@ -457,7 +458,7 @@ Who is on the track and whether their FrostMod has proven the profile.
   "profile": "aequa-0",             // null when none is declared
   "require": true,                  // require_physics
   "gate": true,                     // false: this game build has no gate, nobody is refused or listed
-  "refused": 3,                     // riders refused at the track since the server started
+  "refused": 3,                     // riders refused on joining since the server started
   "riders": [
     { "id": 11, "applied": true },  // the game's client id
     { "id": 12, "applied": false }

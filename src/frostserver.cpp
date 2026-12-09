@@ -224,7 +224,7 @@ struct Config {
     // The physics profile this server declares in /frostserver/info, for FrostMod to apply the
     // same physics patch set on every rider here. Empty: stock physics, nothing declared.
     std::string physics;
-    // Refuse a rider at the track whose FrostMod has not proven that profile (physprofile.h).
+    // Refuse a joining rider whose FrostMod has not proven that profile (physprofile.h).
     bool        requirePhysics = false;
     // Styled announcements. These do not travel as chat - FrostMod fetches them and draws
     // them itself, so a rider without it is unaffected and still sees ordinary server chat.
@@ -278,7 +278,7 @@ const char* kDefaultConfig =
     "physics: ''          # physics profile every rider's FrostMod applies here, e.g.\n"
     "                     # 'aequa-0'; empty = stock physics, nothing asked of anyone\n"
     "require_physics: false  # true: a rider whose FrostMod has not proven that profile is\n"
-    "                     # refused when they go to the track. false: they ride on stock\n"
+    "                     # refused when they join. false: they ride on stock\n"
     "                     # physics and GET /frostserver/physics lists them as not applied\n"
     "\n"
     "# For each track this server runs, the mxb-mods.com page to download it.\n"
@@ -675,13 +675,13 @@ std::string BuildProtectionJson() {
 
 // ---------------------------------------------------------------------------
 // physics profile: who proved it (physprofile.h). The HTTP thread hands out nonces and reads
-// the report; the game's own thread takes the proofs and decides at the track.
+// the report; the game's own thread takes the proofs and decides when a rider has loaded in.
 // ---------------------------------------------------------------------------
 std::mutex                           g_physMutex;
 physprofile::Gate                    g_physGate;
-std::unordered_map<int, std::string> g_physRiders;   // client id -> address, riders let onto the track
+std::unordered_map<int, std::string> g_physRiders;   // client id -> address, riders let in
 unsigned long long                   g_physRefused = 0;
-std::atomic<bool>                    g_physArmed{false};   // the gate at the track is in
+std::atomic<bool>                    g_physArmed{false};   // the gate is in
 
 std::string BuildPhysicsJson() {
     std::string physics; bool require;
@@ -1430,7 +1430,7 @@ static void StartRiderCheck(ridercheck::Mode mode) {
         g_riderKick ? "; 10 faults in 10 s removes the rider" : "", (unsigned long long)hub);
 }
 
-// ---- physics profile: proofs off the wire, and the gate at the track (physprofile.h) ------
+// ---- physics profile: proofs off the wire, and the gate on joining (physprofile.h) ------
 using RecvFromFn = int (WSAAPI*)(SOCKET, char*, int, int, sockaddr*, int*);
 using EventFn    = int (*)(int code, int id, int a, int b);
 static RecvFromFn g_recvFromOrig = nullptr;
@@ -1483,11 +1483,11 @@ static int PhysEvent(int code, int id, int a, int b) {
             else ++g_physRefused;
         }
         if (!proven && g_physRequire) {
-            Log("[physics] client %d refused at the track: no proof of '%s' from their FrostMod "
+            Log("[physics] client %d refused on joining: no proof of '%s' from their FrostMod "
                 "(require_physics)", id, g_physProfile->name);
             return physprofile::kRefused;
         }
-        Log("[physics] client %d goes to the track: %s", id,
+        Log("[physics] client %d joins: %s", id,
             proven ? "profile proven" : "no proof, on stock physics (require_physics is off)");
     }
     return g_eventOrig(code, id, a, b);
@@ -1518,7 +1518,7 @@ static void StartPhysics(const std::string& physics, bool require) {
     }
     g_physArmed.store(true);
     Log("[physics] on (beta21g): profile '%s'; a rider with no proof from their FrostMod %s (hook at +0x%llX)",
-        g_physProfile->name, require ? "is refused at the track" : "rides on stock physics and is listed",
+        g_physProfile->name, require ? "is refused on joining" : "rides on stock physics and is listed",
         (unsigned long long)event);
 }
 

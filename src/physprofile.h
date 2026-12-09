@@ -14,7 +14,7 @@
 //      Proof(nonce, profile, live). FrostServer takes it off the wire before the game sees it.
 //      It is only ever sent to a server that answered step 1, so no stock server receives one.
 //   4. FrostServer has now seen the proof arrive from an address and port, the same ones its
-//      client table holds for that rider. When the rider enters the track it looks them up:
+//      client table holds for that rider. When the rider has loaded the session it looks them up:
 //      `require_physics: true` refuses a rider with no fresh proof, through the game's own
 //      refusal; false lets them ride and lists them as not applied.
 //   FrostMod repeats 1-3 every kRefreshMs while it is on the server, so a lost datagram heals
@@ -264,8 +264,8 @@ inline const uint8_t* ClientOf(const uint8_t* table, int32_t id) {
 
 // ---- the server's event callback (beta21g) ----------------------------------------------------
 // int event(int code, int client id, int, int) at 0x140120560: the game layer's say in what the
-// network layer does. The network layer calls it through a pointer; code 6 is a client entering
-// the track (from the ENTERING handler, 0x14029FC17) and a non-zero answer makes that handler
+// network layer does. The network layer calls it through a pointer; code 6 is a client that
+// has loaded the session (from the ENTERING handler, 0x14029FC17) and a non-zero answer makes that handler
 // tell the client [0x2f, 7, 2, answer] and run its own departure for it. Code 7 is a client
 // that left.
 constexpr uintptr_t kRvaEvent   = 0x120560;

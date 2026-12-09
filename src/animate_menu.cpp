@@ -28,7 +28,7 @@ BindFn p_bindFramebuffer = nullptr, p_bindBuffer = nullptr;
 // Animate's own look (the /animate page): near-black glass, off-white ink, the rev-bar green for what is on.
 void Style() {
     ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 16; s.FrameRounding = 6; s.WindowBorderSize = 0; s.FrameBorderSize = 0;
+    s.WindowRounding = 14; s.FrameRounding = 6; s.WindowBorderSize = 1; s.FrameBorderSize = 0;
     s.ItemSpacing = ImVec2(10, 6); s.FramePadding = ImVec2(6, 4); s.WindowPadding = ImVec2(16, 12);
     s.Colors[ImGuiCol_WindowBg] = ImVec4(0.024f, 0.024f, 0.027f, 0.88f);
     s.Colors[ImGuiCol_PopupBg] = ImVec4(0.024f, 0.024f, 0.027f, 0.95f);
@@ -163,40 +163,42 @@ void Shutdown() {
 }
 
 
-bool Keycap(const char* id, const char* label, ImVec2 size, int arrow) {
-    const bool tall = size.y > ImGui::GetFrameHeight() * 1.5f;
-    ImGui::PushFont(tall ? keyFont : ImGui::GetIO().FontDefault);
+bool Keycap(const char* id, const char* label, ImVec2 size, int arrow, bool faint) {
+    ImGui::PushFont(faint ? ImGui::GetIO().FontDefault : keyFont);
     const ImVec2 text = ImGui::CalcTextSize(label);
-    size.x = (std::max)(size.x, text.x + size.y * 0.4f);
+    size.x = (std::max)(size.x, text.x + size.y * 0.5f);
     const bool pressed = ImGui::InvisibleButton(id, size);
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    const float r = (std::min)(size.x, size.y) * 0.18f, lip = (std::max)(3.0f, size.y * 0.07f);
-    const ImVec2 top(b.x, b.y - lip);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool hot = ImGui::IsItemHovered();
-    dl->AddRectFilled(a, b, IM_COL32(150, 150, 150, 255), r);   // the key's side, showing below its top
-    dl->AddRectFilled(a, top, hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(236, 236, 232, 255), r);
-    const ImU32 ink = IM_COL32(12, 12, 14, 255);
-    const float glyphY = arrow ? a.y + (top.y - a.y) * 0.42f : (a.y + top.y) * 0.5f;
+    const float r = (std::min)(size.y * 0.16f, 10 * size.y / 64), lip = (std::max)(2.0f, size.y * 0.05f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // A tile with a darker edge along its bottom: the key's side, under its top.
+    dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, faint ? 90 : 200), r);
+    dl->AddRectFilled(a, ImVec2(b.x, b.y - lip), IM_COL32(255, 255, 255, faint ? 10 : hot ? 34 : 20), r);
+    dl->AddRect(a, ImVec2(b.x, b.y - lip), IM_COL32(255, 255, 255, faint ? 26 : 46), r);
+    const ImU32 ink = IM_COL32(243, 243, 241, faint ? 110 : 255);
+    const float faceH = b.y - lip - a.y, glyphY = a.y + faceH * (arrow ? 0.4f : 0.5f);
     dl->AddText(ImVec2((a.x + b.x - text.x) * 0.5f, glyphY - text.y * 0.5f), ink, label);
     if (arrow) {   // which way it steps, under the glyph
-        const float cx = (a.x + b.x) * 0.5f, cy = a.y + (top.y - a.y) * 0.8f, w = size.x * 0.14f;
-        dl->AddTriangleFilled(ImVec2(cx + arrow * w, cy), ImVec2(cx - arrow * w, cy - w * 0.8f), ImVec2(cx - arrow * w, cy + w * 0.8f), ink);
+        const float cx = (a.x + b.x) * 0.5f, cy = a.y + faceH * 0.78f, w = faceH * 0.07f;
+        dl->AddTriangleFilled(ImVec2(cx + arrow * w, cy), ImVec2(cx - arrow * w, cy - w), ImVec2(cx - arrow * w, cy + w),
+                              IM_COL32(243, 243, 241, 150));
     }
     ImGui::PopFont();
     return pressed;
 }
 
-bool Switch(const char* id, bool* v) {
-    const float h = ImGui::GetFrameHeight() * 0.72f, w = h * 1.8f;
-    const bool pressed = ImGui::InvisibleButton(id, ImVec2(w, ImGui::GetFrameHeight()));
-    if (pressed) *v = !*v;
-    const ImVec2 a = ImGui::GetItemRectMin();
-    const ImVec2 p(a.x, a.y + (ImGui::GetFrameHeight() - h) * 0.5f);
+bool Chip(const char* label, bool* on) {
+    const ImVec2 text = ImGui::CalcTextSize(label), pad = ImGui::GetStyle().FramePadding;
+    const ImVec2 size(text.x + pad.x * 4, text.y + pad.y * 2);
+    const bool pressed = ImGui::InvisibleButton(label, size);
+    if (pressed) *on = !*on;
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float r = size.y * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), *v ? kGreen : IM_COL32(255, 255, 255, ImGui::IsItemHovered() ? 50 : 34), h * 0.5f);
-    const float r = h * 0.5f - 2;
-    dl->AddCircleFilled(ImVec2(*v ? p.x + w - h * 0.5f : p.x + h * 0.5f, p.y + h * 0.5f), r, IM_COL32(243, 243, 241, 255));
+    if (*on) dl->AddRectFilled(a, b, kGreen, r);
+    else dl->AddRect(a, b, IM_COL32(255, 255, 255, ImGui::IsItemHovered() ? 110 : 60), r);
+    dl->AddText(ImVec2(a.x + pad.x * 2, a.y + pad.y), *on ? IM_COL32(8, 8, 10, 255) : IM_COL32(243, 243, 241, 170), label);
     return pressed;
 }
 

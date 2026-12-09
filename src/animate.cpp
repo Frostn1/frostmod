@@ -1246,10 +1246,11 @@ void SavePlugin(const char* key, bool on) {
     Log("menu: %s = %s", key, on ? "on" : "off");
 }
 
-// What the menu holds, built from what is animated on this bike and gear: the faces of each screen it has, then
-// the paint and glow switches when there is a paint or a glow. Updates are a setting, not here: animate.ini's
-// [plugin] update, and the MXB App's settings. It draws into the current ImGui window,
-// so a shared menu (the MXB App's, with Spectra, Tellus and Game integration) can show it as Animate's tab.
+// What the menu holds, built from what is animated on this bike and gear: a row of face tiles between [ and ]
+// for each screen it has, the selected face's name under it, then the paint and glow chips when there is a paint
+// or a glow. Updates are a setting, not here: animate.ini's [plugin] update, and the MXB App's settings. It draws
+// into the current ImGui window, so a shared menu (the MXB App's, with Spectra, Tellus and Game integration) can
+// show it as Animate's tab.
 void Contents(float scale) {
     using namespace animate_menu;
     bool paint = false, glows = false;
@@ -1262,122 +1263,100 @@ void Contents(float scale) {
     std::sort(screens.begin(), screens.end());
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float frame = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.y;
-    const float tile = 58 * scale, big = 80 * scale, bigH = big * 256 / 232;
-    const ImVec2 key(46 * scale, bigH * 0.8f);   // [ ] and Home: keys about a tile high
-    const float lineH = ImGui::GetTextLineHeight();
-    const float rowH = screens.empty() ? key.y : bigH + gap + lineH;
-    const float top = ImGui::GetCursorScreenPos().y;
-    bool any = false;
-    // Each part sits in its own column, centred in the strip's height, with a hairline between columns.
-    auto column = [&](float h) {
-        if (any) {
-            ImGui::SameLine(0, 18 * scale);
-            const float x = ImGui::GetCursorScreenPos().x;
-            dl->AddLine(ImVec2(x, top + 6 * scale), ImVec2(x, top + rowH - 6 * scale), IM_COL32(255, 255, 255, 30));
-            ImGui::SetCursorScreenPos(ImVec2(x + 18 * scale, top + (rowH - h) * 0.5f));
-        } else {
-            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top + (rowH - h) * 0.5f));
-        }
-        any = true;
-    };
-    // A switch and its label, then the next row's start. Placed by hand: the column was placed by hand too.
-    auto row = [&](const char* label, bool* v) {
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const bool changed = Switch(label, v);
-        ImGui::SetCursorScreenPos(ImVec2(ImGui::GetItemRectMax().x + 10 * scale, at.y + (frame - lineH) * 0.5f));
-        ImGui::TextUnformatted(label);
-        return changed;
-    };
-
+    const float tile = 64 * scale, gap = 10 * scale, rounding = 10 * scale, pad = 4 * scale, keyW = 40 * scale;
+    const float left = ImGui::GetCursorScreenPos().x;
+    float y = ImGui::GetCursorScreenPos().y, width = 0;
+    struct Line { float y, w; };   // what to centre once the widest line is known
     static uint64_t drawnAt = 0;
     const uint64_t now = GetTickCount64();
     const bool redraw = now - drawnAt >= 50;
     if (redraw) drawnAt = now;
+
     for (int ch : screens) {
-        column(rowH);
         const auto c = Choices(ch, g_shownCfg, g_pickBike);
         const int n = int(c.size());
         int chosen = 0;
         for (int k = 0; k < n; ++k)
             if (c[k] && c[k]->folder == g_pick[ch]) chosen = k;
         auto pick = [&](int k) { chosen = (k + n) % n; Pick(ch, c[chosen], chosen, c.size()); };
-        ImGui::BeginGroup();
         ImGui::PushID(ch);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + (bigH - key.y) * 0.5f));
-        if (Keycap("prev", "[", key, -1)) pick(chosen - 1);
-        float x = ImGui::GetItemRectMax().x + 10 * scale;
-        for (int k = 0; k < n; ++k) {
-            const float w = k == chosen ? big : tile, h = w * 256 / 232, rounding = 10 * scale, pad = 4 * scale;
-            ImGui::SetCursorScreenPos(ImVec2(x, at.y + (bigH - h) * 0.5f));
+        float x = left;
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        if (Keycap("prev", "[", ImVec2(keyW, tile), -1)) pick(chosen - 1);
+        x += keyW + gap;
+        for (int k = 0; k < n; ++k, x += tile + gap) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
             ImGui::PushID(k);
-            if (ImGui::InvisibleButton("face", ImVec2(w, h)) && k != chosen) pick(k);
+            if (ImGui::InvisibleButton("face", ImVec2(tile, tile)) && k != chosen) pick(k);
             ImGui::PopID();
-            const bool hovered = ImGui::IsItemHovered();
+            const bool hovered = ImGui::IsItemHovered(), on = k == chosen;
             const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-            dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 160), rounding);
+            if (on)   // a soft glow outside the ring
+                for (int i = 3; i >= 1; --i)
+                    dl->AddRect(ImVec2(a.x - i * 2 * scale, a.y - i * 2 * scale), ImVec2(b.x + i * 2 * scale, b.y + i * 2 * scale),
+                                (kGreen & 0x00FFFFFF) | (IM_COL32_A_MASK & IM_COL32(0, 0, 0, 22 * (4 - i))), rounding + i * 2 * scale, 0, 2 * scale);
+            dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 200), rounding);
             const animate::Spec& spec = c[k] ? c[k]->spec : g_shownCfg.spec[ch];
-            const float fit = (std::min)((w - pad * 2) / spec.width(), (h - pad * 2) / spec.height());
+            const float fit = (std::min)((tile - pad * 2) / spec.width(), (tile - pad * 2) / spec.height());
             const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), half(spec.width() * fit * 0.5f, spec.height() * fit * 0.5f);
             dl->AddImageRounded((ImTextureID)(intptr_t)Preview(ch, c[k], redraw), ImVec2(mid.x - half.x, mid.y - half.y),
                                 ImVec2(mid.x + half.x, mid.y + half.y), ImVec2(0, 0), ImVec2(1, 1),
-                                k == chosen || hovered ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 140), rounding - pad);
-            if (k == chosen)
-                dl->AddRect(ImVec2(a.x - 3 * scale, a.y - 3 * scale), ImVec2(b.x + 3 * scale, b.y + 3 * scale), kGreen,
-                            rounding + 3 * scale, 0, 2.5f * scale);
+                                on || hovered ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 153), rounding - pad);
+            if (on) dl->AddRect(a, b, kGreen, rounding, 0, 2 * scale);
             if (hovered) ImGui::SetTooltip("%s", c[k] ? c[k]->name.c_str() : "The model's own screen");
-            x = b.x + 10 * scale;
         }
-        ImGui::SetCursorScreenPos(ImVec2(x, at.y + (bigH - key.y) * 0.5f));
-        if (Keycap("next", "]", key, 1)) pick(chosen + 1);
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        if (Keycap("next", "]", ImVec2(keyW, tile), 1)) pick(chosen + 1);
+        width = (std::max)(width, x + keyW - left);
         const char* name = c[chosen] ? c[chosen]->name.c_str() : "The model's own screen";
-        ImGui::SetCursorScreenPos(ImVec2((at.x + ImGui::GetItemRectMax().x - ImGui::CalcTextSize(name).x) * 0.5f, at.y + bigH + gap));
+        y += tile + gap;
+        ImGui::SetCursorScreenPos(ImVec2(left + (x + keyW - left - ImGui::CalcTextSize(name).x) * 0.5f, y));
         ImGui::TextUnformatted(name);
+        y += ImGui::GetTextLineHeight() + gap * 1.4f;
         ImGui::PopID();
-        ImGui::EndGroup();
     }
+
     if (paint || glows) {
-        column(paint && glows ? frame * 2 + gap : frame);
-        ImGui::BeginGroup();
-        const float x = ImGui::GetCursorScreenPos().x;
-        float y = ImGui::GetCursorScreenPos().y;
+        const float chipsW = (paint ? ImGui::CalcTextSize("Paints").x : 0) + (glows ? ImGui::CalcTextSize("Glow").x : 0) +
+                             ImGui::GetStyle().FramePadding.x * 4 * (paint + glows) + (paint && glows ? gap : 0);
+        width = (std::max)(width, chipsW);
+        float x = left + (width - chipsW) * 0.5f;
         bool paints = g_paintsOn, glow = !g_glowOff;
         if (paint) {
-            if (row("Paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
-            ImGui::SetCursorScreenPos(ImVec2(x, y += frame + gap));
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            if (Chip("Paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
+            x = ImGui::GetItemRectMax().x + gap;
         }
         if (glows) {
-            if (row("Glow", &glow)) g_glowOff = !glow;
-            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetItemRectMax().x + 10 * scale, y));
-            if (Keycap("glowkey", "\\", ImVec2(frame, frame))) g_glowOff = !g_glowOff;
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            if (Chip("Glow", &glow)) g_glowOff = !glow;
         }
-        ImGui::EndGroup();
+        y = ImGui::GetItemRectMax().y;
     }
-    if (!any) {
-        column(frame);
-        ImGui::AlignTextToFramePadding();
+    if (screens.empty() && !paint && !glows) {
+        ImGui::SetCursorScreenPos(ImVec2(left, y));
         ImGui::TextDisabled("Nothing animated on this bike");
+        width = ImGui::GetItemRectSize().x;
+        y = ImGui::GetItemRectMax().y;
     }
-    column(key.y);
-    if (Keycap("close", "Home", key)) Close();
-    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top + rowH));
-    ImGui::Dummy(ImVec2(0, 0));
+    ImGui::SetCursorScreenPos(ImVec2(left, y));
+    ImGui::Dummy(ImVec2(width, 0));
 }
 
-// Animate on its own (Home): the contents as a strip at the bottom centre, above the game's HUD. Spectra's
-// menu (F11) is a column down the right edge, 560 wide at 1080p plus its 20 margin, and says nothing about
-// being open: with spectra_menu.dlo in the game a strip too wide to clear that column moves left of it.
+// Animate on its own (Home): the contents in one card, centred, its bottom 6% above the screen's so it clears the
+// HUD. Spectra's menu (F11) is a column down the right edge, 560 wide at 1080p: the card stays clear of it.
 void Panel(int width, int height, float scale) {
-    static float stripW = 0;   // last frame's: the window sizes itself to its contents
-    float x = width * 0.5f;
-    const float column = width - 600 * scale;
-    if (GetModuleHandleA("spectra_menu.dlo") && x + stripW * 0.5f > column) x = (std::max)(stripW * 0.5f + 20 * scale, column - stripW * 0.5f);
-    ImGui::SetNextWindowPos(ImVec2(x, height - 110 * scale), 0, ImVec2(0.5f, 1));
+    ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.94f), 0, ImVec2(0.5f, 1));
     ImGui::Begin("Animate##animate_menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    // the close hint, small and faint in the card's top right corner, on a line of its own above the contents
+    const float h = 24 * scale;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
     Contents(scale);
-    stripW = ImGui::GetWindowWidth();
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - 8 * scale;
+    ImGui::SetCursorScreenPos(ImVec2(right - ImGui::CalcTextSize("Home").x - h * 0.5f, ImGui::GetWindowPos().y + 8 * scale));
+    if (animate_menu::Keycap("close", "Home", ImVec2(0, h), 0, true)) animate_menu::Close();
     ImGui::End();
 }
 

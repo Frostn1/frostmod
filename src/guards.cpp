@@ -1447,7 +1447,7 @@ static void SessionGuardsTick() {
 // ===========================================================================
 // LOOKUP GUARD  -  empty lookups, a NaN animation phase and two NULL objects (lookupguard.h)
 //
-// 45 "nothing found" exits whose index is clamped to the list (lookupguard=0), the animation
+// 46 "nothing found" exits whose index is clamped to the list (lookupguard=0), the animation
 // sampler behind +0x2686C0 (animguard=0), and two NULL reads given the game's own skip and
 // failure paths (lookupguard=0). Each site's bytes are checked before anything is written; a
 // site that does not match is left alone and the rest still go in. Hand-written patches like
@@ -1572,7 +1572,13 @@ static void LookupGuardTick() {
     for (size_t i = 0; i < kSlots; ++i) {
         uint32_t n = 0;
         if (!SsgDue(g_lgPage, kCountBase + 4 * i, &g_lgLogged[i], &n)) continue;
-        if (i < kClampCount) {
+        if (i < kClampCount && kClamps[i].none == -1) {
+            ProtCatch(protection::Kind::BadText);
+            Log("[lookup] the online setup load at +0x%X had a bike index where its series index "
+                "should be, past the end of the series list: loaded no series setup instead of "
+                "the crash at msvcr90.dll+0x36EDE. %u so far.", kClamps[i].rva, n);
+            frostmod::crash::Note("online setup load with no series (%u so far)", n);
+        } else if (i < kClampCount) {
             ProtCatch(protection::Kind::BadText);
             Log("[lookup] a %s lookup at +0x%X found no match and its index was never set: used "
                 "the first %s instead. %u so far.", ListName(kClamps[i].stride), kClamps[i].rva,

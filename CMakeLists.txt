@@ -133,6 +133,15 @@ target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxg
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(frostmod PROPERTIES OUTPUT_NAME "frostmod" PREFIX "")
 
+# The F8 menu: Dear ImGui (MIT, third_party/imgui, 1.91.9b), the same version, backends and look
+# as Spectra's F11 menu (fxmenu.dlo), drawn from the swap hook with the GL3 backend.
+set(IMGUI third_party/imgui)
+target_sources(frostmod PRIVATE
+    ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
+    ${IMGUI}/backends/imgui_impl_opengl3.cpp ${IMGUI}/backends/imgui_impl_win32.cpp)
+target_include_directories(frostmod PRIVATE ${IMGUI})
+target_link_libraries(frostmod PRIVATE dwmapi imm32)
+
 option(FROSTMOD_FIXES "Build frostmod_fixes.dlo (crash guards only)" ON)
 if(FROSTMOD_FIXES)
     add_library(frostmod_fixes SHARED

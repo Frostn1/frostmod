@@ -38,6 +38,10 @@
 #include <winhttp.h>  // the announcement feed (the launcher already uses WinHTTP)
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>   // the game's keyboard, held back while the screen is used
+#include <imgui.h>    // the F8 menu (third_party/imgui, as in Spectra's fxmenu.dlo)
+#include <backends/imgui_impl_opengl3.h>
+#include <backends/imgui_impl_win32.h>
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
 // The Windows SDK ships an OpenGL 1.1 gl.h, so GL 2.0+ tokens aren't declared and
 // glext.h isn't available. We only need this one as a glGetString() key (the
@@ -5918,34 +5922,33 @@ std::atomic<ULONGLONG> g_statusUntil{0};        // show g_statusText until this 
 std::mutex             g_statusMutex;
 char                   g_statusText[128] = {0};
 
-// The FrostMod menu (the menu key, F8 by default). One entry per action - press its key.
-// New features add a row here instead of another global F-key. Keep labels short (they set
-// the width). `action` is what MenuAction() runs; the key is only what is shown and
-// pressed. `dev` rows show only with devmenu=1 in frostmod_radar.cfg, and sit last.
-struct MenuItem { char key; const char* label; bool showsSize; int action; bool dev; };
+// The menu (the menu key, F8 by default). One entry per action - press its key, from any tab.
+// New features add a row here instead of another global F-key. `tab` is the pill it sits under
+// (kMenuTabNames). `action` is what MenuAction() runs;
+// the key is only what is shown and pressed. `dev` rows show only with devmenu=1 in
+// frostmod_radar.cfg, and sit last.
+struct MenuItem { char key; const char* label; bool showsSize; int action; int tab; bool dev; };
 static const MenuItem kMenu[] = {
     // Refresh kinds (refreshgate.h): the smaller ones skip the slow lists (tracks, bikes).
-    { '1', "Refresh paints",                false, 11 },
-    { '2', "Refresh gear and paints",       false, 12 },
-    { 'T', "Refresh tracks",                false, 13 },
-    { 'B', "Refresh bikes",                 false, 14 },
-    { '3', "Reload all mods",               false, 1  },
-    { '4', "Change bike / gear (pits)",     false, 10 },
-    { '5', "Bike model swap",               false, 3  },
-    { '6', "Server announcements",          false, 8  },
-    { 'G', "Watch gfx.cfg",                 false, 15 },
-    { 'S', "Material shaders",              false, 17 },
-    { '7', "Overlay size",                  true,  6  },
-    { '8', "Toggle this overlay",           false, 2  },
-    { '9', "Hide overlay (recording)",      false, 7  },
-    { '0', "Rebuild riders (new gear)", false, 9 },
-    { 'K', "Change menu key",               false, 16 },
-    { 'P', "Pet",                           false, 18 },
-    { 'V', "Video screen",                  false, 19 },
-    { 'C', "Camera",                        false, 20 },
-    { 'R', "Roost and dust",                 false, 21 },
+    { '1', "Refresh paints",                false, 11, 0 },
+    { '2', "Refresh gear and paints",       false, 12, 0 },
+    { 'T', "Refresh tracks",                false, 13, 0 },
+    { 'B', "Refresh bikes",                 false, 14, 0 },
+    { '3', "Reload all mods",               false, 1,  0 },
+    { '0', "Rebuild riders (new gear)",     false, 9,  0 },
+    { '4', "Change bike / gear (pits)",     false, 10, 1 },
+    { '5', "Bike model swap",               false, 3,  1 },
+    { 'G', "Watch gfx.cfg",                 false, 15, 1 },
+    { 'C', "Camera",                        false, 20, 1 },
+    { '7', "Overlay size",                  true,  6,  2 },
+    { '8', "Toggle this overlay",           false, 2,  2 },
+    { '9', "Hide overlay (recording)",      false, 7,  2 },
+    { '6', "Server announcements",          false, 8,  2 },
+    { 'K', "Change menu key",               false, 16, 2 },
     // Hidden (code kept, not reachable from the menu): Track manager, Switch track,
-    // Track list, Direct connect. Re-add a row here to expose one again.
+    // Track list, Direct connect, and the looks that belong to Spectra / Animate rather than
+    // here (MenuAction 17 Material shaders, 21 Roost and dust, 19 Video screen, 18 Pet).
+    // Re-add a row here to expose one again.
 };
 static const int kMenuRows = (int)(sizeof(kMenu) / sizeof(kMenu[0]));
 static int MenuCount() {                 // the rows shown: the dev rows only on request
@@ -5953,37 +5956,314 @@ static int MenuCount() {                 // the rows shown: the dev rows only on
     for (int i = 0; i < kMenuRows; ++i) if (!kMenu[i].dev || g_devMenu) ++n;
     return n;
 }
-
-// A row's text, for both renderers. The size row carries its current value, so pressing
-// 6 reads as a setting changing rather than as nothing happening.
-static void MenuRowText(int i, char* out, size_t n) {
-    if (kMenu[i].showsSize)
-        sprintf_s(out, n, "  %c   %s  (%d%%)", kMenu[i].key, kMenu[i].label, g_uiPct.load());
-    else if (kMenu[i].action == 16) {                // the menu key row shows the key
-        char mk[48]; MenuKeyName(mk, sizeof(mk));
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, mk);
-    } else if (kMenu[i].action == 18) {              // the pet row shows where it sits
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label,
-                  petride::SpotName((petride::Corner)g_petCorner.load(), g_petLook));
-    } else if (kMenu[i].action == 19) {              // the screen row: on / off, and the mouse key
-        sprintf_s(out, n, "  %c   %s  (%s, %s, \\ mouse)", kMenu[i].key, kMenu[i].label, g_scr.on ? "on" : "off",
-                  g_scr.bike ? "on the bike" : "in the view");
-    } else if (kMenu[i].action == 20) {              // the camera row shows on / off
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_camCfg.on ? "on" : "off");
-    } else if (kMenu[i].action == 21) {
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_roostCfg.on ? "on" : "off");
-    } else if (kMenu[i].action == 17) {              // the shaders row shows on / off
-        sprintf_s(out, n, "  %c   %s  (%s)", kMenu[i].key, kMenu[i].label, g_suCfg.on ? "on" : "off");
-    } else
-        sprintf_s(out, n, "  %c   %s", kMenu[i].key, kMenu[i].label);
+// A row's state: 1 on / 0 off for the switch (-1: no switch), and a short
+// value text (the size, the key) right-aligned before it.
+static int MenuRowSwitch(int i) {
+    switch (kMenu[i].action) {
+    case 2:  return g_overlayOn.load();
+    case 8:  return g_msgOn.load();
+    case 15: return g_gfxWatch.load();
+    case 20: return g_camCfg.on;
+    default: return -1;
+    }
+}
+static void MenuRowValue(int i, char* out, size_t n) {
+    out[0] = 0;
+    if (kMenu[i].showsSize) sprintf_s(out, n, "%d%%", g_uiPct.load());
+    else if (kMenu[i].action == 16) MenuKeyName(out, n);
 }
 
 // The menu's last line: how to close it, or, while "Change menu key" waits, what to press.
 static void MenuFooterText(char* out, size_t n) {
-    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "  press the new key   Esc cancel"); return; }
+    if (g_menuKeyCapture.load()) { strcpy_s(out, n, "Press the new key (Esc cancels)"); return; }
     char mk[48]; MenuKeyName(mk, sizeof(mk));
-    sprintf_s(out, n, "  %s / Esc   close", mk);
+    sprintf_s(out, n, "%s or Esc closes", mk);
 }
+
+// The menu's window: Dear ImGui with Spectra's F11 setup (fxmenu.dlo) - its style, fonts, glass and
+// lit pills, drawn from the swap hook with the GL3 backend. Mouse first: a pill opens its tab, a row
+// runs it, and every row's key still works from any tab (Tick). The window sizes itself to its text
+// at the font's size, so nothing can run past its edge at any resolution or overlay size.
+static const char* const kMenuTabNames[] = {"Mods", "Bike", "Overlay"};
+static const int kMenuTabs = (int)(sizeof(kMenuTabNames) / sizeof(kMenuTabNames[0]));
+static std::atomic<int> g_menuTab{0};          // the open tab; kept while the game runs, not saved
+// The window holds the mouse: the game's DirectInput mouse reads come back empty (DiState).
+static std::atomic<bool> g_giMouseHeld{false};
+void MenuAction(int d);                        // fwd (the actions, below)
+
+namespace gimenu {
+HWND   window = nullptr;
+bool   ready = false, cursorShown = false;
+float  scale = 0;
+ImFont* title = nullptr;
+using BindFn = void(APIENTRY*)(GLenum, GLuint);
+BindFn bindFramebuffer = nullptr, bindBuffer = nullptr;
+
+// Spectra's brand spectrum (fxmenu ui.cpp): red, orange, yellow, green, cyan, blue, violet.
+static ImU32 Spectrum(float t, float alpha) {
+    static const int stops[][3] = {{255, 45, 85}, {255, 149, 0}, {255, 230, 0}, {52, 224, 122}, {34, 200, 255}, {91, 91, 255}, {192, 60, 255}};
+    t = std::clamp(t, 0.0f, 1.0f) * 6;
+    const int i = (std::min)((int)t, 5);
+    const float f = t - i;
+    auto mix = [&](int c) { return (int)(stops[i][c] + (stops[i + 1][c] - stops[i][c]) * f); };
+    return IM_COL32(mix(0), mix(1), mix(2), (int)(255 * alpha * ImGui::GetStyle().Alpha));
+}
+// Recolours the vertices added since `first`: by x across [x0, x1], or by angle round `centre` when x1 <= x0.
+static void Paint(ImDrawList* dl, int first, float x0, float x1, float alpha, ImVec2 centre = ImVec2()) {
+    for (int i = first; i < dl->VtxBuffer.Size; ++i) {
+        ImDrawVert& v = dl->VtxBuffer[i];
+        const float t = x1 > x0 ? (v.pos.x - x0) / (x1 - x0) : std::fabs(std::atan2(v.pos.y - centre.y, v.pos.x - centre.x)) / 3.14159265f;
+        v.col = Spectrum(t, alpha * ((v.col >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f);
+    }
+}
+static void LitPill(ImVec2 a, ImVec2 b) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = (b.y - a.y) * 0.5f, alpha = ImGui::GetStyle().Alpha;
+    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, (int)(24 * alpha)), r);
+    const int first = dl->VtxBuffer.Size;
+    dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), r, 0, 1.0f);
+    Paint(dl, first, a.x, b.x, 0.9f);
+}
+// Spectra's round toggle at `c`: an empty ring when off, a lit spectrum dot with a tick when on.
+static void Dot(ImVec2 c, float s, bool on, bool hovered) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = s * 0.36f, alpha = ImGui::GetStyle().Alpha;
+    if (!on) { dl->AddCircle(c, r, IM_COL32(255, 255, 255, (int)((hovered ? 110 : 60) * alpha)), 0, 1.5f); return; }
+    for (int i = 3; i >= 1; --i) dl->AddCircleFilled(c, r + r * 0.25f * i, IM_COL32(255, 255, 255, (int)(14 / i * alpha)));
+    const int first = dl->VtxBuffer.Size;
+    dl->AddCircleFilled(c, r, IM_COL32(255, 255, 255, 255));
+    Paint(dl, first, 0, 0, 1, c);
+    const float k = r * 0.5f;
+    const ImVec2 tick[] = {{c.x - k, c.y}, {c.x - k * 0.25f, c.y + k * 0.75f}, {c.x + k, c.y - k * 0.7f}};
+    dl->AddPolyline(tick, 3, IM_COL32(12, 12, 20, (int)(255 * alpha)), 0, 2.0f);
+}
+// Dark glass: a top-lit sheen over the window's own fill and a spectrum rim.
+static void Glass() {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize(), b(a.x + size.x, a.y + size.y);
+    const float r = ImGui::GetStyle().WindowRounding;
+    dl->PushClipRectFullScreen();
+    int first = dl->VtxBuffer.Size;
+    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 255), r);
+    for (int i = first; i < dl->VtxBuffer.Size; ++i)
+        dl->VtxBuffer[i].col = IM_COL32(255, 255, 255, (int)(9 - 7 * (std::min)(1.0f, (dl->VtxBuffer[i].pos.y - a.y) / size.y * 2.5f)));
+    first = dl->VtxBuffer.Size;
+    dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), r, 0, 1.2f);
+    Paint(dl, first, 0, 0, 0.7f, ImVec2((a.x + b.x) * 0.5f, a.y + size.y * 0.35f));
+    dl->PopClipRect();
+}
+
+static void Style() {   // fxmenu.cpp Style(), unchanged
+    ImGuiStyle& s = ImGui::GetStyle();
+    s.WindowRounding = 18; s.ChildRounding = 12; s.PopupRounding = 12; s.FrameRounding = 100; s.GrabRounding = 100; s.ScrollbarRounding = 100;
+    s.WindowBorderSize = 0; s.ChildBorderSize = 0; s.FrameBorderSize = 1; s.PopupBorderSize = 1;
+    s.ItemSpacing = ImVec2(10, 8); s.FramePadding = ImVec2(10, 6); s.WindowPadding = ImVec2(14, 12);
+    s.Colors[ImGuiCol_WindowBg] = ImVec4(0.031f, 0.031f, 0.055f, 0.86f);
+    s.Colors[ImGuiCol_PopupBg] = ImVec4(0.055f, 0.055f, 0.094f, 0.97f);
+    s.Colors[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
+    s.Colors[ImGuiCol_Border] = ImVec4(1, 1, 1, 0.09f);
+    s.Colors[ImGuiCol_Separator] = ImVec4(1, 1, 1, 0.08f);
+    s.Colors[ImGuiCol_Text] = ImVec4(0.94f, 0.945f, 0.97f, 1);
+    s.Colors[ImGuiCol_TextDisabled] = ImVec4(0.56f, 0.58f, 0.67f, 1);
+    s.Colors[ImGuiCol_FrameBg] = ImVec4(1, 1, 1, 0.035f);
+    s.Colors[ImGuiCol_FrameBgHovered] = ImVec4(1, 1, 1, 0.06f);
+    s.Colors[ImGuiCol_FrameBgActive] = ImVec4(1, 1, 1, 0.08f);
+    s.Colors[ImGuiCol_Button] = ImVec4(1, 1, 1, 0.035f);
+    s.Colors[ImGuiCol_ButtonHovered] = ImVec4(1, 1, 1, 0.07f);
+    s.Colors[ImGuiCol_ButtonActive] = ImVec4(1, 1, 1, 0.11f);
+    s.Colors[ImGuiCol_CheckMark] = ImVec4(1, 1, 1, 1);
+    s.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
+    s.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.06f);
+    s.Colors[ImGuiCol_HeaderActive] = ImVec4(1, 1, 1, 0.09f);
+    s.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.13f, 0.78f, 1, 0.35f);
+}
+
+// Spectra's fonts at `s`: Segoe UI 17 px for text, Segoe UI Semibold 22 px for the title.
+static void Fonts(float s) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2212, 0x2212, 0};
+    io.FontDefault = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 17 * s, nullptr, ranges);
+    title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22 * s, nullptr, ranges);
+    if (!io.FontDefault) io.FontDefault = io.Fonts->AddFontDefault();
+    if (!title) title = io.FontDefault;
+    if (ready) ImGui_ImplOpenGL3_DestroyFontsTexture();   // NewFrame uploads it again
+    scale = s;
+    // The style's sizes are in 1080p pixels, like the fonts.
+    Style();
+    ImGui::GetStyle().ScaleAllSizes(s);
+}
+
+static bool InputMessage(UINT m) {
+    return (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_INPUT;
+}
+// A message hook, not a subclass: the video screen's ScrWndProc puts the window's own procedure back
+// on its way out, which would drop a subclass of ours (fxmenu.dlo does the same for the same reason).
+// While the window holds the mouse, the game never sees the click.
+static LRESULT CALLBACK MessageHook(int code, WPARAM remove, LPARAM lp) {
+    MSG* m = reinterpret_cast<MSG*>(lp);
+    if (code == HC_ACTION && remove == PM_REMOVE && m->hwnd == window && g_menuOpen.load() && ready && InputMessage(m->message)) {
+        ImGui_ImplWin32_WndProcHandler(m->hwnd, m->message, m->wParam, m->lParam);
+        if (m->message >= WM_MOUSEFIRST && m->message <= WM_MOUSELAST && ImGui::GetIO().WantCaptureMouse) m->message = WM_NULL;
+    }
+    return CallNextHookEx(nullptr, code, remove, lp);
+}
+
+static void Init(HWND hwnd) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO(); io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    ImGui_ImplWin32_Init(hwnd); ImGui_ImplOpenGL3_Init("#version 130");
+    window = hwnd;
+    SetWindowsHookExW(WH_GETMESSAGE, &MessageHook, nullptr, GetWindowThreadProcessId(hwnd, nullptr));
+    bindFramebuffer = (BindFn)wglGetProcAddress("glBindFramebuffer");
+    if (!bindFramebuffer) bindFramebuffer = (BindFn)wglGetProcAddress("glBindFramebufferEXT");
+    bindBuffer = (BindFn)wglGetProcAddress("glBindBuffer");
+    ready = true;
+}
+
+// One row: the whole row is a button; its value, switch and key sit right-aligned on it.
+static void Row(int i, float width) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float h = ImGui::GetFrameHeight();
+    const int sw = MenuRowSwitch(i);
+    char val[64]; MenuRowValue(i, val, sizeof(val));
+    const char key[2] = {kMenu[i].key, 0};
+    ImGui::PushID(i);
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0, 0.5f));
+    const bool clicked = ImGui::Button(kMenu[i].label, ImVec2(width, h));
+    ImGui::PopStyleVar();
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float x = b.x - st.FramePadding.x;
+    const ImVec2 kw = ImGui::CalcTextSize(key);
+    const float kb = (std::max)(kw.x + st.FramePadding.x, h * 0.8f);       // the key's badge
+    const ImVec2 k0(x - kb, a.y + h * 0.1f), k1(x, b.y - h * 0.1f);
+    dl->AddRect(k0, k1, ImGui::GetColorU32(ImGuiCol_Border), h * 0.2f, 0, 1.0f);
+    dl->AddText(ImVec2((k0.x + k1.x - kw.x) * 0.5f, (a.y + b.y - kw.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), key);
+    x = k0.x - st.ItemSpacing.x;
+    if (sw >= 0) { Dot(ImVec2(x - h * 0.5f, (a.y + b.y) * 0.5f), h, sw != 0, hovered); x -= h + st.ItemInnerSpacing.x; }
+    if (val[0]) {
+        const ImVec2 vw = ImGui::CalcTextSize(val);
+        dl->AddText(ImVec2(x - vw.x, (a.y + b.y - vw.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), val);
+    }
+    ImGui::PopID();
+    if (clicked && !g_menuKeyCapture.load()) {
+        MenuAction(kMenu[i].action);
+        if (sw >= 0 && kMenu[i].action != 20) g_menuOpen.store(true);   // a switch stays in view as it flips
+    }
+}
+
+// The width a row needs: label, value, switch, key and the gaps between them.
+static float RowWidth(int i) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float h = ImGui::GetFrameHeight();
+    char val[64]; MenuRowValue(i, val, sizeof(val));
+    const char key[2] = {kMenu[i].key, 0};
+    float w = st.FramePadding.x * 2 + ImGui::CalcTextSize(kMenu[i].label).x + st.ItemSpacing.x * 3;
+    w += (std::max)(ImGui::CalcTextSize(key).x + st.FramePadding.x, h * 0.8f);
+    if (MenuRowSwitch(i) >= 0) w += h + st.ItemInnerSpacing.x;
+    if (val[0]) w += ImGui::CalcTextSize(val).x;
+    return w;
+}
+
+static void Draw(int width, int height) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    // One width for every tab, so switching never moves the edge under the mouse.
+    float rows = 0;
+    for (int i = 0; i < MenuCount(); ++i) rows = (std::max)(rows, RowWidth(i));
+    char foot[96]; MenuFooterText(foot, sizeof(foot));
+    const float pad_x = 12 * scale, pad_y = 6 * scale, gap = 24 * scale;
+    float tabs = 0;
+    for (int t = 0; t < kMenuTabs; ++t) tabs += ImGui::CalcTextSize(kMenuTabNames[t]).x + (t ? gap : 0);
+    ImGui::PushFont(title);
+    const float head = ImGui::CalcTextSize("Game Integration").x;
+    ImGui::PopFont();
+    const float inner = (std::max)({rows, tabs + pad_x * 2, head + st.ItemSpacing.x * 2 + ImGui::CalcTextSize("v" FROSTMOD_VERSION).x,
+                                  ImGui::CalcTextSize(foot).x});
+
+    ImGui::SetNextWindowPos(ImVec2(20 * scale, 20 * scale));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(inner + st.WindowPadding.x * 2, 0), ImVec2((float)width, (float)height));
+    ImGui::Begin("Game Integration##gi", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+    Glass();
+    ImGui::PushFont(title);
+    ImGui::TextUnformatted("Game Integration");
+    ImGui::PopFont();
+    const float ty = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y, th = ImGui::GetItemRectSize().y;
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("v" FROSTMOD_VERSION).x);
+    ImGui::SetCursorPosY(ty + (th - ImGui::GetTextLineHeight()) * 0.5f);
+    ImGui::TextDisabled("v" FROSTMOD_VERSION);
+
+    // fxmenu's tab row: the active tab's pill hugs its label and is drawn over the layout.
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad_x);
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.5f, 0.5f));
+    for (int t = 0; t < kMenuTabs; ++t) {
+        if (t) ImGui::SameLine(0, gap);
+        const bool active = g_menuTab.load() == t;
+        const ImVec2 at = ImGui::GetCursorScreenPos(), size(ImGui::CalcTextSize(kMenuTabNames[t]).x, ImGui::GetTextLineHeight() + pad_y * 2);
+        const bool hot = !active && ImGui::IsMouseHoveringRect(at, ImVec2(at.x + size.x, at.y + size.y));
+        ImGui::PushStyleColor(ImGuiCol_Text, active || hot ? st.Colors[ImGuiCol_Text] : st.Colors[ImGuiCol_TextDisabled]);
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, 0); ImGui::PushStyleColor(ImGuiCol_HeaderActive, 0);
+        if (ImGui::Selectable(kMenuTabNames[t], active, 0, size)) g_menuTab.store(t);
+        ImGui::PopStyleColor(3);
+        if (active) LitPill(ImVec2(at.x - pad_x, at.y), ImVec2(at.x + size.x + pad_x, at.y + size.y));
+    }
+    ImGui::PopStyleVar();
+    ImGui::Separator();
+
+    for (int i = 0; i < MenuCount(); ++i)
+        if (kMenu[i].tab == g_menuTab.load()) Row(i, inner);
+
+    ImGui::Separator();
+    if (g_menuKeyCapture.load()) ImGui::TextUnformatted(foot);
+    else ImGui::TextDisabled("%s", foot);
+    g_giMouseHeld.store(ImGui::GetIO().WantCaptureMouse);
+    ImGui::End();
+}
+
+// Show the system cursor while the menu is open. Driven by the open flag, not by who closed it:
+// a dozen places close the menu, and ShowCursor counts.
+static void Cursor(bool show) {
+    if (show == cursorShown) return;
+    if (show) { int n; do { n = ShowCursor(TRUE); } while (n < 0); }
+    else ShowCursor(FALSE);
+    cursorShown = show;
+}
+
+// From hkWglSwapBuffers, on the render thread with the game's context current.
+void Frame(HDC hdc) {
+    const bool open = g_menuOpen.load() && !g_reloadActive.load() && !g_cleanView.load();
+    Cursor(open);
+    if (!open) { g_giMouseHeld.store(false); return; }
+    HWND hwnd = WindowFromDC(hdc);
+    RECT rc{};
+    if (!hwnd || !GetClientRect(hwnd, &rc) || rc.bottom <= 0) return;
+    if (!ready) Init(hwnd);
+    const float s = std::clamp(rc.bottom / 1080.0f, 0.9f, 2.0f) * UiUserScale();
+    if (std::fabs(s / (scale > 0 ? scale : 1) - 1) > 0.01f) Fonts(s);
+    // fxmenu's DrawFrame: reset the projection the way the game's HUD does (so Spectra's post pass runs
+    // before the panel, not over it), then the GL3 backend with the draw framebuffer and unpack state
+    // it does not cover put back.
+    GLint mode = GL_MODELVIEW;
+    glGetIntegerv(GL_MATRIX_MODE, &mode);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(mode);
+    GLint fbo = 0, unpack = 0;
+    if (bindFramebuffer) { glGetIntegerv(0x8CA6 /*DRAW_FRAMEBUFFER_BINDING*/, &fbo); bindFramebuffer(0x8CA9 /*DRAW_FRAMEBUFFER*/, 0); }
+    if (bindBuffer) { glGetIntegerv(0x88EF /*PIXEL_UNPACK_BUFFER_BINDING*/, &unpack); bindBuffer(0x88EC /*PIXEL_UNPACK_BUFFER*/, 0); }
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0); glPixelStorei(GL_UNPACK_SWAP_BYTES, 0);
+    ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
+    Draw(rc.right, rc.bottom);
+    ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glPopClientAttrib();
+    if (bindBuffer) bindBuffer(0x88EC, (GLuint)unpack);
+    if (bindFramebuffer) bindFramebuffer(0x8CA9, (GLuint)fbo);
+}
+}  // namespace gimenu
 // The corner hint: the version and the key that opens the menu.
 static void HintText(char* out, size_t n) {
     char mk[48]; MenuKeyName(mk, sizeof(mk));
@@ -6232,8 +6512,8 @@ static void DrawModelSwap(int w, int h, int lh) {
     int y = y1 - 17;
     glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
     char title[160];
-    if (lvl1) sprintf_s(title, "FrostMod - Model Swap   %s   (%d)", g_msBike.c_str(), n);
-    else      sprintf_s(title, "FrostMod - Model Swap   (%d bikes)", n);
+    if (lvl1) sprintf_s(title, "Model Swap   %s   (%d)", g_msBike.c_str(), n);
+    else      sprintf_s(title, "Model Swap   (%d bikes)", n);
     GlText(x0 + 8, y, title); y -= lh;
 
     if (n == 0) {
@@ -6626,23 +6906,7 @@ void DrawOverlay(HDC hdc) {
     } else if (dc) {
         DrawDirectConnect(w, h, lh);
     } else if (menu) {
-        // The action menu: title + one row per item + a footer. Press a row's key.
-        const int rows = MenuCount() + 2;        // title + items + footer
-        const int bw = 280, bh = rows * lh + 8;
-        const int x0 = 10, x1 = x0 + bw, y1 = h - 10, y0 = y1 - bh;
-        glColor4f(0.04f, 0.05f, 0.08f, 0.86f);
-        FillRect(x0, y0, x1, y1);
-        int y = y1 - 17;
-        glColor4f(0.47f, 0.78f, 1.0f, 1.0f);
-        GlText(x0 + 8, y, "FrostMod v" FROSTMOD_VERSION "  -  menu"); y -= lh;
-        glColor4f(0.90f, 0.94f, 1.0f, 1.0f);
-        for (int i = 0; i < MenuCount(); ++i) {
-            char row[96]; MenuRowText(i, row, sizeof(row));
-            GlText(x0 + 8, y, row); y -= lh;
-        }
-        glColor4f(0.6f, 0.66f, 0.76f, 1.0f);
-        char foot[64]; MenuFooterText(foot, sizeof(foot));
-        GlText(x0 + 8, y, foot);
+        // the menu itself: gimenu::Frame, from the swap hook
     } else if (g_overlayOn.load() || reloading || GetTickCount64() < g_statusUntil.load()) {
         // compact pill: hint / status, or the reload progress bar
         const int bw = 250, bh = reloading ? 38 : 24;
@@ -6928,8 +7192,8 @@ static void BuildOverlayDrawLists() {
         DQuad(MX, MY, MX + w, MY + h, cPanel);
         float y = MY + 0.006f;
         char title[160];
-        if (lvl1) sprintf_s(title, "FrostMod - Model Swap   %s   (%d)", g_msBike.c_str(), n);
-        else      sprintf_s(title, "FrostMod - Model Swap   (%d bikes)", n);
+        if (lvl1) sprintf_s(title, "Model Swap   %s   (%d)", g_msBike.c_str(), n);
+        else      sprintf_s(title, "Model Swap   (%d bikes)", n);
         DText(MX + PADX, y, title, cBlue, FS); y += LH;
         if (n == 0) {
             DText(MX + PADX, y, "  (no bikes found under mods\\bikes)", ToABGR(0.80f, 0.62f, 0.62f, 1.0f), FS);
@@ -7044,17 +7308,7 @@ static void BuildOverlayDrawLists() {
         }
         DText(MX + PADX, y, "  digits . :   Enter connect   Esc cancel", cGray, FS);
     } else if (menu) {
-        const int rows = MenuCount() + 2;
-        const float w = 0.24f, h = rows * LH + 0.010f;   // wide enough for the size row
-        DQuad(MX, MY, MX + w, MY + h, ToABGR(0.04f, 0.05f, 0.08f, 0.86f));
-        float y = MY + 0.006f;
-        DText(MX + PADX, y, "FrostMod v" FROSTMOD_VERSION "  -  menu", cBlue, FS); y += LH;
-        for (int i = 0; i < MenuCount(); ++i) {
-            char row[96]; MenuRowText(i, row, sizeof(row));
-            DText(MX + PADX, y, row, cWhite, FS); y += LH;
-        }
-        char foot[64]; MenuFooterText(foot, sizeof(foot));
-        DText(MX + PADX, y, foot, cGray, FS);
+        // the menu itself: gimenu::Frame, from the swap hook
     } else if (g_overlayOn.load() || reloading || GetTickCount64() < g_statusUntil.load()) {
         char line[128];
         if (reloading) {
@@ -7895,25 +8149,30 @@ static DiGetState g_diOrigStateA = nullptr, g_diOrigStateW = nullptr;
 static DiGetData g_diOrigDataA = nullptr, g_diOrigDataW = nullptr;
 static displayinput::KeyGate g_diGate;   // the game reads its keyboard from one thread
 static void* g_diHooked[4] = {};         // switched on only while the screen is used (hkWglSwapBuffers)
-static bool DiIsKeyboard(IDirectInputDevice8W* d) {
-    static IDirectInputDevice8W* last = nullptr;
-    static bool lastKb = false;
-    if (d != last) {
-        DIDEVCAPS caps{sizeof(caps)};
-        lastKb = SUCCEEDED(d->GetCapabilities(&caps)) && GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD;
-        last = d;
-    }
-    return lastKb;
+// The device's type (DI8DEVTYPE_*). Keyboard and mouse reads alternate, so two are remembered.
+static BYTE DiType(IDirectInputDevice8W* d) {
+    static IDirectInputDevice8W* dev[2] = {};
+    static BYTE type[2] = {};
+    static int next = 0;
+    for (int i = 0; i < 2; ++i) if (dev[i] == d) return type[i];
+    DIDEVCAPS caps{sizeof(caps)};
+    const BYTE t = SUCCEEDED(d->GetCapabilities(&caps)) ? (BYTE)GET_DIDEVICE_TYPE(caps.dwDevType) : 0;
+    dev[next] = d; type[next] = t; next ^= 1;
+    return t;
 }
+// The keyboard while the screen is used, and the mouse while the F8 menu's window holds it.
 static HRESULT DiState(DiGetState orig, IDirectInputDevice8W* d, DWORD cb, LPVOID data) {
     const HRESULT hr = orig(d, cb, data);
-    if (SUCCEEDED(hr) && cb == 256 && g_scrUse.load() && DiIsKeyboard(d)) g_diGate.State((uint8_t*)data, g_smFocus.load());
+    if (SUCCEEDED(hr) && data && cb == 256 && g_scrUse.load() && DiType(d) == DI8DEVTYPE_KEYBOARD) g_diGate.State((uint8_t*)data, g_smFocus.load());
+    else if (SUCCEEDED(hr) && data && g_giMouseHeld.load() && DiType(d) == DI8DEVTYPE_MOUSE) memset(data, 0, cb);
     return hr;
 }
 static HRESULT DiData(DiGetData orig, IDirectInputDevice8W* d, DWORD cb, LPDIDEVICEOBJECTDATA ev, LPDWORD n, DWORD fl) {
     const HRESULT hr = orig(d, cb, ev, n, fl);
-    if (SUCCEEDED(hr) && ev && n && cb == sizeof(DIDEVICEOBJECTDATA) && !(fl & DIGDD_PEEK) && g_scrUse.load() && DiIsKeyboard(d))
+    if (!SUCCEEDED(hr) || !n || (fl & DIGDD_PEEK)) return hr;
+    if (ev && cb == sizeof(DIDEVICEOBJECTDATA) && g_scrUse.load() && DiType(d) == DI8DEVTYPE_KEYBOARD)
         *n = g_diGate.Data(ev, *n, g_smFocus.load());
+    else if (g_giMouseHeld.load() && DiType(d) == DI8DEVTYPE_MOUSE) *n = 0;
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE hkDiStateA(IDirectInputDevice8W* d, DWORD cb, LPVOID p) { return DiState(g_diOrigStateA, d, cb, p); }
@@ -9469,7 +9728,7 @@ void Tick() {
         if (down && !prevHide) {
             const bool on = !g_cleanView.load();
             g_cleanView.store(on);
-            if (!on) SetStatus("FrostMod overlay back", 1500);
+            if (!on) SetStatus("Overlay back", 1500);
             Log("[clean] overlay %s", on ? "hidden" : "shown");
         }
         prevHide = down;
@@ -9581,6 +9840,17 @@ void Tick() {
             if (rowsLive && k && !prevKey[d]) MenuAction(kMenu[i].action);
             prevKey[d] = k;
         }
+        // The tabs from the keyboard too: Tab / Right next, Shift+Tab / Left back.
+        static bool prevTab = false, prevLeft = false, prevRight = false;
+        const bool tabDown   = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+        const bool leftDown  = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+        const bool rightDown = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+        int step = 0;
+        if (tabDown && !prevTab) step = shiftDown ? -1 : 1;
+        if (rightDown && !prevRight) step = 1;
+        if (leftDown && !prevLeft) step = -1;
+        if (rowsLive && step) g_menuTab.store((g_menuTab.load() + step + kMenuTabs) % kMenuTabs);
+        prevTab = tabDown; prevLeft = leftDown; prevRight = rightDown;
         if (!g_menuKeyCapture.load() && escDown && !prevEsc) g_menuOpen.store(false);
         prevEsc = escDown;
     }
@@ -10653,7 +10923,7 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
         }
     }
     static bool diOn = false;
-    if (g_scrUse.load() != diOn) {
+    if ((g_scrUse.load() || g_menuOpen.load()) != diOn) {
         diOn = !diOn;
         for (void* t : g_diHooked)
             if (t) diOn ? MH_EnableHook(t) : MH_DisableHook(t);
@@ -10666,6 +10936,7 @@ BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
     su::GradePass();   // grade=1 only (with shaders=1): before our overlay, so the overlay stays ungraded
     if (now == lastDraw) DrawOverlay(hdc);
     lastDraw = now;
+    gimenu::Frame(hdc);   // the F8 menu: drawn here on track too, where Draw() carries the rest
     return g_origWglSwapBuffers(hdc);
 }
 

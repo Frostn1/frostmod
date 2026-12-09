@@ -165,7 +165,11 @@ inline float PhaseAt(const Profile& p, const std::vector<coachhud::RefPoint>& re
     if (!p.ok() || idx < 0 || size_t(idx) >= p.arc.size() || ref.size() != p.arc.size()) return NAN;
     const size_t n = ref.size(), a = size_t(idx), b = (a + 1) % n;
     const float  len = std::hypot(ref[b].x - ref[a].x, ref[b].z - ref[a].z);
-    return p.arc[a] + (std::max)(0.0f, (std::min)(1.0f, frac)) * (len < coachline::kMaxGapM ? len : 0.0f);
+    // By value, not std::min/max: release MSVC turned their references into a read through a
+    // pointer it never stored (mxbcoach.dlo+0x28F80, tests/coachcmov_test.cpp). NaN gives 1.
+    const float  hi  = frac < 1.0f ? frac : 1.0f;
+    const float  f   = hi > 0.0f ? hi : 0.0f;
+    return p.arc[a] + f * (len < coachline::kMaxGapM ? len : 0.0f);
 }
 
 // --- what the rider needs to hear -------------------------------------------------------------

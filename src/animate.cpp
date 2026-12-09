@@ -72,6 +72,8 @@ std::string ReadFile(const std::string& path) {
 std::mutex          g_mu;
 laptimer::Laps      g_laps;
 animate::Average g_avg;
+animate::LapDelta g_delta;
+uint64_t g_lapTick = 0;   // GetTickCount64 at the last lap finished, 0 none yet
 animate::Values g_tele;           // rpm, gear, speed, redline, shift
 animate::Config g_cfg;
 std::string         g_bike;           // the bike's folder name, from EventInit
@@ -939,6 +941,8 @@ void Frame() {
         const laptimer::View lv = g_laps.view(ahead);
         v = g_tele;
         v.live = lv.live, v.last = lv.last, v.pb = lv.pb, v.avg = g_avg.value();
+        v.delta = g_delta.value();
+        if (g_lapTick) v.lapAt = double(g_lapTick % 86400000ull) / 1000.0;
         cfg = g_cfg;
         bike = g_bike;
     }
@@ -950,6 +954,14 @@ void Frame() {
     static double shiftAt = -1e9;
     if (v.gear != lastGear) lastGear = v.gear, shiftAt = v.t;
     v.shiftAt = shiftAt;
+    {   // the delta eases to each new value instead of jumping from one track point to the next
+        static uint64_t last = now;
+        static double shown = NAN;
+        if (std::isnan(v.delta) || std::isnan(shown)) shown = v.delta;
+        else shown += (v.delta - shown) * (std::min)(1.0, (now - last) / 1000.0 * 8);
+        last = now;
+        v.delta = shown;
+    }
     {   // the rpm lights' chase runs on at 3 to 30 bulbs a second with the revs
         static uint64_t last = now;
         static double chase = 0;
@@ -1242,6 +1254,7 @@ __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float 
     const auto* d = (const sdk::VehicleDataPrefix*)data;
     std::lock_guard<std::mutex> lk(g_mu);
     g_laps.on_sample(time, pos);
+    g_delta.sample(g_laps.view().live, pos);
     QueryPerformanceCounter(&g_sampleAt);
     g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
 }
@@ -1255,6 +1268,8 @@ __declspec(dllexport) void RunLap(void* data, int size) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (lap[1] == 0 && lap[2] > 0) g_avg.add(lap[2] / 1000.0);
+        g_delta.lap(lap[2] / 1000.0, lap[1] == 0);
+        g_lapTick = GetTickCount64();
         Log("lap %s%s, average %s", animate::Tenths(lap[2] / 1000.0).c_str(), lap[1] ? " (invalid)" : "",
             animate::Tenths(g_avg.value()).c_str());
         if (!g_laps.on_lap(data, size)) return;

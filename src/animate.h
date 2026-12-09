@@ -7,6 +7,7 @@
 // model whose screen UVs cover the full texture shows it unstretched whatever the texture's size.
 #pragma once
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -47,7 +48,17 @@ struct Config {
     Spec spec[laptimer::kChannels + 1];   // index = channel
     bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
     bool update = true;   // [plugin] update = off: the rider keeps this animate.dlo as it is
+    bool paints = true;   // [plugin] paints = off: animated paints stand still on their first frame
 };
+
+/// Frostn1/animate's latest release tag, "animate-v1.2.3": newer than the running version? Any other
+/// tag (FrostMod's own vX.Y.Z among them) is never an Animate release.
+inline bool NewerRelease(const std::string& tag, const char* running) {
+    int a[3] = {}, b[3] = {};
+    if (std::sscanf(tag.c_str(), "animate-v%d.%d.%d", &a[0], &a[1], &a[2]) != 3) return false;
+    std::sscanf(running, "%d.%d.%d", &b[0], &b[1], &b[2]);
+    return std::lexicographical_compare(b, b + 3, a, a + 3);
+}
 
 inline bool ParseColour(const std::string& v, Rgba* out) {
     std::string s = v[0] == '#' ? v.substr(1) : v;
@@ -169,8 +180,8 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
           },
           [&](const std::string& k, const std::string& v, const std::string&) {
               if (chn == kPlugin) {
-                  if (k != "update" || (v != "on" && v != "off")) return false;
-                  c.update = v == "on";
+                  if ((k != "update" && k != "paints") || (v != "on" && v != "off")) return false;
+                  (k == "update" ? c.update : c.paints) = v == "on";
                   return true;
               }
               return chn > 0 && SpecKey(c.spec[chn], k, v);

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <share.h>
@@ -27,9 +28,9 @@
 #include "displayfeed.h"
 #include "animate.h"
 #include "animate_lottie.h"
+#include "animate_menu.h"
 #include "pluginsdk.h"
 #include "selfupdate.h"
-#include "version.h"
 
 namespace {
 
@@ -240,13 +241,41 @@ void ChoiceSave(const std::string& key, const std::string& folder) {
 
 // ] next and [ previous, read from the game's own DirectInput keyboard reads (free in its default
 // controls, and the same buttons the game integration uses for its screens). \ turns glow off and on.
+// While the menu is open the game reads no keys and no mouse, as with the Spectra menu.
 std::atomic<int> g_step{0};
 std::atomic<bool> g_glowOff{false};
 using DiGetState = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPVOID);
-DiGetState g_oDiStateA = nullptr, g_oDiStateW = nullptr;
+using DiGetData = HRESULT(STDMETHODCALLTYPE*)(IDirectInputDevice8A*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
+DiGetState g_oDiState[4] = {};
+DiGetData g_oDiData[4] = {};
+void* g_diStateAt[4] = {};
+void* g_diDataAt[4] = {};
+int g_diStates = 0, g_diDatas = 0;
+std::mutex g_diMu;
+std::vector<std::pair<IDirectInputDevice8A*, bool>> g_diKinds;   // keyboard or mouse, per device the game reads
+
+bool KeyboardOrMouse(IDirectInputDevice8A* d) {
+    {
+        std::lock_guard<std::mutex> lk(g_diMu);
+        for (const auto& k : g_diKinds)
+            if (k.first == d) return k.second;
+    }
+    DIDEVCAPS caps{sizeof(caps)};
+    const bool km = SUCCEEDED(d->GetCapabilities(&caps)) &&
+        (GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_KEYBOARD || GET_DIDEVICE_TYPE(caps.dwDevType) == DI8DEVTYPE_MOUSE);
+    std::lock_guard<std::mutex> lk(g_diMu);
+    g_diKinds.emplace_back(d, km);
+    return km;
+}
+
 HRESULT DiState(DiGetState orig, IDirectInputDevice8A* d, DWORD cb, LPVOID data) {
     const HRESULT hr = orig(d, cb, data);
-    if (SUCCEEDED(hr) && cb == 256 && data) {   // 256 bytes: a keyboard (joysticks and mice are other sizes)
+    if (FAILED(hr) || !data) return hr;
+    if (animate_menu::open) {
+        if (KeyboardOrMouse(d)) std::memset(data, 0, cb);
+        return hr;
+    }
+    if (cb == 256) {   // 256 bytes: a keyboard (joysticks and mice are other sizes)
         static bool nextDown = false, prevDown = false, glowDown = false;
         const bool n = ((const uint8_t*)data)[DIK_RBRACKET] & 0x80, p = ((const uint8_t*)data)[DIK_LBRACKET] & 0x80;
         const bool g = ((const uint8_t*)data)[DIK_BACKSLASH] & 0x80;
@@ -257,30 +286,63 @@ HRESULT DiState(DiGetState orig, IDirectInputDevice8A* d, DWORD cb, LPVOID data)
     }
     return hr;
 }
-HRESULT STDMETHODCALLTYPE hkDiStateA(IDirectInputDevice8A* d, DWORD cb, LPVOID p) { return DiState(g_oDiStateA, d, cb, p); }
-HRESULT STDMETHODCALLTYPE hkDiStateW(IDirectInputDevice8A* d, DWORD cb, LPVOID p) { return DiState(g_oDiStateW, d, cb, p); }
 
-// GetDeviceState is one function for every keyboard device; a device of our own finds it.
+HRESULT DiData(DiGetData orig, IDirectInputDevice8A* d, DWORD cb, LPDIDEVICEOBJECTDATA data, LPDWORD n, DWORD flags) {
+    const HRESULT hr = orig(d, cb, data, n, flags);
+    if (SUCCEEDED(hr) && n && !(flags & DIGDD_PEEK) && animate_menu::open && KeyboardOrMouse(d)) *n = 0;
+    return hr;
+}
+
+// One hook per distinct function: the A and W interfaces, keyboard and mouse, may or may not share them.
+#define DI_HOOKS(N)                                                                                     \
+    HRESULT STDMETHODCALLTYPE hkDiState##N(IDirectInputDevice8A* d, DWORD cb, LPVOID p) {                       \
+        return DiState(g_oDiState[N], d, cb, p);                                                                \
+    }                                                                                                           \
+    HRESULT STDMETHODCALLTYPE hkDiData##N(IDirectInputDevice8A* d, DWORD cb, LPDIDEVICEOBJECTDATA p, LPDWORD n, \
+                                          DWORD f) {                                                            \
+        return DiData(g_oDiData[N], d, cb, p, n, f);                                                            \
+    }
+DI_HOOKS(0)
+DI_HOOKS(1)
+DI_HOOKS(2)
+DI_HOOKS(3)
+#undef DI_HOOKS
+
+bool HookDi(void* fn, bool data) {
+    void** at = data ? g_diDataAt : g_diStateAt;
+    int& count = data ? g_diDatas : g_diStates;
+    for (int i = 0; i < count; ++i)
+        if (at[i] == fn) return true;
+    if (count == 4) return false;
+    static void* states[] = {(void*)&hkDiState0, (void*)&hkDiState1, (void*)&hkDiState2, (void*)&hkDiState3};
+    static void* datas[] = {(void*)&hkDiData0, (void*)&hkDiData1, (void*)&hkDiData2, (void*)&hkDiData3};
+    void** orig = data ? (void**)&g_oDiData[count] : (void**)&g_oDiState[count];
+    if (MH_CreateHook(fn, data ? datas[count] : states[count], orig) != MH_OK) return false;
+    at[count++] = fn;
+    return true;
+}
+
+// GetDeviceState and GetDeviceData are shared by every device of a kind; devices of our own find them.
 void HookKeys() {
     HMODULE dll = LoadLibraryA("dinput8.dll");
     using Create = HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN);
     auto create = dll ? (Create)GetProcAddress(dll, "DirectInput8Create") : nullptr;
-    void* hooked = nullptr;
+    bool keys = false;
     for (int wide = 0; create && wide < 2; ++wide) {
         IUnknown* di = nullptr;
         if (FAILED(create(GetModuleHandleA(nullptr), DIRECTINPUT_VERSION, wide ? IID_IDirectInput8W : IID_IDirectInput8A, (void**)&di, nullptr)))
             continue;
-        IDirectInputDevice8A* dev = nullptr;
-        if (SUCCEEDED(((IDirectInput8A*)di)->CreateDevice(GUID_SysKeyboard, &dev, nullptr))) {
-            void* fn = (*(void***)dev)[9];
-            if (fn != hooked && MH_CreateHook(fn, wide ? (void*)&hkDiStateW : (void*)&hkDiStateA,
-                                              wide ? (void**)&g_oDiStateW : (void**)&g_oDiStateA) == MH_OK)
-                hooked = fn;
+        for (const GUID* guid : {&GUID_SysKeyboard, &GUID_SysMouse}) {
+            IDirectInputDevice8A* dev = nullptr;
+            if (FAILED(((IDirectInput8A*)di)->CreateDevice(*guid, &dev, nullptr))) continue;
+            void** vt = *(void***)dev;
+            const bool ok = HookDi(vt[9], false) && HookDi(vt[10], true);
+            keys |= ok && guid == &GUID_SysKeyboard;
             dev->Release();
         }
         di->Release();
     }
-    Log(hooked ? "] and [ switch the screens' packs" : "keyboard not found: the packs can't be switched in game");
+    Log(keys ? "] and [ switch the screens' packs" : "keyboard not found: the packs can't be switched in game");
 }
 
 // The rider's number: race_number in the profile the game last opened (global.ini, lastprofile).
@@ -873,6 +935,30 @@ const uint8_t* Block(uint64_t now) {
 
 static double g_topKmh = 0;
 
+// Render thread only: what Frame worked from this frame, which the menu shows and changes.
+Packs g_packs = std::make_shared<std::vector<animate::Pack>>();
+std::string g_pickBike, g_pick[laptimer::kChannels + 1];   // each screen's pick for g_pickBike
+animate::Values g_shown;                                     // this frame's values, for the menu's previews
+animate::Config g_shownCfg;
+std::atomic<bool> g_paintsOn{true};
+bool g_updateOn = true;
+
+// The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
+// it. A screen with neither is another model's (a helmet, gear): it is left alone.
+std::vector<const animate::Pack*> Choices(int ch, const animate::Config& cfg, const std::string& bike) {
+    std::vector<const animate::Pack*> c;
+    if (cfg.on[ch]) c.push_back(nullptr);
+    for (const animate::Pack& p : *g_packs)
+        if (p.fits(bike, ch)) c.push_back(&p);
+    return c;
+}
+
+void Pick(int ch, const animate::Pack* p, int i, size_t n) {
+    g_pick[ch] = p ? p->folder : "";
+    ChoiceSave(g_pickBike + "|" + std::to_string(ch), g_pick[ch]);
+    Log("frost_custom%d: %s (%d of %zu)", ch, p ? p->name.c_str() : "the model's own screen", i + 1, n);
+}
+
 void Frame() {
     g_halos = 0;
     static int frames = 0;
@@ -888,7 +974,7 @@ void Frame() {
         std::lock_guard<std::mutex> lk(g_mu);   // before the early return: the stock-paint run logs its speed too
         g_topKmh = (std::max)(g_topKmh, double(g_tele.speed) * 3.6);
     }
-    if (g_faces.empty()) return;
+    if (g_faces.empty() && !animate_menu::open) return;   // the menu shows the packs even on a bike with no screen
     static bool drawsHooked = false;
     if (!drawsHooked) drawsHooked = true, HookDraws();
     static uint64_t nextSurvey = 0;
@@ -959,27 +1045,18 @@ void Frame() {
     }
 
     // The packs, read again whenever a file under packs\ changes; each screen's pick per bike.
-    static Packs packs = std::make_shared<std::vector<animate::Pack>>();
     static uint64_t stamp = 1, nextScan = 0;
-    static std::string pickBike, pick[laptimer::kChannels + 1];
     if (now >= nextScan) {
         nextScan = now + 2000;
         const uint64_t s = PacksStamp();
-        if (s != stamp) stamp = s, packs = ScanPacks();
+        if (s != stamp) stamp = s, g_packs = ScanPacks();
     }
-    if (bike != pickBike) {
-        pickBike = bike;
-        for (int ch = 1; ch <= laptimer::kChannels; ++ch) pick[ch] = ChoiceRead(bike + "|" + std::to_string(ch));
+    if (bike != g_pickBike) {
+        g_pickBike = bike;
+        for (int ch = 1; ch <= laptimer::kChannels; ++ch) g_pick[ch] = ChoiceRead(bike + "|" + std::to_string(ch));
     }
-    // The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
-    // it. A screen with neither is another model's (a helmet, gear): it is left alone.
-    auto choices = [&](int ch) {
-        std::vector<const animate::Pack*> c;
-        if (cfg.on[ch]) c.push_back(nullptr);
-        for (const animate::Pack& p : *packs)
-            if (p.fits(bike, ch)) c.push_back(&p);
-        return c;
-    };
+    g_shown = v, g_shownCfg = cfg;
+    auto choices = [&](int ch) { return Choices(ch, cfg, bike); };
     if (const int step = g_step.exchange(0)) {
         bool done[laptimer::kChannels + 1] = {};
         for (const Face& f : g_faces) {
@@ -989,11 +1066,9 @@ void Frame() {
             if (c.size() < 2) continue;
             int i = 0;
             for (size_t k = 0; k < c.size(); ++k)
-                if (c[k] && c[k]->folder == pick[f.channel]) i = int(k);
+                if (c[k] && c[k]->folder == g_pick[f.channel]) i = int(k);
             i = ((i + step) % int(c.size()) + int(c.size())) % int(c.size());
-            pick[f.channel] = c[i] ? c[i]->folder : "";
-            ChoiceSave(bike + "|" + std::to_string(f.channel), pick[f.channel]);
-            Log("frost_custom%d: %s (%d of %zu)", f.channel, c[i] ? c[i]->name.c_str() : "the model's own screen", i + 1, c.size());
+            Pick(f.channel, c[i], i, c.size());
         }
     }
 
@@ -1006,10 +1081,12 @@ void Frame() {
     std::vector<bool> onBike(g_paints.size());
     for (const Face& f : g_faces)
         if (f.paint >= 0) onBike[f.paint] = true;
+    const bool paintsOn = g_paintsOn;
     for (size_t i = 0; i < g_paints.size(); ++i) {
         PaintAnim& a = g_paints[i];
+        a.fresh = nullptr;
+        if (!paintsOn) continue;
         if (a.lottie) {
-            a.fresh = nullptr;
             if (!onBike[i]) continue;   // each renders on its own thread: a bike's dozen colourways would all run
             a.lottieDt += dt;
             const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
@@ -1046,6 +1123,21 @@ void Frame() {
         f.glow = false;
         if (f.paint >= 0) {
             PaintAnim& a = g_paints[f.paint];
+            constexpr int kStill = -2;   // f.frame: animated paints are off and the first frame is in the texture
+            if (!paintsOn) {
+                if (f.frame == kStill) continue;
+                if (!begin()) return;
+                if (a.lottie && !a.tex.empty()) {   // the Lottie's last frame is in tex[0]: the still goes back in
+                    glBindTexture(GL_TEXTURE_2D, a.tex[0]);
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, a.frames[0].w, a.frames[0].h, GL_RGBA, GL_UNSIGNED_BYTE, a.frames[0].px.data());
+                    a.texAt = -1;
+                }
+                if (!f.cpu && !Crossfade(f, a, 0, 0.0)) f.cpu = true;
+                if (f.cpu) Upload(f, a.frames[0]);
+                f.frame = kStill;
+                continue;
+            }
+            if (f.frame == kStill) f.frame = -1;
             if (a.lottie) {
                 const uint8_t* px = a.fresh;
                 if (!px || !begin()) continue;
@@ -1096,7 +1188,7 @@ void Frame() {
         if (c.empty()) continue;
         const animate::Pack* chosen = c[0];
         for (const animate::Pack* p : c)
-            if (p && p->folder == pick[f.channel]) chosen = p;
+            if (p && p->folder == g_pick[f.channel]) chosen = p;
         const animate::Spec& spec = chosen ? chosen->spec : cfg.spec[f.channel];
         f.glow = spec.glow, f.bulbs = spec.preset == animate::P_LIGHTS;
         if (spec.animated()) {
@@ -1117,8 +1209,146 @@ void Frame() {
     }
 }
 
+// A screen's choice drawn into its own texture for the menu, every 50 ms while it is open.
+GLuint Preview(int ch, const animate::Pack* p, bool redraw) {
+    struct Tex { int ch; std::string folder; GLuint id; int w, h; };
+    static std::vector<Tex> all;
+    const std::string folder = p ? p->folder : "";
+    Tex* t = nullptr;
+    for (Tex& x : all)
+        if (x.ch == ch && x.folder == folder) t = &x;
+    if (t && !redraw) return t->id;
+    if (!t) {
+        all.push_back({ch, folder, 0, 0, 0});
+        t = &all.back();
+        glGenTextures(1, &t->id);
+    }
+    static Image canvas;
+    if (p) animate::DrawPack(canvas, *p, g_shown, GetTickCount64() / 1000.0);
+    else animate::Draw(canvas, g_shownCfg.spec[ch], g_shown);
+    glBindTexture(GL_TEXTURE_2D, t->id);
+    if (canvas.w == t->w && canvas.h == t->h) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, canvas.w, canvas.h, GL_RGBA, GL_UNSIGNED_BYTE, canvas.px.data());
+        return t->id;
+    }
+    t->w = canvas.w, t->h = canvas.h;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /*CLAMP_TO_EDGE*/);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+    // the original: the hooked one would weigh the preview up as a screen or a paint
+    g_oTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, canvas.w, canvas.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, canvas.px.data());
+    return t->id;
+}
+
+// [plugin] in the animate.ini beside this plugin; WritePrivateProfileString leaves a creator's [channel] sections as they are.
+void SavePlugin(const char* key, bool on) {
+    WritePrivateProfileStringA("plugin", key, on ? "on" : "off", (g_dir + "animate.ini").c_str());
+    Log("menu: %s = %s", key, on ? "on" : "off");
+}
+
+// The menu (Home): each screen's face with live previews, then animated paints, glow and updates.
+void Panel(int, int height, float scale) {
+    using namespace animate_menu;
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float panelW = 440 * scale;
+    // left, middle: Spectra's panel is on the right and the game's and FrostMod's lines are top left
+    ImGui::SetNextWindowPos(ImVec2(20 * scale, height * 0.5f), 0, ImVec2(0, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height - 40 * scale));
+    ImGui::Begin("Animate##animate_menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+    Glass();
+    ImGui::PushFont(title);
+    ImGui::TextUnformatted("Animate");
+    ImGui::PopFont();
+    const ImVec2 titleAt = ImGui::GetItemRectMin(), titleSize = ImGui::GetItemRectSize();
+    const float versionW = ImGui::CalcTextSize(ANIMATE_VERSION).x;
+    ImGui::SetCursorScreenPos(ImVec2(titleAt.x + ImGui::GetContentRegionAvail().x - versionW,
+                                     titleAt.y + (titleSize.y - ImGui::GetTextLineHeight()) * 0.5f));
+    ImGui::TextDisabled(ANIMATE_VERSION);
+    auto group = [&](const char* text) {
+        ImGui::Dummy(ImVec2(0, 6 * scale));
+        ImGui::PushFont(heading);
+        ImGui::TextDisabled("%s", text);
+        ImGui::PopFont();
+    };
+    auto note = [&](const char* text) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s", text);
+        ImGui::PopTextWrapPos();
+    };
+
+    static uint64_t drawnAt = 0;
+    const uint64_t now = GetTickCount64();
+    const bool redraw = now - drawnAt >= 50;
+    if (redraw) drawnAt = now;
+    std::vector<int> screens;
+    for (int ch = 1; ch <= laptimer::kChannels; ++ch)
+        if (!Choices(ch, g_shownCfg, g_pickBike).empty()) screens.push_back(ch);
+    if (screens.empty()) {
+        group("Watch face");
+        note("No watch faces installed. They go in plugins\\animate\\packs.");
+    }
+    for (int ch : screens) {
+        char name[32];
+        sprintf_s(name, screens.size() > 1 ? "Screen %d" : "Watch face", ch);
+        group(name);
+        const auto c = Choices(ch, g_shownCfg, g_pickBike);
+        int chosen = 0;
+        for (size_t k = 0; k < c.size(); ++k)
+            if (c[k] && c[k]->folder == g_pick[ch]) chosen = int(k);
+        const int cols = (std::min)(int(c.size()), 4);
+        const float tileW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 3) / 4, tileH = tileW * 256 / 232;
+        const float pad = 5 * scale, rounding = 12 * scale;
+        for (size_t k = 0; k < c.size(); ++k) {
+            if (k % cols) ImGui::SameLine();
+            ImGui::PushID(int(ch * 100 + k));
+            if (ImGui::InvisibleButton("face", ImVec2(tileW, tileH)) && int(k) != chosen) Pick(ch, c[k], int(k), c.size()), chosen = int(k);
+            const bool hovered = ImGui::IsItemHovered();
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (int(k) == chosen) LitRim(a, b, rounding);
+            else dl->AddRect(a, b, IM_COL32(255, 255, 255, hovered ? 70 : 22), rounding, 0, 1.0f);
+            // the face at its own shape, centred in the tile
+            const animate::Spec& spec = c[k] ? c[k]->spec : g_shownCfg.spec[ch];
+            const float fit = (std::min)((tileW - pad * 2) / spec.width(), (tileH - pad * 2) / spec.height());
+            const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), half(spec.width() * fit * 0.5f, spec.height() * fit * 0.5f);
+            dl->AddImageRounded((ImTextureID)(intptr_t)Preview(ch, c[k], redraw), ImVec2(mid.x - half.x, mid.y - half.y),
+                                ImVec2(mid.x + half.x, mid.y + half.y), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, rounding - pad);
+            if (hovered) ImGui::SetTooltip("%s", c[k] ? c[k]->name.c_str() : "The model's own screen");
+            ImGui::PopID();
+        }
+        const animate::Pack* p = c[chosen];
+        ImGui::TextUnformatted(p ? p->name.c_str() : "The model's own screen");
+        if (p && !p->author.empty()) ImGui::SameLine(), ImGui::TextDisabled("by %s", p->author.c_str());
+        bool shown = false;
+        for (const Face& f : g_faces) shown |= f.channel == ch && f.paint < 0;
+        if (!shown) note("This bike has no screen for it. The face shows on a bike or gear that has one.");
+    }
+
+    auto row = [&](const char* label, bool* v) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(label);
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFrameHeight());
+        ImGui::PushID(label);
+        const bool changed = Switch("##on", v);
+        ImGui::PopID();
+        return changed;
+    };
+    group("Paints");
+    bool paints = g_paintsOn, glow = !g_glowOff;
+    if (row("Animated paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
+    if (row("Screen glow", &glow)) g_glowOff = !glow;
+    group("Updates");
+    if (row("Update at game start", &g_updateOn)) SavePlugin("update", g_updateOn);
+    ImGui::Dummy(ImVec2(0, 4 * scale));
+    note("Home closes this menu.  ] and [ switch faces, \\ the glow.");
+    ImGui::End();
+}
+
 BOOL WINAPI hkSwap(HDC dc) {
     Frame();
+    animate_menu::Frame(dc, Panel);
     return g_oSwap(dc);
 }
 
@@ -1141,13 +1371,13 @@ bool Hook() {
 
 // Riders have no MXB App to keep this file current, so it does it itself, off the game's threads: a
 // newer release's animate.dlo, signed by Creste LLC, takes this file's place and loads at the next
-// game start. Releases come from Frostn1/animate, which FrostMod's release build publishes to with
-// FrostMod's tag. The asset name is fixed; the file it replaces is whatever the rider called this one.
+// game start. Releases come from Frostn1/animate, tagged animate-vX.Y.Z: Animate's own version line,
+// apart from FrostMod's. The asset name is fixed; the file it replaces is whatever the rider called this one.
 DWORD WINAPI Update(LPVOID) {
     const std::string body = selfupdate::HttpsGet(selfupdate::kApiHost, L"/repos/Frostn1/animate/releases/latest");
     const std::string tag = selfupdate::JsonString(body, "tag_name");
     if (tag.empty()) return Log("update: no release info (offline?)"), 0;
-    if (selfupdate::VersionCompare(tag, FROSTMOD_VERSION) <= 0) return Log("update: up to date (latest release %s)", tag.c_str()), 0;
+    if (!animate::NewerRelease(tag, ANIMATE_VERSION)) return Log("update: up to date (latest release %s)", tag.c_str()), 0;
     const std::string url = selfupdate::FindAssetUrl(body, "animate.dlo");
     if (url.empty()) return Log("update: release %s has no animate.dlo", tag.c_str()), 0;
     const std::string fresh = g_self + ".new";
@@ -1191,17 +1421,21 @@ __declspec(dllexport) int Startup(char* savePath) {
     char name[64];
     sprintf_s(name, "Local\\FrostModAnimate-%lu", GetCurrentProcessId());
     CreateMutexA(nullptr, FALSE, name);
-    Log("animate v" FROSTMOD_VERSION " (%s)", g_self.c_str());
+    Log("animate v" ANIMATE_VERSION " (%s)", g_self.c_str());
     if (DeleteFileA((g_self + ".old").c_str())) Log("update: removed the previous version");
-    if (!animate::Parse(ReadFile(g_dir + "animate.ini")).update) Log("update: off ([plugin] update = off in animate.ini)");
+    const animate::Config plugin = animate::Parse(ReadFile(g_dir + "animate.ini"));
+    g_updateOn = plugin.update, g_paintsOn = plugin.paints;
+    if (!g_updateOn) Log("update: off ([plugin] update = off in animate.ini)");
     else if (HANDLE h = CreateThread(nullptr, 0, Update, nullptr, 0, nullptr)) CloseHandle(h);
+    if (!g_paintsOn) Log("animated paints off ([plugin] paints = off in animate.ini): they show their first frame");
     LoadPaints();
-    Log(Hook() ? "on: model screens textured with a frost_custom template show live data"
+    Log(Hook() ? "on: model screens textured with a frost_custom template show live data; Home opens the menu"
                : "off: the GL hooks did not go in");
     return 1;   // telemetry at 50 Hz: the rpm moves smoothly
 }
 
 __declspec(dllexport) void Shutdown() {
+    animate_menu::Shutdown();
     MH_DisableHook(MH_ALL_HOOKS);
     std::lock_guard<std::mutex> lk(g_logMu);
     if (g_log) std::fclose(g_log), g_log = nullptr;

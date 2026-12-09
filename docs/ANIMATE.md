@@ -109,6 +109,10 @@ more than one. The model's own screen from `animate.ini` always comes first. The
 is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
 runs are picked up within two seconds.
 
+**The menu.** `Home` opens Animate's menu in game, and closes it. It shows each screen's faces as live
+previews (click one to pick it, the same pick `]` and `[` make), and switches for animated paints, screen
+glow and updates. While it is open the game takes no keyboard or mouse input.
+
 ### pack.ini
 
 `[pack]` comes first. Then the layers, drawn in the order they're written: a later layer
@@ -191,18 +195,23 @@ amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when i
 
 ## Updates
 
-Animate keeps itself up to date, so riders never need to download it again. Each time the game
-starts, it checks the releases at [Frostn1/animate](https://github.com/Frostn1/animate/releases) in the background. If a newer `animate.dlo` is there,
+Animate has its own version, apart from the game integration's: 1.0.0 is the first, and the
+plugin's file properties say `Animate` and the version. It keeps itself up to date, so riders never need to download it again. Each time the game
+starts, it checks the releases at [Frostn1/animate](https://github.com/Frostn1/animate/releases) in the background (tagged
+`animate-v1.0.0`, `animate-v1.0.1` and so on). If a newer `animate.dlo` is there,
 it downloads it next to itself. The new file goes in only if Windows confirms it is signed by
 Creste LLC, and it loads the next time the game starts. `plugins\animate.log` records each step,
 in lines that start with `update:`.
 
-A rider who wants to keep the version they have can add this to `plugins\animate.ini`:
+A rider who wants to keep the version they have turns updates off in the menu, which writes this
+to `plugins\animate.ini` (by hand works too):
 
 ```ini
 [plugin]
 update = off
 ```
+
+`paints = off` in the same section, or the menu's switch, keeps animated paints still on their first frame.
 
 ## With the game integration or MXB App installed
 

@@ -33,7 +33,7 @@ BEGIN
             VALUE "InternalName",     "@FROSTMOD_RC_ORIGINAL_FILENAME@"
             VALUE "LegalCopyright",   "Copyright (C) FrostMod contributors. MIT Licensed."
             VALUE "OriginalFilename", "@FROSTMOD_RC_ORIGINAL_FILENAME@"
-            VALUE "ProductName",      "FrostMod"
+            VALUE "ProductName",      "@FROSTMOD_RC_PRODUCT@"
             VALUE "ProductVersion",   "@FROSTMOD_VERSION@.0"
         END
     END

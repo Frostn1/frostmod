@@ -1,0 +1,100 @@
+name: Animate release
+
+# animate.dlo on its own version line (ANIMATE_VERSION in CMakeLists.txt), apart from FrostMod's.
+# A pushed animate-vX.Y.Z tag builds it, signs it, checks the file says Animate X.Y.Z and publishes
+# it to Frostn1/animate, whose releases/latest riders' animate.dlo updates itself from
+# (src/animate.cpp, Update). A manual run builds and signs the same file as an artifact only.
+#
+# Signing runs in the code-signing environment: its deployment policy must allow animate-v* tags
+# (as it allows v* and main) before a tag can sign.
+on:
+  push:
+    tags: ['animate-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    environment: code-signing
+    permissions:
+      contents: read
+      id-token: write    # OIDC login for code signing (.github/actions/artifact-signing)
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake, x64)
+        run: cmake -B build -A x64
+
+      - name: Build animate.dlo
+        run: cmake --build build --config Release --target animate animate_test
+
+      - name: Test
+        run: build/Release/animate_test.exe
+
+      - name: Set up Windows code signing
+        id: signing
+        uses: ./.github/actions/artifact-signing
+        with:
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+
+      - name: Require signing
+        if: steps.signing.outputs.enabled != 'true'
+        shell: pwsh
+        run: |
+          Write-Error 'animate.dlo goes to riders and updates itself: refusing to build it unsigned.'
+          exit 1
+
+      # The .dlo is a byte-for-byte copy of the signed .dll (same PE, same signature).
+      - name: Sign and check animate.dlo
+        shell: pwsh
+        run: |
+          $bin = 'build/bin/Release'
+          ./scripts/sign-windows.ps1 "$bin/animate.dll"
+          Copy-Item "$bin/animate.dll" "$bin/animate.dlo" -Force
+          $f = "$bin/animate.dlo"
+          & $env:ARTIFACT_SIGNING_SIGNTOOL verify /pa /tw /v $f
+          if ($LASTEXITCODE -ne 0) { Write-Error "$f has no valid timestamped Authenticode signature"; exit 1 }
+          $signature = Get-AuthenticodeSignature $f
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Creste LLC' -or -not $signature.TimeStamperCertificate) {
+            Write-Error "$f is not signed and timestamped by Creste LLC"; exit 1
+          }
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'set\(ANIMATE_VERSION "([^"]+)"\)').Matches[0].Groups[1].Value
+          $info = (Get-Item $f).VersionInfo
+          Write-Host "animate.dlo: $($info.ProductName) $($info.ProductVersion), ANIMATE_VERSION $ver, tag '$env:TAG'"
+          if ($info.ProductName -ne 'Animate' -or $info.ProductVersion -ne "$ver.0") { Write-Error "animate.dlo's version resource is not Animate $ver"; exit 1 }
+          # the updater takes animate-vX.Y.Z only (animate::NewerRelease)
+          if ($env:TAG -and $env:TAG -ne "animate-v$ver") { Write-Error "tag $env:TAG != animate-v$ver: bump ANIMATE_VERSION or retag"; exit 1 }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $f dist/
+          "{0}  animate.dlo" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() | Set-Content dist/SHA256SUMS
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: animate-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+      # ANIMATE_RELEASE_TOKEN: fine-grained PAT, Contents read/write on Frostn1/animate only.
+      - name: Publish to Frostn1/animate
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.ANIMATE_RELEASE_TOKEN }}
+        run: |
+          if (-not $env:GH_TOKEN) { Write-Error 'ANIMATE_RELEASE_TOKEN is not set: nothing published.'; exit 1 }
+          $ver = $env:TAG -replace '^animate-v', ''
+          gh release create $env:TAG dist/animate.dlo dist/SHA256SUMS --repo Frostn1/animate --latest `
+            --title "Animate $ver" --notes "animate.dlo $ver, signed by Creste LLC. Built from https://github.com/${{ github.repository }}/commit/${{ github.sha }}"
+          if ($LASTEXITCODE -ne 0) { Write-Error "couldn't publish $env:TAG to Frostn1/animate"; exit 1 }

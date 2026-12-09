@@ -1,6 +1,6 @@
 <#
-Sets up a Linen MX Bikes dedicated server: a stock PiBoSo server with FrostServer's dinput8.dll.
-See README-LINEN-SERVER.md. Runs on Windows PowerShell 5.1; setup.bat starts it.
+Sets up an Aequa MX Bikes dedicated server: a stock PiBoSo server with FrostServer's dinput8.dll.
+See README-AEQUA-SERVER.md. Runs on Windows PowerShell 5.1; setup.bat starts it.
 
 Every value can be passed as a parameter; anything left out is asked for, or with -NoPrompt
 takes its default. Running it again after a game update refreshes the game files and keeps
@@ -85,7 +85,7 @@ if (-not $InstallPath -or -not (Test-Path (Join-Path $InstallPath 'mxbikes.exe')
 }
 $InstallPath = (Resolve-Path $InstallPath).Path
 
-if (-not $ServerPath) { $ServerPath = Ask 'Server folder (created if missing)' 'C:\LinenServer' }
+if (-not $ServerPath) { $ServerPath = Ask 'Server folder (created if missing)' 'C:\AequaServer' }
 $ServerPath = [IO.Path]::GetFullPath($ServerPath)
 if ((Test-Inside $ServerPath $InstallPath) -or (Test-Inside $InstallPath $ServerPath)) {
     throw "The server folder must be outside the game folder ($InstallPath), and not contain it."
@@ -107,7 +107,7 @@ $yaml = Join-Path $ServerPath 'frostserver.yaml'
 $given = @('Name', 'Track', 'MaxPlayers', 'Password', 'Port') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 $keepIni = (Test-Path $serverIni) -and -not $Rewrite -and -not $given
 if (-not $keepIni) {
-    if (-not $PSBoundParameters.ContainsKey('Name')) { $Name = Ask 'Server name' 'Linen MX Server' }
+    if (-not $PSBoundParameters.ContainsKey('Name')) { $Name = Ask 'Server name' 'Aequa MX Server' }
     if (-not $PSBoundParameters.ContainsKey('Track')) { $Track = Ask 'Track (folder name of the track)' 'club' }
     if (-not $PSBoundParameters.ContainsKey('MaxPlayers')) { $MaxPlayers = [int](Ask 'Max players (1-50)' 20) }
     if (-not $PSBoundParameters.ContainsKey('Password')) { $Password = Ask 'Password (empty = open server)' '' }
@@ -156,7 +156,7 @@ if (-not $keepIni) {
 }
 # The first line must stay "# frostserver v1": FrostServer rewrites a file without it.
 if (-not (Test-Path $yaml) -or $Rewrite) {
-    $yName = if ($Name) { $Name } else { 'Linen MX Server' }
+    $yName = if ($Name) { $Name } else { 'Aequa MX Server' }
     Write-Ascii $yaml @(
         '# frostserver v1'
         "port: $ApiPort"
@@ -181,7 +181,7 @@ if (-not (Test-Path $yaml) -or $Rewrite) {
 }
 Write-Ascii (Join-Path $ServerPath 'start.bat') @(
     '@echo off'
-    'rem Starts the Linen MX Bikes server. Steam must be running and signed in.'
+    'rem Starts the Aequa MX Bikes server. Steam must be running and signed in.'
     'cd /d "%~dp0"'
     'tasklist /fi "imagename eq steam.exe" | find /i "steam.exe" >nul || echo Steam is not running. Start Steam and sign in first.'
     # -set params names the settings file; a relative name is read from the folder the server
@@ -191,7 +191,7 @@ Write-Ascii (Join-Path $ServerPath 'start.bat') @(
 
 # ---- start with Windows ----
 $startBat = Join-Path $ServerPath 'start.bat'
-$taskName = 'Linen MX Bikes server'
+$taskName = 'Aequa MX Bikes server'
 if ($Autostart -eq 'ask') {
     $a = Ask 'Start the server when you sign in to Windows? (y/N)' 'N'
     $Autostart = if ($a -match '^[yY]') { 'task' } else { 'none' }
@@ -214,8 +214,8 @@ if ($Firewall -eq 'ask') {
 }
 if ($Firewall -eq 'yes') {
     $exe = Join-Path $ServerPath 'mxbikes.exe'
-    $cmd = "New-NetFirewallRule -DisplayName 'Linen MX Bikes server (UDP $Port)' -Direction Inbound -Program '$exe' -Protocol UDP -LocalPort $Port -Action Allow | Out-Null; " +
-           "New-NetFirewallRule -DisplayName 'Linen FrostServer API (TCP $ApiPort)' -Direction Inbound -Program '$exe' -Protocol TCP -LocalPort $ApiPort -Action Allow | Out-Null"
+    $cmd = "New-NetFirewallRule -DisplayName 'Aequa MX Bikes server (UDP $Port)' -Direction Inbound -Program '$exe' -Protocol UDP -LocalPort $Port -Action Allow | Out-Null; " +
+           "New-NetFirewallRule -DisplayName 'Aequa FrostServer API (TCP $ApiPort)' -Direction Inbound -Program '$exe' -Protocol TCP -LocalPort $ApiPort -Action Allow | Out-Null"
     $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile', '-Command', $cmd
     if ($p.ExitCode -eq 0) { Write-Host 'Firewall rules added.' } else { Write-Warning 'Firewall rules were not added.' }
 }
@@ -224,7 +224,7 @@ if ($Firewall -eq 'yes') {
 $ips = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway } |
          ForEach-Object { $_.IPv4Address.IPAddress })
 Write-Host ''
-Write-Host '================ Linen server ready ================'
+Write-Host '================ Aequa server ready ================'
 Write-Host "Folder:      $ServerPath"
 Write-Host "Start it:    double-click start.bat (Steam must be running)"
 if (-not $keepIni) {

@@ -325,15 +325,15 @@ jobs:
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item dist/dinput8.dll $stage
           Copy-Item THIRD-PARTY-LICENSES.txt $stage
-          Copy-Item linen-server/linen-setup.ps1, linen-server/setup.bat, README-LINEN-SERVER.md $stage
-          # linen-setup.ps1 refuses a dinput8.dll that does not match this (the signed one in dist).
+          Copy-Item aequa-server/aequa-setup.ps1, aequa-server/setup.bat, README-AEQUA-SERVER.md $stage
+          # aequa-setup.ps1 refuses a dinput8.dll that does not match this (the signed one in dist).
           [IO.File]::WriteAllText("$stage/dinput8.dll.sha256", (Get-FileHash dist/dinput8.dll -Algorithm SHA256).Hash.ToLower() + "  dinput8.dll`n")
           $readme = @(
             "FrostServer - for MX Bikes DEDICATED servers (beta21f and beta21g)"
             "https://github.com/Frostn1/frostmod  (docs/FROSTSERVER.md)"
             ""
             "NEW SERVER: double-click setup.bat. It builds a separate server folder with every fix"
-            "on and a start.bat. See README-LINEN-SERVER.md."
+            "on and a start.bat. See README-AEQUA-SERVER.md."
             ""
             "Server fixes, nothing to install for players: the beta21f 'Cheat - Bike Setup' ban,"
             "riders who left staying on screen, the join crash at +0x7A860, distant riders vanishing."

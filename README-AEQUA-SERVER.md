@@ -1,6 +1,6 @@
-# Linen MX Bikes server
+# Aequa MX Bikes server
 
-This sets up an MX Bikes dedicated server with every Linen server fix switched on. You run one
+This sets up an MX Bikes dedicated server with every Aequa server fix switched on. You run one
 file, answer a few questions, and get a server folder with a `start.bat` in it.
 
 Players don't install anything to join. The fixes are all on the server.
@@ -24,7 +24,7 @@ Players don't install anything to join. The fixes are all on the server.
    | Question | What to put |
    |---|---|
    | MX Bikes install folder | Usually found for you. Otherwise the folder that has `mxbikes.exe` in it. |
-   | Server folder | Where the server goes, for example `C:\LinenServer`. It must not be inside your MX Bikes folder. |
+   | Server folder | Where the server goes, for example `C:\AequaServer`. It must not be inside your MX Bikes folder. |
    | Server name | What riders see in the server list. |
    | Track | The track's folder name. `club` is a stock track that always works. |
    | Max players | 1 to 50. |
@@ -99,5 +99,5 @@ The details are in [docs/FROSTSERVER.md](docs/FROSTSERVER.md).
 ## Remove it
 
 Delete the server folder. If you said yes to starting with Windows, open Task Scheduler and
-delete **Linen MX Bikes server**. If you added firewall rules, delete the two rules starting
-with **Linen** in Windows Defender Firewall, under Inbound Rules.
+delete **Aequa MX Bikes server**. If you added firewall rules, delete the two rules starting
+with **Aequa** in Windows Defender Firewall, under Inbound Rules.

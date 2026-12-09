@@ -51,6 +51,7 @@
 #include "offsets.h"
 #include "antifreeze.h"
 #include "physprofile.h" // the physics profile a server declares, and proving we applied it
+#include "barhold.h"     // the bars no longer fall to full lock at walking pace
 #include "wetgrip.h"     // a wet track is slippery: wet ground, the line and puddles as grip
 #include "aussie.h"     // aussiemode=1: other riders' collision bodies on the Beta 20 spring
 #include "servermsg.h" // rider-visibility patch: the numbers and the arithmetic
@@ -7207,6 +7208,44 @@ static std::string WgSet(bool on, const wetgrip::Weather& w) {
     return live;
 }
 
+// The bar hold (barhold.h). Hooked the first time a profile lists it, then switched on and off
+// as the player moves between servers. Returns what a server can check: the first byte of the
+// game's steering function as it reads now, which is ours only while the hook is in.
+static int  (*g_bhSteer)(uint8_t*, float)                 = nullptr;
+static void (*g_bhJointTorque)(void*, float, float, float) = nullptr;
+static uintptr_t g_bhAt = 0;
+static bool      g_bhOn = false;
+
+static int hkBhSteer(uint8_t* bike, float dt) {
+    const int r = g_bhSteer(bike, dt);
+    const double add = barhold::Correction(bike);
+    if (add != 0) g_bhJointTorque(barhold::Field<void*>(bike, barhold::kJoint), (float)add, 0, 0);
+    return r;
+}
+
+static std::string BhSet(bool on) {
+    if (on && !g_bhAt && g_game == &GAME_MXB) {
+        const uintptr_t steer = Code(barhold::kRvaSteer), torque = Code(barhold::kRvaJointTorque);
+        bool same = steer && torque;
+        for (const barhold::Check& c : barhold::kChecks) same = same && CodeMatches(c.rva, c.bytes, c.len);
+        if (!same) {
+            Log("[physics] barhold not applied: the steering code is not beta21g's (game updated?)");
+        } else {
+            g_bhJointTorque = reinterpret_cast<void (*)(void*, float, float, float)>(torque);
+            if (InstallHook((void*)steer, (void*)&hkBhSteer, (void**)&g_bhSteer, "barhold steer(0x19D3E0)")) {
+                g_bhAt = steer;
+                g_bhOn = true;
+            }
+        }
+    } else if (g_bhAt && on != g_bhOn) {
+        if ((on ? MH_EnableHook((void*)g_bhAt) : MH_DisableHook((void*)g_bhAt)) == MH_OK) g_bhOn = on;
+    }
+    if (!g_bhOn) return "";
+    char live[16];
+    snprintf(live, sizeof live, "barhold=%02x", *reinterpret_cast<const uint8_t*>(g_bhAt));
+    return live;
+}
+
 static DWORD WINAPI PhysThread(LPVOID) {
     const physprofile::Profile* on = nullptr;   // the profile whose fixes are applied
     SOCKET           sock = INVALID_SOCKET;     // the server we are on, as the game reaches it
@@ -7236,6 +7275,7 @@ static DWORD WINAPI PhysThread(LPVOID) {
             lastIp = ip; fails = 0;
             if (on) Log("[physics] left the server: profile '%s' off, stock physics.", on->name);
             on = nullptr;
+            BhSet(false);
             WgSet(false, {});
         }
         if (!ip || fails >= kMsgMaxFail) continue;
@@ -7256,12 +7296,16 @@ static DWORD WINAPI PhysThread(LPVOID) {
             continue;
         }
         // Fixes go on and off here: on for the ids the profile lists, off for every other one,
-        // each appending "id=<bytes read back from the patched code>" to `live`. The weather is
-        // proven as we read it, so a value we parsed differently proves something else.
+        // each appending "id=<bytes read back from the patched code>" to `live`, in the order
+        // kProfiles lists them. The weather is proven as we read it, so a value we parsed
+        // differently proves something else.
         const bool wet = strstr(p->fixes, "wetgrip=") != nullptr;
         wetgrip::Weather weather;
         if (wet && sscanf(declared.c_str(), "wet=%lf puddles=%lf", &weather.wet, &weather.puddles) != 2) weather = {};
-        const std::string live = physprofile::Live(WgSet(wet, weather), wet ? wetgrip::Declared(weather) : "");
+        std::string fixes = BhSet(strstr(p->fixes, "barhold=") != nullptr);
+        const std::string wg = WgSet(wet, weather);
+        if (!wg.empty()) fixes += (fixes.empty() ? "" : " ") + wg;
+        const std::string live = physprofile::Live(fixes, wet ? wetgrip::Declared(weather) : "");
         if (p != on) {
             on = p;
             Log("[physics] this server runs physics profile '%s': applied (fixes: %s).", p->name,
@@ -8403,12 +8447,41 @@ static std::unordered_map<uint64_t, TrSpec> g_trSpecs;   // (name << 8 | level) 
 static std::atomic<uint64_t>                 g_trInPlace{0}, g_trInPlaceBytes{0};
 static uint64_t TrKey(GLuint id, GLint level) { return (uint64_t)id << 8 | (uint64_t)level; }
 
+// The check costs a glGetIntegerv on every upload, and the game uploads these textures every
+// frame. Under NVIDIA threaded optimization (which nvthreadopt=1 turns on) that call waits for
+// the driver thread to empty its queue, which costs more than the re-allocation it saves.
+// So the first kTrProbe checks are timed, and if they averaged above kTrProbeMaxUs, the check
+// stops for the session and the game's uploads go through as they are.
+static constexpr unsigned kTrProbe = 64;
+static constexpr double   kTrProbeMaxUs = 20.0;
+static std::atomic<bool>     g_trOff{false};
+static std::atomic<unsigned> g_trProbeN{0};
+static std::atomic<int64_t>  g_trProbeTicks{0};
+
 // True when the glTexImage2D about to happen re-specifies the bound level exactly as it is.
 // The driver's own width/height/compressed state is checked too: glCompressedTexImage2D and
 // glCopyTexImage2D can change a level without passing through this hook.
 static bool TrSameSpec(GLint level, GLint ifmt, GLsizei w, GLsizei h, GLuint* id) {
     GLint bound = 0;
+    const bool probe = g_trProbeN.load(std::memory_order_relaxed) < kTrProbe;
+    LARGE_INTEGER t0, t1;
+    if (probe) QueryPerformanceCounter(&t0);
     glGetIntegerv(0x8069 /*GL_TEXTURE_BINDING_2D*/, &bound);
+    if (probe) {
+        QueryPerformanceCounter(&t1);
+        const int64_t dt = t1.QuadPart - t0.QuadPart;
+        const int64_t ticks = g_trProbeTicks.fetch_add(dt) + dt;
+        if (g_trProbeN.fetch_add(1) + 1 == kTrProbe) {
+            LARGE_INTEGER f;
+            QueryPerformanceFrequency(&f);
+            const double us = 1e6 * (double)ticks / (double)f.QuadPart / kTrProbe;
+            if (us > kTrProbeMaxUs) g_trOff.store(true);
+            Log("[texrespec] the bound-texture check takes %.1f us on average (%u uploads)%s", us, kTrProbe,
+                us > kTrProbeMaxUs ? " - the driver queues GL on another thread, so asking costs more than "
+                                     "re-allocating: same-size uploads go through as the game makes them"
+                                   : "");
+        }
+    }
     *id = (GLuint)bound;
     if (!bound) return false;
     {
@@ -8437,7 +8510,8 @@ static void APIENTRY hkMdTexImage2D(GLenum target, GLint level, GLint ifmt, GLsi
             use = TcChoose(target, level, ifmt, w, h, border, format, type, px, _ReturnAddress(), &id);
         } catch (...) { use = ifmt; g_tcLive.store(false); Log("[texcompress] error - swapping off"); }
     }
-    const bool track = !face && use == ifmt && target == GL_TEXTURE_2D && border == 0 && level >= 0 && level < 16;
+    const bool track = !face && use == ifmt && target == GL_TEXTURE_2D && border == 0 && level >= 0 && level < 16 &&
+                       !g_trOff.load(std::memory_order_relaxed);
     GLuint bound = 0;
     if (track) {
         bool same = false;
@@ -10008,7 +10082,16 @@ void Tick() {
     AdvanceReload();   // run at most one reload step, so a frame presents between steps
 }
 
-BOOL WINAPI hkSwapBuffers(HDC hdc)      { Tick(); return g_origSwapBuffers(hdc); }
+// gdi32!SwapBuffers (what MX Bikes calls) presents through opengl32!wglSwapBuffers, so both
+// hooks run for one frame. One Tick per present: the wgl hook skips its own inside this one.
+static thread_local bool t_inGdiSwap = false;
+BOOL WINAPI hkSwapBuffers(HDC hdc) {
+    Tick();
+    t_inGdiSwap = true;
+    const BOOL r = g_origSwapBuffers(hdc);
+    t_inGdiSwap = false;
+    return r;
+}
 // ===========================================================================
 // PIP3D: Pip riding on the bike itself (petbike=1..3), a low-poly 3D chicken drawn into the
 // game's 3D view at swap time (src/pip3d.h has the mesh, the pose and the bike frame).
@@ -10746,7 +10829,7 @@ static void Swap(HDC hdc) {
 static void Pip3dTelemetry(const void* data, int size) { pip3dgl::Telemetry(data, size); }
 
 BOOL WINAPI hkWglSwapBuffers(HDC hdc) {
-    Tick();
+    if (!t_inGdiSwap) Tick();
     // Draw the GL overlay only when the sanctioned Draw() path is NOT feeding the
     // engine this frame. On track the game calls Draw() every frame (g_drawCalls
     // advances) -> skip GL, no double image. In menus / injected mode Draw() never

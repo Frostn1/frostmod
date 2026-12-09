@@ -59,6 +59,7 @@ setupguard.kRvaSetupJob            0x1684d0
 nanrecover.kRvaReset               0x1970b0
 setupguard.kRvaValidator           0x198ad0
 riderinfo.kRvaFill                 0x19a850
+barhold.kRvaSteer                  0x19d3e0
 shockguard.kRvaCall                0x1a2f33
 wetgrip.kRvaSlip                   0x1a3090
 riderinfo.kRvaFn                   0x1b4530
@@ -85,9 +86,11 @@ mipmap.kRvaRow                     0x2560b0
 mipmap.kRvaBox                     0x256120
 mipmap.kRvaFaultWrite              0x25619f
 ridercheck.kRvaReadI32             0x2836f0
+inputguards.kRvaPeerAddr           0x284500
 fairsend.kRvaWriterInit            0x2837f0
 lookupguard.kNull2Site             0x2903b1
 physprofile.kRvaClientLookup       0x298820
+barhold.kRvaJointTorque            0x2b3490
 serverrejoin.kRvaEntityRemove      0x298ca0
 serverrejoin.kRvaRemoveWalk        0x298cf9
 serverrejoin.kRvaClientLeft        0x2990a0
@@ -97,7 +100,9 @@ fairsend.kRvaCandidatesLea         0x29ca7d
 fairsend.kRvaBuilderCallRet        0x29d710
 ridercheck.kRvaHub                 0x29f460
 ridercheck.kRvaCase                0x2a054d
+inputguards.kRvaWorldData          0x2a0747
 RVA_MP_MSG_HANDLER                 0x2a1360
+inputguards.kRvaConnless           0x2a0f20
 ptr64.kRvaCallee21e                0x2a42f0
 ptr64.kRvaCallee                   0x2a4570
 antifreeze.kRvaSite                0x2aab4b

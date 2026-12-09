@@ -520,6 +520,8 @@ add_test(NAME fairsend COMMAND fairsend_test)
 # FrostServer's rider check: mxbserver's rider_check.rs rule, and the CLIENT_DATA bytes it reads.
 add_executable(ridercheck_test tests/ridercheck_test.cpp)
 add_test(NAME ridercheck COMMAND ridercheck_test)
+add_executable(inputguards_test tests/inputguards_test.cpp)
+add_test(NAME inputguards COMMAND inputguards_test)
 
 # servermsg.h is spoken by BOTH halves - FrostServer publishes the feed and FrostMod parses
 # it - in two processes that never compile together, so the round trip is proved here.
@@ -544,6 +546,9 @@ add_test(NAME serverconfig COMMAND serverconfig_test)
 # proof, FrostMod answers it.
 add_executable(physprofile_test tests/physprofile_test.cpp)
 add_test(NAME physprofile COMMAND physprofile_test)
+# barhold.h: the one physics fix a profile can list, as arithmetic on a bike's fields.
+add_executable(barhold_test tests/barhold_test.cpp)
+add_test(NAME barhold COMMAND barhold_test)
 # wetgrip.h: wet ground, the line and puddles as grip, and the stub into the slip function.
 add_executable(wetgrip_test tests/wetgrip_test.cpp)
 add_test(NAME wetgrip COMMAND wetgrip_test)

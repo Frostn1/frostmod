@@ -36,8 +36,9 @@
 // WHAT THIS DOES. Two call instructions are repointed, nothing else: the map call at
 // 0x240A9C and the unmap call at 0x240D1E, each to a 12-byte stub that jumps into FrostMod.
 // The map side calls the game's own 0x22AC50 and looks at the result. A pointer that is
-// committed and writable for the whole buffer is returned untouched - the normal path costs
-// one VirtualQuery. A NULL, an unmapped or a read-only pointer is replaced by a scratch
+// committed and writable for the whole buffer is returned untouched - the normal path writes
+// one byte per page under SEH (guards.cpp MgPagesWritable); VirtualQuery only describes a
+// failure. A NULL, an unmapped or a read-only pointer is replaced by a scratch
 // buffer FrostMod owns, of the size the game asked for, on every path. What the matching
 // unmap does with it depends on the path (UnmapFor below):
 //   gl-map    close the GL mapping if GL still has one, then glBufferSubData our copy.

@@ -46,24 +46,24 @@ int main() {
     const std::string rider = AddrKey(Mapped(203, 0, 113, 7, 54321).data());
 
     {   // the profile table
-        CHECK(Find("linen-0") != nullptr, "the first profile is known");
+        CHECK(Find("aequa-0") != nullptr, "the first profile is known");
         CHECK(Find("") == nullptr, "no name is no profile");
-        CHECK(Find("linen-0 ") == nullptr, "names match exactly");
+        CHECK(Find("aequa-0 ") == nullptr, "names match exactly");
         CHECK(Find("fix-v9") == nullptr, "a profile this build does not have is not applied");
     }
 
     {   // step 1, both ends
         std::string profile, nonce;
         const std::string hex = Hex(kRandomA, kNonceBytes);
-        CHECK(ParseChallenge(BuildChallenge("linen-0", hex), &profile, &nonce), "FrostMod reads what FrostServer wrote");
-        CHECK(profile == "linen-0" && nonce == hex, "profile '%s' nonce '%s'", profile.c_str(), nonce.c_str());
+        CHECK(ParseChallenge(BuildChallenge("aequa-0", hex), &profile, &nonce), "FrostMod reads what FrostServer wrote");
+        CHECK(profile == "aequa-0" && nonce == hex, "profile '%s' nonce '%s'", profile.c_str(), nonce.c_str());
         CHECK(!ParseChallenge("not found", &profile, &nonce), "a 404 body is not a challenge");
-        CHECK(!ParseChallenge("{\"profile\":\"linen-0\",\"nonce\":\"zz\"}", &profile, &nonce), "a nonce must be hex of the right length");
+        CHECK(!ParseChallenge("{\"profile\":\"aequa-0\",\"nonce\":\"zz\"}", &profile, &nonce), "a nonce must be hex of the right length");
     }
 
     {   // step 3, both ends
         const std::string nonce = Hex(kRandomA, kNonceBytes);
-        const std::string proof = Proof(nonce, "linen-0", "");
+        const std::string proof = Proof(nonce, "aequa-0", "");
         const std::string d = BuildAck(nonce, proof);
         std::string n2, p2;
         CHECK(ParseAck(d.data(), d.size(), &n2, &p2) && n2 == nonce && p2 == proof, "FrostServer reads what FrostMod sent");
@@ -113,7 +113,7 @@ int main() {
         CHECK(!g.Ack(rider, nonce, Proof(nonce, withFix.name, withFix.fixes), withFix, t), "and that nonce is spent, right proof or not");
 
         nonce = g.Challenge(1, kRandomA, t);
-        CHECK(!g.Ack(rider, nonce, Proof(nonce, "linen-0", ""), withFix, t), "a proof of another profile");
+        CHECK(!g.Ack(rider, nonce, Proof(nonce, "aequa-0", ""), withFix, t), "a proof of another profile");
         nonce = g.Challenge(1, kRandomA, t);
         CHECK(!g.Ack(rider, nonce, std::string(kProofHex, '0'), withFix, t), "a made-up proof");
         CHECK(!g.Ack(rider, Hex(kRandomB, kNonceBytes), Proof(Hex(kRandomB, kNonceBytes), withFix.name, withFix.fixes), withFix, t),

@@ -187,7 +187,7 @@ still show up, and neither means the file is infected:
   `plugins` folder with `--install-plugin`; and to the login entry you opt into with
   `--install-startup`. It connects to GitHub to check for updates (`--no-update-check`
   turns this off), and while you are on a server it asks that server every 5 s for
-  FrostServer announcements on port 54210, stopping after three failed tries
+  FrostServer announcements on its game port, stopping after three failed tries
   (F8 → Server announcements, or `servermsg=0` in `frostmod_radar.cfg`, turns this off).
 
 If you'd rather nothing be injected at all, run FrostMod in **plugin mode**: it

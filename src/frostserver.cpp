@@ -276,7 +276,7 @@ const char* kDefaultConfig =
     "rider_check: log-only   # off | log-only | kick\n"
     "\n"
     "physics: ''          # physics profile every rider's FrostMod applies here, e.g.\n"
-    "                     # 'linen-0'; empty = stock physics, nothing asked of anyone\n"
+    "                     # 'aequa-0'; empty = stock physics, nothing asked of anyone\n"
     "require_physics: false  # true: a rider whose FrostMod has not proven that profile is\n"
     "                     # refused when they go to the track. false: they ride on stock\n"
     "                     # physics and GET /frostserver/physics lists them as not applied\n"
@@ -957,7 +957,7 @@ void StartHttpServer() {
         if (!g_cfg.http) { g_httpRunning = false; Log("[http] off by config (http: false)"); return; }
         host = g_cfg.apiHost;
         pinned = g_cfg.apiPort != 0;
-        port = pinned ? g_cfg.apiPort : g_cfg.port ? g_cfg.port : g_gamePort ? g_gamePort : 54210;
+        port = pinned ? g_cfg.apiPort : servermsg::ApiPort(g_cfg.port, g_gamePort);
     }
     // Detached on purpose: we never join. Joining from DllMain/DLL_PROCESS_DETACH
     // would deadlock on the loader lock, and a joinable std::thread still alive at

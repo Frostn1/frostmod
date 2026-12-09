@@ -4720,7 +4720,7 @@ static void VehTearDown(int i) {
 // up here, because the file they are saved in is written a few lines from now.
 static std::atomic<bool> g_msgOn{true};        // a rider can mute a server's overlay
 static std::atomic<int>  g_msgAnchor{150};     // design px up from the bottom of the screen
-static std::atomic<int>  g_msgPort{54210};     // FrostServer's API port; its own default
+static std::atomic<int>  g_msgPort{0};         // FrostServer's API port; 0 = the server's game port
 // gfxwatch=1: re-apply the ridden bike's gfx.cfg when it is saved (LIVE BIKE GFX.CFG). Off by
 // default; F8 -> G toggles it and the choice is kept here.
 static std::atomic<bool> g_gfxWatch{false};
@@ -5004,7 +5004,8 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "modelsync=%d", &v) == 1) g_rsOn.store(v == 1);
         // Clamped so a hand-edited file cannot park the stack off the top or bottom.
         else if (sscanf_s(line, "servermsgy=%d", &v) == 1 && v >= 40 && v <= 800) g_msgAnchor.store(v);
-        else if (sscanf_s(line, "servermsgport=%d", &v) == 1 && v > 0 && v < 65536) g_msgPort.store(v);
+        // 54210 is what FrostMod used to save for everyone, so it is not a choice the rider made.
+        else if (sscanf_s(line, "servermsgport=%d", &v) == 1 && v > 0 && v < 65536 && v != 54210) g_msgPort.store(v);
     }
     fclose(f);
     g_scrOn.store(g_scr.on);
@@ -6298,6 +6299,7 @@ static servermsg::Queue  g_msgQueue;
 // The address the game is sending to, i.e. the server we are on. Latched in hkSendto, which
 // already sees every outbound datagram; only where it went is read, never what was in it.
 static std::atomic<uint32_t> g_msgServerIp{0};
+static std::atomic<int>      g_msgServerPort{0};   // its game port
 // When the game last sent to it. EventDeinit reaches the PLUGIN copy of this dll, and the
 // latch lives in the INJECTED one, so leaving a server is not an event we are told about -
 // we notice it by the traffic stopping.
@@ -6397,7 +6399,7 @@ static DWORD WINAPI MsgFeedThread(LPVOID) {
 
         wchar_t path[64];
         _snwprintf_s(path, _countof(path), _TRUNCATE, L"/frostserver/messages?since=%u", (unsigned)since);
-        const std::string body = MsgHttpGet(ip, g_msgPort.load(), path);
+        const std::string body = MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), g_msgServerPort.load()), path);
         std::vector<servermsg::Message> msgs;
         uint32_t head = 0;
         if (body.empty() || !servermsg::ParseFeedJson(body, msgs, head)) {
@@ -7164,6 +7166,7 @@ static DWORD WINAPI PhysThread(LPVOID) {
     sockaddr_storage to{};
     int      toLen  = 0;
     uint32_t ip     = 0;
+    uint16_t port   = 0;
     uint32_t lastIp = 0;
     int      fails  = 0;
     while (!g_msgQuit.load()) {
@@ -7172,7 +7175,6 @@ static DWORD WINAPI PhysThread(LPVOID) {
 
         {
             std::lock_guard<std::mutex> lk(g_physMutex);
-            uint16_t port;
             if (!g_msgServerIp.load()) {
                 // MsgFeedThread zeroes it when the traffic stops: we left. Forget the address,
                 // so joining the same server again counts its datagrams from one.
@@ -7191,7 +7193,7 @@ static DWORD WINAPI PhysThread(LPVOID) {
         if (!ip || fails >= kMsgMaxFail) continue;
 
         std::string profile, nonce;
-        if (!physprofile::ParseChallenge(MsgHttpGet(ip, g_msgPort.load(), L"/frostserver/physics/challenge"),
+        if (!physprofile::ParseChallenge(MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), port), L"/frostserver/physics/challenge"),
                                          &profile, &nonce)) {
             // No FrostServer, or one that declares no profile. Once a profile is on, a missed
             // answer changes nothing: it stays until we leave.
@@ -7255,6 +7257,7 @@ static void MsgLatchServer(SOCKET s, const sockaddr* to, int tolen) {
     }
     const unsigned char* p = (const unsigned char*)&ip;
     g_msgServerSeenMs.store(GetTickCount64(), std::memory_order_relaxed);
+    g_msgServerPort.store(port);
     if (g_msgServerIp.exchange(ip) != ip)
         Log("[servermsg] on %u.%u.%u.%u - will ask it for announcements",
             p[0], p[1], p[2], p[3]);

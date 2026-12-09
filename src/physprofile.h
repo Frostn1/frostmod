@@ -1,4 +1,4 @@
-// physprofile.h - Linen: one physics profile per server, the same for every rider on it.
+// physprofile.h - Aequa: one physics profile per server, the same for every rider on it.
 //
 // WHY. Each rider's game simulates its own bike, so a physics fix can only run in the rider's
 // FrostMod. It is fair only when everyone on the server runs the same set, so the server picks
@@ -6,7 +6,7 @@
 //
 // THE HANDSHAKE. Spoken by FrostServer and FrostMod, which never compile together.
 //   1. FrostMod sees the game send to a server and asks it over HTTP:
-//        GET /frostserver/physics/challenge  ->  {"profile":"linen-0","nonce":"<32 hex>"}
+//        GET /frostserver/physics/challenge  ->  {"profile":"aequa-0","nonce":"<32 hex>"}
 //      404 means the server declares no profile, and FrostMod's physics fixes stay off.
 //   2. FrostMod applies that profile's fixes and no others. A profile it does not know, it does
 //      not apply and does not answer.
@@ -54,7 +54,7 @@ struct Profile {
     const char* fixes;
 };
 inline constexpr Profile kProfiles[] = {
-    {"linen-0", ""},   // no physics fix: FrostMod is there and answers, the bike is stock
+    {"aequa-0", ""},   // no physics fix: FrostMod is there and answers, the bike is stock
 };
 
 inline const Profile* Find(std::string_view name) {

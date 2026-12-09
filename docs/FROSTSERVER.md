@@ -21,22 +21,45 @@ on the wire. See [Keeping distant riders visible](#keeping-distant-riders-visibl
 for exactly what it changes and how to turn it off. Nothing else in FrostServer
 touches the game.
 
-> **A stock dedicated server never loads `.dlo` plugins.** MX Bikes scans `plugins\*.dlo` only
-> when it starts as a game client. `mxbikes.exe -dedicated` skips that scan, on beta21e and
-> beta21f alike, so `frostserver.dlo` in a dedicated server's `plugins` folder does nothing.
-> The beta21f "Cheat - Bike Setup" fix for dedicated servers therefore ships as `dinput8.dll`
-> (see [Riders banned for "Cheat - Bike Setup"](#riders-banned-for-cheat---bike-setup-beta21f)).
-
 ## How it loads
 
-FrostServer is a **PiBoSo plugin**: `frostserver.dlo`. Drop it in the dedicated
-server's `plugins` folder (next to the server executable) and the server loads
-it at startup. It learns the running track through the sanctioned `RaceEvent()`
-plugin callback — no memory reverse-engineering.
+**On a dedicated server: `dinput8.dll`.** A stock dedicated server never loads `.dlo`
+plugins. MX Bikes scans `plugins\*.dlo` only when it starts as a game client, and
+`mxbikes.exe -dedicated` skips that scan (beta21e, 21f and 21g alike), so `frostserver.dlo`
+in a dedicated server's `plugins` folder does nothing. `mxbikes.exe` does load `dinput8.dll`
+from its own folder on every start, so FrostServer ships as that file:
 
-> It is a *separate* artifact from `frostmod.dlo`. The client plugin belongs on
-> players' machines; `frostserver.dlo` belongs on the dedicated server. Don't
-> mix them.
+1. Copy `dinput8.dll` into the server's folder, next to `mxbikes.exe`.
+2. Start the server as usual (`mxbikes.exe -dedicated <port>`).
+
+On a `-dedicated` start it runs all of FrostServer: `frostserver.yaml` (written beside it on
+the first start), the HTTP API and every fix below, each with its own key in that file. Its log
+is `setupfix-<game port>.log` beside it (`setupfix-54210.log` for `-dedicated 54210`),
+rewritten on each start. In a normal game, without `-dedicated`,
+it only passes DirectInput through to Windows' own copy: no config is written and no port is
+opened, so players see no change. Delete the file to undo.
+
+The first lines of the log show what went in:
+
+```
+[config] fixes: setup_guard=1 rejoin_fix=1 crash_guards=1 fair_send=1 (ticks 9) physics=''
+[http] listening on 127.0.0.1:54210  (...)
+[setup] on (beta21g): ...
+[rejoin] on (beta21g): ...
+[guard] on (beta21g): ...
+[fairsend] on (beta21g): ...
+```
+
+Each fix says `on (<build>)`, `off by config`, or `not applied` with the reason (usually a game
+update that moved the code it hooks). Each also logs a `ran:` line the first time the game
+goes through it, once riders are on the server.
+
+**Known gap:** the game hands the track name only to plugins, so through `dinput8.dll`
+`currentMap` in `/frostserver/info` stays `null`.
+
+**From the game: `frostserver.dlo`.** The same FrostServer also builds as a PiBoSo plugin. It
+learns the running track through the sanctioned `RaceEvent()` callback, but only a game
+client loads plugins. It is a *separate* artifact from `frostmod.dlo`. Don't mix them.
 
 There is also a standalone **`frostserver.exe`** that serves the same API with
 no game attached — for testing the client / MXB App flow on a dev box:
@@ -47,16 +70,22 @@ frostserver.exe --track "Red Bud 2024"
 
 ## Config — `frostserver.yaml`
 
-Written with documented defaults next to the plugin on first run. Edit it, then
+Written with documented defaults next to `dinput8.dll` (or the plugin) on first run. Edit it, then
 restart the server (or the `.exe`) to pick up changes.
 
 ```yaml
 # frostserver v1
-port: 54210          # TCP port for the HTTP API; clients reach <server-ip>:<port>
+http: true           # false: no HTTP API at all
+api_bind: '127.0.0.1' # who can reach the API; '0.0.0.0' opens it to players
+# port: 54210        # the API's TCP port; unset = the server's own game port
 name: 'My MX Server' # optional friendly name reported in /frostserver/info
 
 fair_send: true      # keep distant riders from going invisible; see below
 fair_send_ticks: 9   # how far into a rider's silence to act, in 30ms ticks
+rejoin_fix: true     # riders who leave are removed from every screen
+crash_guards: true   # the host crash at +0x7A860
+setup_guard: true    # beta21f "Cheat - Bike Setup" on every joiner
+physics: ''          # physics profile declared in /frostserver/info; '' = stock
 
 # For each track this server runs, its mxb-mods.com download page.
 # The KEY is the track name EXACTLY as FrostServer logs it — watch frostserver.log
@@ -67,11 +96,28 @@ maps:
   'Some MX Track': https://mxb-mods.com/some-mx-track/
 ```
 
-- **`port`** — the API port. Clients reach the server at `http://<server-ip>:<port>`.
-  Make sure it's open in the server's firewall / forwarded, like the game port.
+- **`api_bind`** — who can reach the API. The default `'127.0.0.1'` answers this PC only,
+  so a new install opens nothing to the internet. Set `'0.0.0.0'` to let players reach it
+  at `http://<server-ip>:<port>` (FrostMod's announcements and map links need that), and
+  open the port in the firewall like the game port. `'0.0.0.0:54210'` also pins the port.
+- **`http`** — `false` turns the API off; the fixes still run.
+- **`port`** — the API's TCP port when `api_bind` gives none. Unset (the default), it is the
+  server's own game port: `-dedicated 54210` answers on TCP 54210, `-dedicated 54211` on
+  54211. So several servers started from one folder, sharing one `dinput8.dll` and one
+  `frostserver.yaml`, each get their own. If that port is taken anyway, the server takes the
+  next free one and its log says so (`[http] port 54210 is taken (another server in this
+  folder?), using 54211`). A port pinned in `api_bind` is used exactly; if it is taken, that
+  server's API stays off and its log says why. Each server keeps its own log and counters,
+  named by its game port. The plugin's default is 54210.
 - **`name`** — cosmetic; echoed back in `/frostserver/info`.
 - **`fair_send`** / **`fair_send_ticks`** — see
   [Keeping distant riders visible](#keeping-distant-riders-visible). On by default.
+- **`rejoin_fix`**, **`crash_guards`**, **`setup_guard`** — one fix each, described below. All
+  on by default; `false` leaves that part of the server exactly as PiBoSo ships it.
+- **`physics`** — the physics profile this server declares, e.g. `'fix-v1'`. It is reported as
+  `physics` in `/frostserver/info` and changes nothing on the server itself: each rider
+  simulates their own bike, so a physics fix runs in each rider's FrostMod, and only on a
+  server that declares it. Empty (the default) declares stock physics.
 - **`maps`** — the track-name → link table. The key must match the track name the
   server reports; FrostServer logs that exact string every time a race starts, so
   the reliable way to fill this in is to run the track once and copy the name from
@@ -96,12 +142,12 @@ and only the choice of who is in them changes.
 
 ### Using it
 
-Nothing to do. Drop `frostserver.dlo` in the `plugins` folder as above and it is on.
+Nothing to do. Install `dinput8.dll` as above and it is on.
 
 **Only the server needs it.** Players install nothing, change nothing, and do not
 need FrostMod for this to help them. The packets reaching them are simply better.
 
-Watch `frostserver.log` for the two lines that matter:
+Watch the server's log (`setupfix-<game port>.log`) for the two lines that matter:
 
 ```
 [fairsend] on: a rider silent for 9 ticks goes to the front of the next packet (their game gives up at 10)
@@ -129,7 +175,8 @@ bumping nearby riders more often. There is no reason to change it.
 
 Existing configs keep working without these keys and get the defaults. The config
 version was deliberately **not** bumped, because a bump rewrites the file and would
-put your `maps` list in a `.bak`.
+put your `maps` list in a `.bak`. A file is only ever rewritten when its first line names
+an older version: one saved with a BOM, or with a first line of your own, is read as it is.
 
 ### Limits, so nobody is surprised
 
@@ -186,16 +233,9 @@ the server. Any other setting out of range, or a tyre size past a list the serve
 still gets the game's ban. It only switches on when the game's code matches beta21f exactly; on
 any other build it logs that it was not applied and changes nothing.
 
-**Installing it on a dedicated server.** A stock dedicated server never loads `plugins\*.dlo`
-(the game scans for plugins only in its client start-up), so this fix ships separately as
-`dinput8.dll` in `FrostServerSetupFix.zip`. Copy `dinput8.dll` into the server's folder, next
-to `mxbikes.exe`, and restart. `mxbikes.exe` loads `dinput8.dll` on every start; this one passes
-DirectInput through to Windows' own copy and, only when the command line has `-dedicated`,
-installs the setup guard and nothing else. `setupfix.log` beside it says `[setup] on: ...`.
-Delete the file to undo.
-
-Inside `frostserver.dlo` the same guard is `setup_guard: true` by default (`false` runs the setup
-check exactly as PiBoSo ships it). FrostMod has the same fix for players who host from the game,
+It comes with `dinput8.dll` (see [How it loads](#how-it-loads)); the log says
+`[setup] on (<build>): ...`. `setup_guard: true` is the default (`false` runs the setup check
+exactly as PiBoSo ships it). FrostMod has the same fix for players who host from the game,
 where plugins do load (`setupguard=0` turns it off there).
 
 ## Styled announcements
@@ -293,6 +333,7 @@ active.
 {
   "frostserver": "0.9.3",           // FrostServer version
   "name": "My MX Server",           // configured server name ("" if unset)
+  "physics": "fix-v1",              // declared physics profile; null for stock physics
   "currentMap": {
     "name": "Red Bud 2024",         // track name as the server reports it
     "link": "https://mxb-mods.com/red-bud-2024/",
@@ -304,7 +345,7 @@ active.
 When idle:
 
 ```json
-{ "frostserver": "0.9.3", "name": "My MX Server", "currentMap": null }
+{ "frostserver": "0.9.3", "name": "My MX Server", "physics": null, "currentMap": null }
 ```
 
 ### `GET /frostserver/maps`
@@ -362,7 +403,8 @@ server started, `total` since FrostServer first ran in this folder (`since`, uni
   {"id":"rider-info","name":"Host crash when someone joins (+0x7A860)","on":true,"session":0,"total":2,"unit":"crashes stopped"}]}
 ```
 
-Lifetime totals live in `frostserver-protection.json` beside the log.
+Lifetime totals live beside the log, in `frostserver-protection-<game port>.json` (the plugin:
+`frostserver-protection.json`).
 
 ### `GET /health`
 
@@ -420,5 +462,5 @@ cmake -B build -A x64
 cmake --build build --config Release
 ```
 
-Outputs `frostserver.dll` + `frostserver.dlo` (the plugin) and `frostserver.exe`
+Outputs `dinput8.dll` (FrostServer for a dedicated server), `frostserver.dll` + `frostserver.dlo` (the plugin) and `frostserver.exe`
 (standalone tester) to `build\bin`.

@@ -156,6 +156,25 @@ int main() {
         CHECK(r.find("200 OK") != std::string::npos, "still serving after a flood: [%s]", r.c_str());
     }
 
+    {   // two servers from one folder: the second gets its own port, never a share of the first's
+        SOCKET plain = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);   // no options, like any app
+        sockaddr_in a = {};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int len = sizeof(a);
+        CHECK(bind(plain, (sockaddr*)&a, sizeof(a)) == 0 && listen(plain, 1) == 0 &&
+              getsockname(plain, (sockaddr*)&a, &len) == 0, "a port held by another socket");
+        const int held = ntohs(a.sin_port);
+        int got = 0;
+        SOCKET second = Listen("127.0.0.1", held, false, &got);
+        CHECK(second != INVALID_SOCKET && got == held + 1, "the next free port, not the held one: %d", got);
+        int third = 0;
+        SOCKET pinned = Listen("127.0.0.1", got, true, &third);
+        CHECK(pinned == INVALID_SOCKET && third == WSAEADDRINUSE, "a pinned port that is taken is refused: %d", third);
+        closesocket(second);
+        closesocket(plain);
+    }
+
     running = false;
     closesocket(listener);
     server.join();

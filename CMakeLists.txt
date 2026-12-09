@@ -56,7 +56,7 @@ frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / 
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
 frostmod_version_rc(ANIMATE_DLL_RC VFT_DLL "animate.dlo" "Animate - live screens on MX Bikes models")
 frostmod_version_rc(FROSTSERVER_EXE_RC VFT_APP "frostserver.exe" "FrostServer standalone - map/link API for MX Bikes")
-frostmod_version_rc(SETUPFIX_DLL_RC VFT_DLL "dinput8.dll" "FrostServer setup fix - beta21f Cheat - Bike Setup fix for MX Bikes dedicated servers")
+frostmod_version_rc(SETUPFIX_DLL_RC VFT_DLL "dinput8.dll" "FrostServer setup fix - FrostServer for MX Bikes dedicated servers")
 # mxbcoach.dlo's spoken cues: one clip per spoken cue kind, in each voice the rider can pick.
 # The resource id is 100 + voice * 20 + kind, so the female set keeps the ids 101-110 it has
 # always had, the male set 121-130, and ROLL (12) takes 112 and 132 - which must agree with
@@ -171,14 +171,18 @@ set_target_properties(frostserver PROPERTIES OUTPUT_NAME "frostserver" PREFIX ""
 # --- setupfix: dinput8.dll for a stock dedicated server --------------------------
 # A dedicated server never loads plugins\*.dlo, but mxbikes.exe imports DINPUT8.dll, so a
 # dinput8.dll beside the server's exe is loaded on every start. It forwards DirectInput8Create
-# and, in a -dedicated process only, installs the beta21f setup guard (src/setupfix.cpp).
+# and, in a -dedicated process only, runs all of FrostServer (src/frostserver.cpp built with
+# FROSTSERVER_SHIM, started from src/setupfix.cpp). The name and the "FrostServer setup fix"
+# description stay: mxb-agent recognises the file by them.
 # Static CRT and MinHook compiled in: this DLL is a load-time import of the game, so it must
 # not depend on a VC++ redistributable the server box may not have.
-add_library(setupfix SHARED src/setupfix.cpp src/hookutil.cpp
+add_library(setupfix SHARED src/setupfix.cpp src/frostserver.cpp src/hookutil.cpp
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${SETUPFIX_DLL_RC})
 set_property(TARGET setupfix PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_compile_definitions(setupfix PRIVATE FROSTSERVER_SHIM)
+target_link_libraries(setupfix PRIVATE ws2_32)
 target_include_directories(setupfix PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(setupfix PROPERTIES OUTPUT_NAME "dinput8" PREFIX "")
 
@@ -529,6 +533,9 @@ if(WIN32)
 endif()
 add_executable(announceauth_test tests/announceauth_test.cpp)
 add_test(NAME announceauth COMMAND announceauth_test)
+# serverconfig.h: an admin's frostserver.yaml is rewritten only when it names an older version.
+add_executable(serverconfig_test tests/serverconfig_test.cpp)
+add_test(NAME serverconfig COMMAND serverconfig_test)
 
 # --- frostmod.exe --update trust (security report A13) ----------------------------
 # https on GitHub's release hosts only, and a Creste LLC Authenticode signature before the swap.

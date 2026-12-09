@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+FrostServer on any stock dedicated server.
+
+### Added
+- **All of FrostServer through `dinput8.dll`.** A stock dedicated server never loads plugins,
+  so `dinput8.dll` beside `mxbikes.exe` now runs the whole of FrostServer on a `-dedicated`
+  start, not only the server fixes. That covers `frostserver.yaml` with an on/off key per fix
+  (`setup_guard`, `rejoin_fix`, `crash_guards`, `fair_send`), the HTTP API and the fixes'
+  counters. Players install nothing and see no change.
+- **`physics`**: the physics profile a server declares, reported in `/frostserver/info`. It
+  changes nothing on the server itself.
+- **`api_bind`**: who can reach the HTTP API. It answers this PC only (`127.0.0.1`) until you
+  set `'0.0.0.0'`, so an update opens no new port to the internet. `http: false` turns the API
+  off.
+
+### Changed
+- Several servers started from one folder each get their own log, `setupfix-<game port>.log`,
+  their own counters, and their own API port: through `dinput8.dll` the API listens on the
+  server's own game port unless `port` or `api_bind` sets one, and moves to the next free port
+  (saying so in the log) when that one is taken. The API socket is exclusive, so two servers
+  can no longer share a port without an error.
+
+### Fixed
+- `frostserver.yaml` saved with a BOM (Notepad) or with an edited first line was replaced with
+  the defaults on the next start, turning every fix back on. It is now rewritten only when its
+  first line names an older config version.
+- The plugin no longer waits for the game's code on the game's thread.
+
 ## 2026-12-07 - v0.66.0
 
 A first-person camera that moves with you.

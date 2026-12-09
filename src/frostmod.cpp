@@ -9196,7 +9196,7 @@ static void GradePass() {
 // At load, right after the settings are read: with shaders=1 the hook on wglGetProcAddress goes
 // in before the game makes its context. With shaders=0 nothing is hooked at all.
 static void SuInstall() {
-    if (!g_suCfg.on) { Log("[shaders] off (shaders=1 in frostmod_radar.cfg, or F8 > S, turns it on)"); return; }
+    if (!g_suCfg.on) { Log("[shaders] off (shaders=1 in %s, or F8 > S, turns it on)", g_standalone ? "gi.ini" : "frostmod_radar.cfg"); return; }
     su::g_want.store(true);
     su::g_live.store(true);
     HMODULE gl = GetModuleHandleA("opengl32.dll");
@@ -12239,7 +12239,7 @@ DWORD WINAPI Init(LPVOID) {
         if (g_modsPath[0]) {
             strcpy_s(g_inactivePath, g_modsPath);
             if (char* s = strrchr(g_inactivePath, '\\')) *s = 0;   // strip trailing "\mods"
-            strcat_s(g_inactivePath, "\\FrostMod Inactive Tracks");
+            strcat_s(g_inactivePath, g_standalone ? "\\GI Inactive Tracks" : "\\FrostMod Inactive Tracks");
             Log("[trklib] mods=%s", g_modsPath);
             Log("[trklib] inactive store=%s (menu > 2 opens the track manager)", g_inactivePath);
         } else {

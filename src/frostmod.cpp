@@ -12585,7 +12585,7 @@ __declspec(dllexport) int Startup(char* _szSavePath) {
         FROSTMOD_VERSION, g_sessionOnly ? " [session only: no hooks, no overlay]" : "",
         g_savePath[0] ? g_savePath : "<null>");
     LogPathNote();
-    if (g_standDown.load())
+    if (g_standDown.load() && !g_besideApp)
         Log("[init] this copy is standing down: another FrostMod already runs in this game (see the "
             "[init] line above). Remove one of frostmod.dlo / the injector.");
     if (g_sessionOnly) {

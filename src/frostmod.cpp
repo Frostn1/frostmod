@@ -7167,7 +7167,7 @@ static std::atomic<double> g_wgWet{0}, g_wgPuddles{0};
 static uintptr_t g_wgSite = 0;
 static uint8_t*  g_wgPage = nullptr;
 static const uint8_t* g_wgSlots = nullptr;
-static bool      g_wgOn = false;
+static std::atomic<bool> g_wgOn{false};
 
 static float WgFactor(uint8_t*, uint8_t* wheel, float factor) {
     const wetgrip::Weather w{g_wgWet.load(std::memory_order_relaxed), g_wgPuddles.load(std::memory_order_relaxed)};
@@ -12852,6 +12852,13 @@ __declspec(dllexport) void RunInit(void* _pData, int _iDataSize) {
     if (g_standDown.load()) return;
     g_feed.RunInit(_pData, _iDataSize);
     if (!g_sessionOnly) LtReset(false);   // on track again: no lap until the line; last/best stay
+}
+// For Spectra, so it draws the wet track our tyres ride: the wet= and puddles= this server
+// declared (wetgrip.h), each 0..1. 0 when no wet track is applied.
+__declspec(dllexport) int FrostWetTrack(float* wet, float* puddles) {
+    if (!g_wgOn.load()) return 0;
+    *wet = static_cast<float>(g_wgWet.load()), *puddles = static_cast<float>(g_wgPuddles.load());
+    return 1;
 }
 __declspec(dllexport) void RunDeinit()  { g_simRunning.store(false); if (!g_standDown.load()) g_feed.RunDeinit(); }
 __declspec(dllexport) void RunStart()   { g_simRunning.store(true);  if (!g_standDown.load()) g_feed.RunStart(); }

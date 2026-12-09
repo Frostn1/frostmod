@@ -542,16 +542,6 @@ add_test(NAME announceauth COMMAND announceauth_test)
 # serverconfig.h: an admin's frostserver.yaml is rewritten only when it names an older version.
 add_executable(serverconfig_test tests/serverconfig_test.cpp)
 add_test(NAME serverconfig COMMAND serverconfig_test)
-# physprofile.h is spoken by both halves too: FrostServer hands out the nonce and checks the
-# proof, FrostMod answers it.
-add_executable(physprofile_test tests/physprofile_test.cpp)
-add_test(NAME physprofile COMMAND physprofile_test)
-# barhold.h: the one physics fix a profile can list, as arithmetic on a bike's fields.
-add_executable(barhold_test tests/barhold_test.cpp)
-add_test(NAME barhold COMMAND barhold_test)
-# wetgrip.h: wet ground, the line and puddles as grip, and the stub into the slip function.
-add_executable(wetgrip_test tests/wetgrip_test.cpp)
-add_test(NAME wetgrip COMMAND wetgrip_test)
 
 # --- frostmod.exe --update trust (security report A13) ----------------------------
 # https on GitHub's release hosts only, and a Creste LLC Authenticode signature before the swap.

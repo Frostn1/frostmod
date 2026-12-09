@@ -47,6 +47,7 @@ std::mutex        g_mx;
 std::vector<int>  g_pending;           // tile indices to upload, under g_mx
 std::vector<char> g_queued;            // per tile: already in g_pending, under g_mx
 GLuint            g_glTex = 0, g_blank = 0;
+float             g_place[4] = {};     // origin x, z and size x, z of the layer in metres, under g_mx
 
 void Log(const char* fmt, ...) {
     SYSTEMTIME t;
@@ -121,6 +122,10 @@ void Work() {
             const int o = g_orient.load();
             const bool all = prev.size() != cur.size() || o != orient || hd != seen;
             orient = o, seen = hd;
+            {
+                std::lock_guard<std::mutex> lk(g_mx);
+                g_place[0] = hd.origin_x, g_place[1] = hd.origin_z, g_place[2] = hd.size_x, g_place[3] = hd.size_z;
+            }
             const float m = vscale / (65535.0f * 65536.0f);
             const float dx = hd.size_x / float(kGrid - 1), dz = hd.size_z / float(kGrid - 1);
             // The texel tiles to redo: those over a cell tile that moved, grown by a cell (a cell's
@@ -527,6 +532,18 @@ __declspec(dllexport) int Startup(char* savePath) {
 }
 
 __declspec(dllexport) void RunTelemetry(void*, int, float, float) {}
+
+// For Spectra, which places puddles where the ground is dug, as FrostMod's wet grip does: the
+// layer's GL texture (RGBA8, kGrid^2, texel x along world x, y along world z; b = 0.5 + dug m / 1,
+// + = dug) and where it lies. Render thread only. 0 until a track's layer has been read; filled
+// whether or not rut shading is on.
+__declspec(dllexport) unsigned TellusRutTexture(float* origin_xz, float* size_m) {
+    std::lock_guard<std::mutex> lk(tellus::g_mx);
+    if (!tellus::g_glTex || tellus::g_place[2] <= 0) return 0;
+    origin_xz[0] = tellus::g_place[0], origin_xz[1] = tellus::g_place[1];
+    size_m[0] = tellus::g_place[2], size_m[1] = tellus::g_place[3];
+    return tellus::g_glTex;
+}
 
 __declspec(dllexport) void Shutdown() {
     using namespace tellus;

@@ -74,7 +74,7 @@ jobs:
           Write-Host "animate.dlo: $($info.ProductName) $($info.ProductVersion), ANIMATE_VERSION $ver, tag '$env:TAG'"
           if ($info.ProductName -ne 'Animate' -or $info.ProductVersion -ne "$ver.0") { Write-Error "animate.dlo's version resource is not Animate $ver"; exit 1 }
           # the updater takes animate-vX.Y.Z only (animate::NewerRelease)
-          if ($env:TAG -and $env:TAG -ne "animate-v$ver") { Write-Error "tag $env:TAG != animate-v$ver: bump ANIMATE_VERSION or retag"; exit 1 }
+          if ($env:TAG -and $env:TAG -ne "animate-v$ver") { Write-Error "tag $env:TAG != animate-v${ver}: bump ANIMATE_VERSION or retag"; exit 1 }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item $f dist/
           "{0}  animate.dlo" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower() | Set-Content dist/SHA256SUMS

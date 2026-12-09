@@ -17,10 +17,11 @@ FrostServer on any stock dedicated server.
   off.
 
 ### Changed
-- **The in-game menu (F8) has tabs.** A row of pills across the top (Mods, Bike, Overlay)
-  picks what shows under it; Tab or the arrow keys switch, and so does a click on a pill. A
-  click on a row runs it. Every row keeps its key, which works from any tab, and on/off rows
-  show a switch. The menu is titled Game Integration.
+- **The in-game menu (F8) looks and works like Spectra's F11 menu.** It is the same kind of
+  window: smooth text, rounded glass panel, tabs (Mods, Bike, Overlay) across the top. Click a
+  tab or a row; on/off rows show Spectra's round switch. Every row keeps its key, which works
+  from any tab, and Tab or the arrow keys switch tabs. The window fits its text at every
+  overlay size, and a click on it no longer reaches the game. It is titled Game Integration.
 - Material shaders, Roost and dust, Video screen and Pet are no longer in the F8 menu: they
   belong to Spectra and Animate. Their settings and saved values are unchanged.
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,

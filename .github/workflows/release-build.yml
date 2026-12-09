@@ -326,16 +326,19 @@ jobs:
           Copy-Item dist/dinput8.dll $stage
           Copy-Item THIRD-PARTY-LICENSES.txt $stage
           $readme = @(
-            "FrostServer setup fix - for MX Bikes beta21f DEDICATED servers"
+            "FrostServer - for MX Bikes DEDICATED servers (beta21f and beta21g)"
             "https://github.com/Frostn1/frostmod  (docs/FROSTSERVER.md)"
             ""
-            "Stops beta21f banning every rider with 'Cheat - Bike Setup'."
+            "Server fixes, nothing to install for players: the beta21f 'Cheat - Bike Setup' ban,"
+            "riders who left staying on screen, the join crash at +0x7A860, distant riders vanishing."
+            "Plus the FrostServer HTTP API on port 54210."
             ""
             "INSTALL"
             "  1. Copy dinput8.dll into the dedicated server's folder, next to mxbikes.exe."
-            "  2. Restart the server. setupfix.log next to the dll says '[setup] on: ...'."
+            "  2. Restart the server. setupfix.log next to the dll lists each fix as 'on'."
+            "  3. Each fix has its own on/off key in frostserver.yaml, written there on the first start."
             ""
-            "It only acts when mxbikes.exe runs with -dedicated, and only on beta21f."
+            "It only acts when mxbikes.exe runs with -dedicated, and only on a build it knows."
             "In a normal game it just passes DirectInput through. Remove the file to undo."
           ) -join "`r`n"
           Set-Content -Path "$stage/README.txt" -Value $readme -Encoding utf8

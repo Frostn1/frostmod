@@ -86,7 +86,14 @@ void InitPaths() {
     char dir[MAX_PATH];
     ModuleDir(dir, sizeof(dir));
     if (dir[0]) {
+#ifdef FROSTSERVER_SHIM
+        // As dinput8.dll the log keeps the setup fix's name and is rewritten each start: mxb-agent
+        // and MSM read its "[setup]" line from setupfix.log to show whether the fix is on.
+        _snprintf_s(g_logPath,    sizeof(g_logPath),    _TRUNCATE, "%ssetupfix.log",  dir);
+        DeleteFileA(g_logPath);
+#else
         _snprintf_s(g_logPath,    sizeof(g_logPath),    _TRUNCATE, "%sfrostserver.log",  dir);
+#endif
         _snprintf_s(g_configPath, sizeof(g_configPath), _TRUNCATE, "%sfrostserver.yaml", dir);
         _snprintf_s(g_protPath,   sizeof(g_protPath),   _TRUNCATE, "%sfrostserver-protection.json", dir);
     } else {
@@ -195,6 +202,9 @@ struct Config {
     bool        crashGuards   = true;
     // beta21f bans every joiner for "Cheat - Bike Setup". See setupguard.h.
     bool        setupGuard    = true;
+    // The physics profile this server declares in /frostserver/info, for FrostMod to apply the
+    // same physics patch set on every rider here. Empty: stock physics, nothing declared.
+    std::string physics;
     // Styled announcements. These do not travel as chat - FrostMod fetches them and draws
     // them itself, so a rider without it is unaffected and still sees ordinary server chat.
     std::vector<Announce> announce;              // timed lines from this file
@@ -233,6 +243,8 @@ const char* kDefaultConfig =
     "                     # find crashed the host at +0x7A860)\n"
     "setup_guard: true    # beta21f bans every joiner for \"Cheat - Bike Setup\"; this lets\n"
     "                     # a valid setup through and still bans a real setup cheat\n"
+    "physics: ''          # physics profile this server declares in /frostserver/info;\n"
+    "                     # empty = stock physics. Changes nothing on the server itself\n"
     "\n"
     "# For each track this server runs, the mxb-mods.com page to download it.\n"
     "# The KEY must be the track name EXACTLY as FrostServer logs it - watch\n"
@@ -381,6 +393,7 @@ void LoadConfig() {
         else if (key == "announce_session") { std::string v = lower(stripComment(val)); c.announceSession = (v == "true" || v == "1" || v == "yes"); }
         else if (key == "port") { int p = atoi(stripComment(val).c_str()); if (p > 0 && p < 65536) c.port = p; }
         else if (key == "name") c.name = unquote(stripComment(val));
+        else if (key == "physics") c.physics = unquote(stripComment(val));
         else if (key == "rejoin_fix") { std::string v = lower(stripComment(val)); c.rejoinFix = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "setup_guard") { std::string v = lower(stripComment(val)); c.setupGuard = !(v == "false" || v == "0" || v == "no"); }
         else if (key == "crash_guards") { std::string v = lower(stripComment(val)); c.crashGuards = !(v == "false" || v == "0" || v == "no"); }
@@ -414,6 +427,9 @@ void LoadConfig() {
     Log("[config] loaded: port=%d name='%s' maps=%zu announce=%zu session=%d push=%s",
         c.port, c.name.c_str(), c.maps.size(), c.announce.size(), (int)c.announceSession,
         c.announceToken.empty() ? "off" : "on");
+    Log("[config] fixes: setup_guard=%d rejoin_fix=%d crash_guards=%d fair_send=%d (ticks %d) physics='%s'",
+        (int)c.setupGuard, (int)c.rejoinFix, (int)c.crashGuards, (int)c.fairSend, c.fairSendTicks,
+        c.physics.c_str());
     std::lock_guard<std::mutex> lk(g_cfgMutex);
     g_cfg = std::move(c);
 }
@@ -601,11 +617,12 @@ std::string BuildProtectionJson() {
 std::string BuildInfoJson() {
     std::string track;
     bool active = GetCurrentTrack(track);
-    std::string serverName; std::string version = FROSTMOD_VERSION;
-    { std::lock_guard<std::mutex> lk(g_cfgMutex); serverName = g_cfg.name; }
+    std::string serverName, physics; std::string version = FROSTMOD_VERSION;
+    { std::lock_guard<std::mutex> lk(g_cfgMutex); serverName = g_cfg.name; physics = g_cfg.physics; }
 
     std::string j = "{\"frostserver\":\"" + jsonEscape(version) + "\",";
     j += "\"name\":\"" + jsonEscape(serverName) + "\",";
+    j += physics.empty() ? std::string("\"physics\":null,") : "\"physics\":\"" + jsonEscape(physics) + "\",";
     if (!active) {
         j += "\"currentMap\":null}";
     } else {
@@ -879,57 +896,91 @@ void LogAsciiRuns(const char* tag, const void* data, int size) {
     }
 }
 
-// Shared init used by both the plugin Startup() and the standalone main().
-// ---- fair send: keeping a starved rider in the packet ------------------------
-// The rule and the reasoning are in fairsend.h. This is the part that needs a process.
-//
-// WHERE WE STEP IN. The builder at `0x29C760` populates the candidate list, sorts it by
-// distance, drops riders whose send interval has not elapsed, and only then starts writing
-// the packet. The first thing it writes with is `writer_init` at `0x283590`, so a hook on
-// that helper lands exactly between "the list is final" and "the packet is filled".
-//
-// `writer_init` is shared by every message builder in the game, so the detour has to know
-// whether THIS call is the one we want. It checks the return address against the instruction
-// after the builder's own call site. That is exact, costs one compare, and needs nothing from
-// the game's registers.
-//
-// Everything else comes out of static memory: the candidate array is at a fixed address and
-// each record already carries its own staleness. Nothing here reads a register or walks a
-// stack frame, which is why this needs no trampoline and no hand-written assembly.
 #ifndef FROSTSERVER_EXE
 
-static bool MinHookReady() {
-    static int state = 0;   // 0 untried, 1 ok, -1 failed
-    if (state == 0) state = MH_Initialize() == MH_OK ? 1 : -1;
-    return state == 1;
+// Every fix below finds its code by beta21g's pattern (hookutil::Code), checks the bytes there
+// against beta21g's and beta21f's, and goes in only on an exact match. On any other build it
+// logs that and stays out.
+static uintptr_t g_base = 0;
+
+static bool ReadCode(uintptr_t rva, void* out, size_t n) {
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_base);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(g_base + dos->e_lfanew);
+    if (rva + n > nt->OptionalHeader.SizeOfImage) return false;
+    __try { memcpy(out, reinterpret_cast<const void*>(g_base + rva), n); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-/// MX Bikes' own exe, or nothing: every address below is that title's.
-static uintptr_t MxbBase(const char* tag) {
+static bool CodeIs(uintptr_t rva, const uint8_t* want, size_t n) {
+    uint8_t got[64];
+    return rva && n <= sizeof(got) && ReadCode(rva, got, n) && memcmp(got, want, n) == 0;
+}
+
+// The RVA of the code beta21g has at `rva` in this build, found by its pattern; 0 if it is not
+// there.
+static uintptr_t Located(uintptr_t rva) {
+    const uintptr_t at = hookutil::Code(rva);
+    return at ? at - g_base : 0;
+}
+
+static bool Hook(uintptr_t rva, void* detour, void** orig) {
+    void* target = reinterpret_cast<void*>(g_base + rva);
+    if (MH_CreateHook(target, detour, orig) != MH_OK) return false;
+    if (MH_EnableHook(target) == MH_OK) return true;
+    MH_RemoveHook(target);
+    return false;
+}
+
+static bool ShouldLog(unsigned long long n) { return n <= 20 || (n & (n - 1)) == 0; }
+
+// Whether MX Bikes' code is final and hookable. The dinput8 shim gets here before it is: SteamStub
+// writes the code after the exe's imports (and so the shim) are loaded, a pattern looked for
+// before then is not found for good, and the pages turn executable only after the code is
+// written (beta21g: read-write for a moment), which MinHook refuses. So wait for both, up to
+// 60 s. A plugin loaded by the game finds both done already.
+static bool GameCodeReady() {
     char exe[MAX_PATH] = {0};
     GetModuleFileNameA(nullptr, exe, sizeof(exe));
     const char* leaf = strrchr(exe, '\\');
     leaf = leaf ? leaf + 1 : exe;
     if (_stricmp(leaf, "mxbikes.exe") != 0) {
-        Log("[%s] not applied: host is '%s', the offsets are MX Bikes'", tag, leaf);
-        return 0;
+        Log("[hooks] none applied: host is '%s', the offsets are MX Bikes'", leaf);
+        return false;
     }
-    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+    g_base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
     hookutil::SetLog(&Log);
-    hookutil::SetGameContext(base, &GAME_MXB);
-    return base;
+    hookutil::SetGameContext(g_base, &GAME_MXB);
+    const uintptr_t scanner = hookutil::WaitForScanner(60000);
+    MEMORY_BASIC_INFORMATION page{};
+    for (int i = 0; scanner && i < 600 && VirtualQuery(reinterpret_cast<void*>(scanner), &page, sizeof(page)) &&
+                    !(page.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+         ++i)
+        Sleep(100);
+    if (!scanner) { Log("[hooks] none applied: the game's code never became readable"); return false; }
+    if (MH_Initialize() != MH_OK) { Log("[hooks] none applied: MinHook init failed"); return false; }
+    return true;
 }
 
 // ---- rejoin: a rider who leaves is removed from every screen (serverrejoin.h) -----------
+struct RejoinSites {
+    const char* build;
+    const uint8_t *leftBytes, *removeBytes, *walkBytes;
+};
+constexpr RejoinSites kRejoinSites[] = {
+    {"beta21g", serverrejoin::kLeft, serverrejoin::kRemove, serverrejoin::kRemoveWalk},
+    {"beta21f", serverrejoin::kLeft21f, serverrejoin::kRemove21f, serverrejoin::kRemoveWalk21f},
+};
+
 using ClientLeftFn   = int (*)(void* client, int reason, int a, int b);
 using EntityRemoveFn = int (*)(int id);
 static ClientLeftFn   g_clientLeftOrig = nullptr;
 static EntityRemoveFn g_entityRemove   = nullptr;
 static uintptr_t      g_entities       = 0;   // VA of record 0's id
+static std::atomic<bool> g_rejoinRan{false};
 
 static int RejoinClientLeft(void* client, int reason, int a, int b) {
     const int rc = g_clientLeftOrig(client, reason, a, b);
-    if (!client || !g_entities) return rc;
+    if (!client) return rc;
     const int32_t id = *reinterpret_cast<const int32_t*>(client);
     int32_t owned[serverrejoin::kEntities];
     const int n = serverrejoin::OwnedBy(id, [](int i, int32_t* flag, int32_t* eid, int32_t* owner) {
@@ -942,9 +993,12 @@ static int RejoinClientLeft(void* client, int reason, int a, int b) {
     int removed = 0;
     for (int i = 0; i < n; ++i)
         if (g_entityRemove(owned[i]) == 0) ++removed;
+    if (!g_rejoinRan.exchange(true))
+        Log("[rejoin] ran: client %d left (reason %d), %d rider entit%s of theirs still on the track",
+            id, reason, n, n == 1 ? "y" : "ies");
     if (removed) {
         const unsigned long long total = g_prot.rejoinCleaned.fetch_add((unsigned)removed) + removed;
-        if (total <= 20 || (total & (total - 1)) == 0)
+        if (ShouldLog(total))
             Log("[rejoin] client %d left (reason %d): removed %d rider entit%s from every screen "
                 "(%llu so far)", id, reason, removed, removed == 1 ? "y" : "ies", total);
         SaveProtection();
@@ -952,81 +1006,85 @@ static int RejoinClientLeft(void* client, int reason, int a, int b) {
     return rc;
 }
 
-static void StartRejoinFix() {
-    bool on;
-    { std::lock_guard<std::mutex> lk(g_cfgMutex); on = g_cfg.rejoinFix; }
+static void StartRejoinFix(bool on) {
     if (!on) { Log("[rejoin] off by config; a rider who leaves stays on screen as the game ships"); return; }
-    const uintptr_t base = MxbBase("rejoin");
-    if (!base) return;
     using namespace serverrejoin;
-    using hookutil::Code;
-    using hookutil::CodeMatches;
-    const uintptr_t walk = Code(kRvaRemoveWalk);
-    if (!CodeMatches(kRvaClientLeft, kLeft, kLeftLen) || !CodeMatches(kRvaEntityRemove, kRemove, kRemoveLen) ||
-        !walk || !CodeMatches(kRvaRemoveWalk, kRemoveWalk, kRemoveWalkLen) ||
-        DecodeTable(reinterpret_cast<const uint8_t*>(walk), walk - base) != kRvaEntities) {
-        Log("[rejoin] not applied: the departure code is not the beta21e we know (game updated?)");
+    const uintptr_t left = Located(kRvaClientLeft), remove = Located(kRvaEntityRemove), walk = Located(kRvaRemoveWalk);
+    const RejoinSites* s = nullptr;
+    for (const auto& c : kRejoinSites)
+        if (CodeIs(left, c.leftBytes, kLeftLen) && CodeIs(remove, c.removeBytes, kRemoveLen) &&
+            CodeIs(walk, c.walkBytes, kRemoveWalkLen) && DecodeTable(c.walkBytes, walk) == kRvaEntities) {
+            s = &c;
+            break;
+        }
+    if (!s) {
+        Log("[rejoin] not applied: the departure code is neither beta21g's nor beta21f's. Nothing patched.");
         return;
     }
-    if (!MinHookReady()) { Log("[rejoin] not applied: MinHook init failed"); return; }
-    g_entities = base + kRvaEntities;
-    g_entityRemove = reinterpret_cast<EntityRemoveFn>(Code(kRvaEntityRemove));
-    void* target = reinterpret_cast<void*>(Code(kRvaClientLeft));
-    if (MH_CreateHook(target, reinterpret_cast<void*>(&RejoinClientLeft),
-                      reinterpret_cast<void**>(&g_clientLeftOrig)) != MH_OK ||
-        MH_EnableHook(target) != MH_OK) {
-        g_entities = 0;
-        Log("[rejoin] not applied: could not hook +0x%llX", (unsigned long long)kRvaClientLeft);
+    g_entities = g_base + kRvaEntities;
+    g_entityRemove = reinterpret_cast<EntityRemoveFn>(g_base + remove);
+    if (!Hook(left, reinterpret_cast<void*>(&RejoinClientLeft), reinterpret_cast<void**>(&g_clientLeftOrig))) {
+        Log("[rejoin] not applied: could not hook +0x%llX", (unsigned long long)left);
         return;
     }
     g_rejoinArmed.store(true);
-    Log("[rejoin] on: a rider who leaves is removed from every client's track, not just the "
-        "rider list (hook at +0x%llX)", (unsigned long long)kRvaClientLeft);
+    Log("[rejoin] on (%s): a rider who leaves is removed from every client's track, not just the "
+        "rider list (hook at +0x%llX)", s->build, (unsigned long long)left);
 }
 
-// ---- crash guards shared with FrostMod (sessionguards.h) -------------------------------
+// ---- crash guards shared with FrostMod (sessionguards.h, riderinfo) -----------------------
+struct RiderInfoSites {
+    const char* build;
+    const uint8_t *fnBytes, *caseBytes;
+};
+constexpr RiderInfoSites kRiderInfoSites[] = {
+    {"beta21g", sessionguards::riderinfo::kFn, sessionguards::riderinfo::kCase},
+    {"beta21f", sessionguards::riderinfo::kFn21f, sessionguards::riderinfo::kCase21f},
+};
+
 using RiderInfoFn = int (*)(int id, void* out);
 static RiderInfoFn g_riderInfoOrig = nullptr;
+static std::atomic<bool> g_riderInfoRan{false};
 
 static int GuardRiderInfo(int id, void* out) {
     const int rc = g_riderInfoOrig(id, out);
+    if (!g_riderInfoRan.exchange(true)) Log("[guard] ran: the game asked for rider %d's details", id);
     if (!sessionguards::riderinfo::ShouldClear(rc, out)) return rc;
     memset(out, 0, sessionguards::riderinfo::kOutBytes);
     const unsigned long long n = g_prot.riderInfo.fetch_add(1) + 1;
-    if (n <= 20 || (n & (n - 1)) == 0)
+    if (ShouldLog(n))
         Log("[guard] rider %d asked about is not in the list; answered empty instead of the crash "
             "at mxbikes.exe+0x7A860 (%llu so far)", id, n);
     SaveProtection();
     return rc;
 }
 
-static void StartCrashGuards() {
-    bool on;
-    { std::lock_guard<std::mutex> lk(g_cfgMutex); on = g_cfg.crashGuards; }
+static void StartCrashGuards(bool on) {
     if (!on) { Log("[guard] crash guards off by config"); return; }
-    const uintptr_t base = MxbBase("guard");
-    if (!base) return;
     using namespace sessionguards::riderinfo;
-    using hookutil::Code;
-    using hookutil::CodeMatches;
-    const uint8_t* entry = reinterpret_cast<const uint8_t*>(Code(kRvaJumpTable + 4 * kJob));
-    if (!entry || !CodeMatches(kRvaFn, kFn, kFnLen) || !CodeMatches(kRvaCase, kCase, kCaseLen) ||
-        !CodeMatches(kRvaCaller, kCaller, kCallerLen) ||
-        (uint32_t)sessionguards::Disp32(entry) != (uint32_t)(Code(kRvaCase) - base)) {
-        Log("[guard] rider-info guard not applied: the bytes are not beta21e's");
+    const uintptr_t fn = Located(kRvaFn), jobCase = Located(kRvaCase), caller = Located(kRvaCaller);
+    // The dispatcher's table must send job 0x27A to the case we check.
+    uint8_t entry[4];
+    const RiderInfoSites* s = nullptr;
+    if (ReadCode(kRvaJumpTable + 4 * kJob, entry, sizeof(entry)) &&
+        (uint32_t)sessionguards::Disp32(entry) == (uint32_t)jobCase)
+        for (const auto& c : kRiderInfoSites)
+            if (CodeIs(fn, c.fnBytes, kFnLen) && CodeIs(jobCase, c.caseBytes, kCaseLen) &&
+                CodeIs(caller, kCaller, kCallerLen)) {
+                s = &c;
+                break;
+            }
+    if (!s) {
+        Log("[guard] rider-info guard not applied: the bytes are neither beta21g's nor beta21f's. Nothing patched.");
         return;
     }
-    if (!MinHookReady()) { Log("[guard] not applied: MinHook init failed"); return; }
-    void* target = reinterpret_cast<void*>(Code(kRvaFn));
-    if (MH_CreateHook(target, reinterpret_cast<void*>(&GuardRiderInfo),
-                      reinterpret_cast<void**>(&g_riderInfoOrig)) != MH_OK ||
-        MH_EnableHook(target) != MH_OK) {
-        Log("[guard] rider-info guard not applied: could not hook +0x%llX", (unsigned long long)kRvaFn);
+    if (!Hook(fn, reinterpret_cast<void*>(&GuardRiderInfo), reinterpret_cast<void**>(&g_riderInfoOrig))) {
+        Log("[guard] rider-info guard not applied: could not hook +0x%llX", (unsigned long long)fn);
         return;
     }
     g_guardsArmed.store(true);
-    Log("[guard] on: details asked for a rider who is not in the list come back empty "
-        "(the crash at +0x%llX)", (unsigned long long)kRvaFault);
+    Log("[guard] on (%s): details asked for a rider who is not in the list come back empty (the crash at "
+        "+0x%llX)", s->build, (unsigned long long)kRvaFault);
 }
 
 // ---- beta21f setup ban (setupguard.h) ----------------------------------------------------
@@ -1036,6 +1094,7 @@ static ValidateFn g_validateOrig = nullptr;
 static SetupJobFn g_setupJobOrig = nullptr;
 static thread_local bool t_validatorRan = false;
 static std::atomic<unsigned long long> g_setupPassed{0}, g_setupKept{0};
+static std::atomic<bool> g_setupRan{false};
 
 static void LogSetupFailures(const setupguard::Failure* f, size_t n, const char* verdict) {
     char line[1024];
@@ -1069,11 +1128,11 @@ static int GuardValidate(const uint8_t* def, const uint8_t* setup) {
     if (n > 48) n = 48;
     if (setupguard::OnlyBroken(f, n)) {
         const unsigned long long k = g_setupPassed.fetch_add(1) + 1;
-        if (k <= 20 || (k & (k - 1)) == 0) LogSetupFailures(f, n, "a beta21f mistake, let through");
+        if (ShouldLog(k)) LogSetupFailures(f, n, "a beta21f mistake, let through");
         return 0;
     }
     const unsigned long long k = g_setupKept.fetch_add(1) + 1;
-    if (k <= 50 || (k & (k - 1)) == 0)
+    if (ShouldLog(k))
         LogSetupFailures(f, n, n ? "out of range, the game's ban stands" : "no field out of range by our table");
     return rc;
 }
@@ -1081,12 +1140,12 @@ static int GuardValidate(const uint8_t* def, const uint8_t* setup) {
 static int GuardSetupJob(int world, const uint8_t* setup) {
     t_validatorRan = false;
     const int rc = g_setupJobOrig(world, setup);
+    if (!g_setupRan.exchange(true)) Log("[setup] ran: checked a setup for world %d (game said %d)", world, rc);
     // No vehicle for this rider yet: the handle the server passes is 0 until the rider's state and
     // bike are in (re-set every tick), and then the game bans without looking at the setup. On the
     // host's own check that is never a cheat, so it is let through; a setup it does check keeps the
     // rules above.
-    if (rc != 0 && !t_validatorRan &&
-        setupguard::IsHostSetup(reinterpret_cast<uintptr_t>(setup) - reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)))) {
+    if (rc != 0 && !t_validatorRan && setupguard::IsHostSetup(reinterpret_cast<uintptr_t>(setup) - g_base)) {
         Log("[setup] no bike loaded yet for world %d: the game would ban this rider for Bike Setup "
             "without looking at the setup; let through", world);
         return 0;
@@ -1094,104 +1153,118 @@ static int GuardSetupJob(int world, const uint8_t* setup) {
     return rc;
 }
 
-static void StartSetupGuard() {
-    bool on;
-    { std::lock_guard<std::mutex> lk(g_cfgMutex); on = g_cfg.setupGuard; }
+struct SetupSites {
+    const char* build;
+    const uint8_t* job;
+};
+constexpr SetupSites kSetupSites[] = {
+    {"beta21g", setupguard::kSetupJob},
+    {"beta21f", setupguard::kSetupJob21f},
+};
+
+static void StartSetupGuard(bool on) {
     if (!on) { Log("[setup] off by config; the beta21f setup check runs as PiBoSo ships it"); return; }
-    const uintptr_t base = MxbBase("setup");
-    if (!base) return;
     using namespace setupguard;
-    if (!hookutil::CodeMatches(kRvaValidator, kValidator, kValidatorLen) ||
-        !hookutil::CodeMatches(kRvaSetupJob, kSetupJob, kSetupJobLen)) {
-        Log("[setup] not applied: the setup check is not beta21f's (another game build)");
+    const uintptr_t validator = Located(kRvaValidator), job = Located(kRvaSetupJob);
+    const SetupSites* s = nullptr;
+    for (const auto& c : kSetupSites)
+        if (CodeIs(validator, kValidator, kValidatorLen) && CodeIs(job, c.job, kSetupJobLen)) {
+            s = &c;
+            break;
+        }
+    if (!s) {
+        Log("[setup] not applied: the setup check is neither beta21g's nor beta21f's. Nothing patched.");
         return;
     }
-    if (!MinHookReady()) { Log("[setup] not applied: MinHook init failed"); return; }
-    void* v = reinterpret_cast<void*>(hookutil::Code(kRvaValidator));
-    void* j = reinterpret_cast<void*>(hookutil::Code(kRvaSetupJob));
+    void* v = reinterpret_cast<void*>(g_base + validator);
+    void* j = reinterpret_cast<void*>(g_base + job);
     if (MH_CreateHook(v, reinterpret_cast<void*>(&GuardValidate), reinterpret_cast<void**>(&g_validateOrig)) != MH_OK ||
         MH_CreateHook(j, reinterpret_cast<void*>(&GuardSetupJob), reinterpret_cast<void**>(&g_setupJobOrig)) != MH_OK ||
         MH_EnableHook(v) != MH_OK || MH_EnableHook(j) != MH_OK) {
         MH_DisableHook(v);
         MH_DisableHook(j);
-        Log("[setup] not applied: could not hook +0x%llX / +0x%llX", (unsigned long long)kRvaValidator,
-            (unsigned long long)kRvaSetupJob);
+        Log("[setup] not applied: could not hook +0x%llX / +0x%llX", (unsigned long long)validator,
+            (unsigned long long)job);
         return;
     }
-    Log("[setup] on: a setup the game rejects is re-checked field by field and logged; only beta21f's "
-        "known mistakes are let through (hooks at +0x%llX, +0x%llX)", (unsigned long long)kRvaValidator,
-        (unsigned long long)kRvaSetupJob);
+    Log("[setup] on (%s): a setup the game rejects is re-checked field by field; only a tyre size checked "
+        "against an empty size list on this server is let through (hooks at +0x%llX, +0x%llX)",
+        s->build, (unsigned long long)validator, (unsigned long long)job);
 }
 
+// ---- fair send: keeping a starved rider in the packet (fairsend.h) -----------------------
+// WHERE WE STEP IN. The builder at `0x29C760` populates the candidate list, sorts it by
+// distance, drops riders whose send interval has not elapsed, and only then starts writing
+// the packet. The first thing it writes with is `writer_init` at `0x283590`, so a hook on
+// that helper lands exactly between "the list is final" and "the packet is filled".
+//
+// `writer_init` is shared by every message builder in the game, so the detour checks the
+// return address against the instruction after the builder's own call site. Everything else
+// comes out of static memory: the candidate array is at a fixed address and each record
+// already carries its own staleness.
 using WriterInitFn = void* (*)(void*, void*, int);
 static WriterInitFn g_writerInitOrig = nullptr;
-static uintptr_t    g_gameBase       = 0;
-static uintptr_t    g_builderRet     = 0;   // VA of fairsend::kRvaBuilderCallRet in this build
-static std::atomic<bool> g_fairOn{false};
-static std::atomic<int>  g_fairTicks{fairsend::kPromoteAtTicks};
-// Promotions are counted rather than logged. This runs about thirty times a second for every
-// rider on the server, and a line per promotion would bury the log it shares with the map API.
-static std::atomic<unsigned long long> g_fairPromoted{0};
-static std::atomic<unsigned long long> g_fairPasses{0};
+static uintptr_t    g_builderRet     = 0;   // VA of the builder's call return in this build
+static uintptr_t    g_candidates     = 0;
+static int          g_fairTicks      = fairsend::kPromoteAtTicks;
+static std::atomic<bool> g_fairRan{false};
 
 static void* FairWriterInit(void* w, void* buf, int cap) {
-    if (g_fairOn.load(std::memory_order_relaxed) &&
-        (uintptr_t)_ReturnAddress() == g_builderRet) {
-        auto* recs = reinterpret_cast<fairsend::Record*>(g_gameBase + fairsend::kRvaCandidates);
+    if ((uintptr_t)_ReturnAddress() == g_builderRet) {
+        auto* recs = reinterpret_cast<fairsend::Record*>(g_candidates);
         const int n = fairsend::CountFilled(recs, (int)fairsend::kMaxRecords);
-        const int moved = fairsend::Promote(recs, n, g_fairTicks.load(std::memory_order_relaxed));
-        g_fairPasses.fetch_add(1, std::memory_order_relaxed);
+        if (!g_fairRan.exchange(true)) Log("[fairsend] ran: first rider packet, %d rider%s in it", n, n == 1 ? "" : "s");
+        const int moved = fairsend::Promote(recs, n, g_fairTicks);
         g_prot.fairPasses.fetch_add(1, std::memory_order_relaxed);
-        if (moved) {
-            g_prot.fairPromoted.fetch_add((unsigned)moved, std::memory_order_relaxed);
-            const unsigned long long total =
-                g_fairPromoted.fetch_add((unsigned)moved, std::memory_order_relaxed);
-            // Say it once. A promotion means this server was about to drop a rider off
-            // somebody's screen, which an operator wants to know happens here at all. Saying
-            // it again thirty times a second would tell them nothing more and bury the log.
-            if (total == 0)
-                Log("[fairsend] this server is starving riders on a full gate; "
-                    "keeping them drawn from here on");
-        }
+        // Said once: a promotion means this server was about to drop a rider off somebody's
+        // screen. This runs about thirty times a second per rider, so a line each time would
+        // bury the log.
+        if (moved && g_prot.fairPromoted.fetch_add((unsigned)moved, std::memory_order_relaxed) == 0)
+            Log("[fairsend] this server is starving riders on a full gate; keeping them drawn from here on");
     }
     return g_writerInitOrig(w, buf, cap);
 }
 
-static void StartFairSend() {
-    bool on; int ticks;
-    { std::lock_guard<std::mutex> lk(g_cfgMutex); on = g_cfg.fairSend; ticks = g_cfg.fairSendTicks; }
+static void StartFairSend(bool on, int ticks) {
     if (!on) { Log("[fairsend] off by config; distant riders will vanish as the game ships"); return; }
-
-    // MX Bikes only. The addresses are that title's, and the same offsets inside GP Bikes or
-    // Kart Racing Pro are unrelated code. GetModID() already limits the plugin to MX Bikes,
-    // so this is the second lock on the same door rather than the only one.
-    g_gameBase = MxbBase("fairsend");
-    if (!g_gameBase) return;
-    g_builderRet = hookutil::Code(fairsend::kRvaBuilderCallRet);
-    void* target = reinterpret_cast<void*>(hookutil::Code(fairsend::kRvaWriterInit));
-    if (!g_builderRet || !target) return;
-    if (!MinHookReady()) { Log("[fairsend] not applied: MinHook init failed"); return; }
-    if (MH_CreateHook(target, reinterpret_cast<void*>(&FairWriterInit),
-                      reinterpret_cast<void**>(&g_writerInitOrig)) != MH_OK) {
-        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)fairsend::kRvaWriterInit);
+    using namespace fairsend;
+    // The three sites move together: beta21f has them 0x40 below beta21g. The shift is where this
+    // build has the writer, found by its pattern.
+    const uintptr_t shift = kRvaWriterInit - Located(kRvaWriterInit);
+    uint8_t lea[7];
+    if (!CodeIs(kRvaWriterInit - shift, kWriterInit, kWriterInitLen) ||
+        !CodeIs(kRvaBuilderCallRet - shift - kCallSiteLen, kCallSite, kCallSiteLen) ||
+        !ReadCode(kRvaCandidatesLea - shift, lea, sizeof(lea)) || lea[0] != 0x48 || lea[1] != 0x8d ||
+        (lea[2] & 0xC7) != 0x05 || LeaTarget(lea, kRvaCandidatesLea - shift) != kRvaCandidates) {
+        Log("[fairsend] not applied: the packet builder is neither beta21g's nor beta21f's. Nothing patched.");
         return;
     }
-    if (MH_EnableHook(target) != MH_OK) {
-        Log("[fairsend] not applied: could not enable the hook");
+    g_builderRet = g_base + kRvaBuilderCallRet - shift;
+    g_candidates = g_base + kRvaCandidates;
+    g_fairTicks = ticks;
+    if (!Hook(kRvaWriterInit - shift, reinterpret_cast<void*>(&FairWriterInit),
+              reinterpret_cast<void**>(&g_writerInitOrig))) {
+        Log("[fairsend] not applied: could not hook +0x%llX", (unsigned long long)(kRvaWriterInit - shift));
         return;
     }
-    g_fairTicks.store(ticks);
-    g_fairOn.store(true);
     g_fairArmed.store(true);
-    Log("[fairsend] on: a rider silent for %d ticks goes to the front of the next packet "
-        "(their game gives up at %d)", ticks, fairsend::kCliffTicks);
+    Log("[fairsend] on (%s): a rider silent for %d ticks goes to the front of the next packet (their game "
+        "gives up at %d)", shift == 0 ? "beta21g" : shift == kBeta21fShift ? "beta21f" : "a build that moved it",
+        ticks, kCliffTicks);
+}
+
+static void StartHooks() {
+    Config c;
+    { std::lock_guard<std::mutex> lk(g_cfgMutex); c = g_cfg; }
+    if (!GameCodeReady()) return;
+    StartSetupGuard(c.setupGuard);
+    StartRejoinFix(c.rejoinFix);
+    StartCrashGuards(c.crashGuards);
+    StartFairSend(c.fairSend, c.fairSendTicks);
 }
 
 #else
-static void StartFairSend() {}   // the standalone exe is not inside a game
-static void StartRejoinFix() {}
-static void StartCrashGuards() {}
-static void StartSetupGuard() {}
+static void StartHooks() {}   // the standalone exe is not inside a game
 #endif
 
 void FrostServerInit() {
@@ -1201,10 +1274,7 @@ void FrostServerInit() {
     LoadConfig();
     LoadProtection();
     StartHttpServer();
-    StartFairSend();
-    StartRejoinFix();
-    StartCrashGuards();
-    StartSetupGuard();
+    StartHooks();
     // fair_send counts thirty times a second; its lifetime total is saved once a minute.
     std::thread([] {
         for (;;) { std::this_thread::sleep_for(std::chrono::seconds(60)); SaveProtection(); }
@@ -1213,12 +1283,19 @@ void FrostServerInit() {
 
 } // namespace
 
+#ifdef FROSTSERVER_SHIM
+// dinput8.dll (setupfix.cpp) runs this on its own thread in a -dedicated mxbikes.exe: the stock
+// dedicated server never loads plugins, so this is how all of FrostServer gets in.
+void FrostServerShimMain(HMODULE self) {
+    g_selfModule = self;
+    FrostServerInit();
+}
+#elif !defined(FROSTSERVER_EXE)
 // ===========================================================================
-// PiBoSo plugin exports (loaded by the MX Bikes dedicated server).
+// PiBoSo plugin exports (loaded by the MX Bikes game; a dedicated server never loads them).
 // Identity values must match this game build: "mxbikes", data 8, interface 9
 // (same as frostmod.dll). We only use RaceEvent (current track) + RaceDeinit.
 // ===========================================================================
-#ifndef FROSTSERVER_EXE
 
 // PiBoSo SPluginsRaceEvent_t (verbatim from mxb_example.c): the running track.
 struct SPluginsRaceEvent_t {

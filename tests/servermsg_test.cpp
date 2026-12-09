@@ -259,12 +259,6 @@ int main() {
         CHECK(q.Dropped() == 1, "and it is counted, got %u", q.Dropped());
         for (const Message& m : q.Live()) CHECK(!ImpersonatesUs(m.text), "nothing live claims to be us");
         CHECK(std::string(kServerTag) == "[server] ", "the fixed tag every line is drawn after");
-
-        // FrostServer on `-dedicated 54211` with no port set listens on ApiPort(0, 54211), and a
-        // FrostMod with nothing set asks ApiPort(0, <the port the game sends to>).
-        CHECK(ApiPort(0, 54211) == 54211, "nothing configured: the API is on the game port, got %d", ApiPort(0, 54211));
-        CHECK(ApiPort(8080, 54211) == 8080, "a configured port wins");
-        CHECK(ApiPort(0, 0) == 54210, "no game port to go by");
     }
 
     if (g_failures == 0) std::printf("servermsg_test: all checks passed\n");

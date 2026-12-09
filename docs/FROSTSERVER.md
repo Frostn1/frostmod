@@ -87,8 +87,7 @@ rejoin_fix: true     # riders who leave are removed from every screen
 crash_guards: true   # the host crash at +0x7A860
 setup_guard: true    # beta21f "Cheat - Bike Setup" on every joiner
 rider_check: log-only # off | log-only | kick; see below
-physics: ''          # physics profile every rider's FrostMod applies here; '' = stock
-require_physics: false  # true: refuse a rider whose FrostMod has not proven that profile
+physics: ''          # physics profile declared in /frostserver/info; '' = stock
 
 # For each track this server runs, its mxb-mods.com download page.
 # The KEY is the track name EXACTLY as FrostServer logs it — watch frostserver.log
@@ -111,17 +110,17 @@ maps:
   next free one and its log says so (`[http] port 54210 is taken (another server in this
   folder?), using 54211`). A port pinned in `api_bind` is used exactly; if it is taken, that
   server's API stays off and its log says why. Each server keeps its own log and counters,
-  named by its game port. The plugin's default is 54210. FrostMod asks the game port of the
-  server it joined, so with a port set here, or with the plugin on another game port, every
-  rider has to set `servermsgport` to match.
+  named by its game port. The plugin's default is 54210.
 - **`name`** — cosmetic; echoed back in `/frostserver/info`.
 - **`fair_send`** / **`fair_send_ticks`** — see
   [Keeping distant riders visible](#keeping-distant-riders-visible). On by default.
 - **`rejoin_fix`**, **`crash_guards`**, **`setup_guard`** — one fix each, described below. All
   on by default; `false` leaves that part of the server exactly as PiBoSo ships it.
 - **`rider_check`** — see [Rider check](#rider-check). `log-only` by default.
-- **`physics`** / **`require_physics`** — see [Physics profile](#physics-profile). Off by
-  default: stock physics, nothing asked of anyone.
+- **`physics`** — the physics profile this server declares, e.g. `'fix-v1'`. It is reported as
+  `physics` in `/frostserver/info` and changes nothing on the server itself: each rider
+  simulates their own bike, so a physics fix runs in each rider's FrostMod, and only on a
+  server that declares it. Empty (the default) declares stock physics.
 - **`maps`** — the track-name → link table. The key must match the track name the
   server reports; FrostServer logs that exact string every time a race starts, so
   the reliable way to fill this in is to run the track once and copy the name from
@@ -279,56 +278,6 @@ packed copy in the same message, which FrostServer does not read. And up to 9 fa
 
 beta21g only; on another build it logs `not applied` and changes nothing.
 
-## Physics profile
-
-Each rider's game simulates its own bike, so a physics fix can only run in the rider's
-FrostMod, and it is fair only when everyone on the server runs the same set. So the server
-picks the set and every FrostMod on it applies exactly that set, and nothing on any server
-that declares none.
-
-```yaml
-physics: 'aequa-0'       # the profile every rider's FrostMod applies here
-require_physics: true    # refuse a rider whose FrostMod has not proven it
-```
-
-| Profile | Fixes |
-|---|---|
-| `aequa-0` | none: FrostMod is there and answers, the bike is stock |
-| `aequa-1` | `barhold`: below 3 m/s the handlebars hold where the stick is instead of falling to full lock (fades out between 2.5 and 3.5 m/s) |
-
-A name FrostServer does not know is logged and dropped, and the server declares nothing.
-
-How a rider's FrostMod and the server agree:
-
-1. FrostMod asks the server it is joining, `GET /frostserver/physics/challenge`, and gets the
-   profile name and a one-time nonce.
-2. It applies that profile's fixes and no others. A profile it does not have, it does not
-   apply and does not answer.
-3. It answers with one datagram on the game's own connection: the nonce and a SHA-256 over
-   the nonce, the profile and what the patched game code reads back. FrostServer takes that
-   datagram before the game sees it, so it knows the answer came from that rider's
-   connection, not just from their IP address.
-4. When the rider's game has finished loading the session, before they are on the bike,
-   FrostServer looks their connection up. With `require_physics: true` a rider with no fresh
-   proof is refused there, the way the game refuses a rider itself: they see the game's
-   "Data Mismatch" box and the server log says `Drop (Wrong Data)`. With `false` they ride
-   on stock physics and `GET /frostserver/physics` lists them as not applied.
-
-FrostMod repeats this every 15 seconds while it is on the server; a proof stands for 45.
-
-**What this stops, and what it does not.** It stops a rider with no FrostMod, an old FrostMod
-or the wrong profile, and a proof cannot be recorded and replayed. It does not stop a
-determined cheat. The proof is not a signature: FrostMod is open source, so a modified client
-can compute it without applying anything, and then rides on stock physics.
-
-The gate needs beta21g. On another build FrostServer logs `[physics] gate not applied` and
-refuses nobody.
-
-Riders must be able to reach the API: `api_bind: '0.0.0.0'`. With the default `api_bind` no
-FrostMod can learn or prove the profile, `require_physics: true` refuses every rider, and the
-log says so. FrostMod asks on the server's game port, which is where the API is unless you
-set `port:` or pin one in `api_bind`; leave both alone.
-
 ## Styled announcements
 
 Every message a dedicated server sends in chat arrives in the same colour on every
@@ -407,9 +356,8 @@ who has it can put words on your riders' screens.
 
 A rider can turn the overlay off entirely (FrostMod's F8 menu, "Server announcements"), and
 that choice sticks. The position and FrostServer's API port are `servermsgy` and
-`servermsgport` in `frostmod_radar.cfg`. Unset, FrostMod asks the server's game port, which
-is where FrostServer listens. If you set `port:` in `frostserver.yaml`, riders must set
-`servermsgport` to match — which is a good reason to leave the port alone.
+`servermsgport` in `frostmod_radar.cfg`. If you change `port:` in `frostserver.yaml`, riders
+must set `servermsgport` to match — which is a good reason to leave the port alone.
 
 ## HTTP API (the contract)
 
@@ -425,7 +373,7 @@ active.
 {
   "frostserver": "0.9.3",           // FrostServer version
   "name": "My MX Server",           // configured server name ("" if unset)
-  "physics": "aequa-0",             // declared physics profile; null for stock physics
+  "physics": "fix-v1",              // declared physics profile; null for stock physics
   "currentMap": {
     "name": "Red Bud 2024",         // track name as the server reports it
     "link": "https://mxb-mods.com/red-bud-2024/",
@@ -438,33 +386,6 @@ When idle:
 
 ```json
 { "frostserver": "0.9.3", "name": "My MX Server", "physics": null, "currentMap": null }
-```
-
-### `GET /frostserver/physics/challenge`
-
-What FrostMod asks when it joins. `404` when the server declares no profile.
-
-```json
-{ "profile": "aequa-0", "nonce": "6f6ef93696f5e55f28673f3ba843635c" }
-```
-
-The nonce is good for one answer within 15 seconds.
-
-### `GET /frostserver/physics`
-
-Who is on the track and whether their FrostMod has proven the profile.
-
-```jsonc
-{
-  "profile": "aequa-0",             // null when none is declared
-  "require": true,                  // require_physics
-  "gate": true,                     // false: this game build has no gate, nobody is refused or listed
-  "refused": 3,                     // riders refused on joining since the server started
-  "riders": [
-    { "id": 11, "applied": true },  // the game's client id
-    { "id": 12, "applied": false }
-  ]
-}
 ```
 
 ### `GET /frostserver/maps`

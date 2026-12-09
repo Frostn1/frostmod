@@ -64,8 +64,12 @@ void Toggle() {
     Cursor(open);
 }
 
-bool InputMessage(UINT msg) {
-    return (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_INPUT;
+// Kept from the game while the menu is open. Function keys go on: they open the other products' menus (Spectra's
+// F11), which are hooked the same way and would never see them. A click off the strip goes on to those menus too.
+bool Swallow(UINT msg, WPARAM wp) {
+    if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) return ImGui::GetIO().WantCaptureMouse;
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) return !(wp >= VK_F1 && wp <= VK_F24);
+    return msg == WM_INPUT;
 }
 
 // A message hook, not a window subclass: FrostMod subclasses the same window for its screen and
@@ -80,7 +84,7 @@ LRESULT CALLBACK MessageHook(int code, WPARAM remove, LPARAM lp) {
         if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && (int)wp == kKey) g_keyWas = false;
         if (open) {
             ImGui_ImplWin32_WndProcHandler(m->hwnd, msg, wp, m->lParam);
-            if (InputMessage(msg)) m->message = WM_NULL;
+            if (Swallow(msg, wp)) m->message = WM_NULL;
         }
     }
     return CallNextHookEx(nullptr, code, remove, lp);
@@ -160,7 +164,7 @@ void Shutdown() {
 
 
 bool Keycap(const char* id, const char* label, float height) {
-    ImGui::PushFont(keyFont);
+    ImGui::PushFont(label[1] ? keyFont : ImGui::GetIO().FontDefault);   // a one-character key reads at full size
     const ImVec2 text = ImGui::CalcTextSize(label);
     const ImVec2 size((std::max)(height, text.x + height * 0.7f), height);
     const bool pressed = ImGui::InvisibleButton(id, size);

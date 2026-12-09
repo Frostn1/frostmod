@@ -1280,11 +1280,13 @@ void Contents(float scale) {
         }
         any = true;
     };
+    // A switch and its label, then the next row's start. Placed by hand: the column was placed by hand too.
     auto row = [&](const char* label, bool* v) {
-        ImGui::AlignTextToFramePadding();
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const bool changed = Switch(label, v);
+        ImGui::SetCursorScreenPos(ImVec2(ImGui::GetItemRectMax().x + 10 * scale, at.y + (frame - lineH) * 0.5f));
         ImGui::TextUnformatted(label);
-        ImGui::SameLine(0, 12 * scale);
-        return Switch(label, v);
+        return changed;
     };
 
     static uint64_t drawnAt = 0;
@@ -1337,11 +1339,16 @@ void Contents(float scale) {
     if (paint || glows) {
         column(paint && glows ? frame * 2 + gap : frame);
         ImGui::BeginGroup();
+        const float x = ImGui::GetCursorScreenPos().x;
+        float y = ImGui::GetCursorScreenPos().y;
         bool paints = g_paintsOn, glow = !g_glowOff;
-        if (paint && row("Paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
+        if (paint) {
+            if (row("Paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
+            ImGui::SetCursorScreenPos(ImVec2(x, y += frame + gap));
+        }
         if (glows) {
             if (row("Glow", &glow)) g_glowOff = !glow;
-            ImGui::SameLine(0, 8 * scale);
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetItemRectMax().x + 10 * scale, y));
             if (Keycap("glowkey", "\\", frame)) g_glowOff = !g_glowOff;
         }
         ImGui::EndGroup();
@@ -1353,7 +1360,9 @@ void Contents(float scale) {
     }
     column(frame * 2 + gap);
     ImGui::BeginGroup();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
     if (row("Updates", &g_updateOn)) SavePlugin("update", g_updateOn);
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + frame + gap));
     if (Keycap("close", "Home", frame)) Close();
     ImGui::EndGroup();
     ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top + rowH));

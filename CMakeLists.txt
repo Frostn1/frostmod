@@ -339,6 +339,11 @@ add_test(NAME refreshgate COMMAND refreshgate_test)
 add_executable(hotkey_test tests/hotkey_test.cpp)
 add_test(NAME hotkey COMMAND hotkey_test)
 
+# --- the menu's pill row (src/menutabs.h) ---------------------------------------
+# The boxes the mouse hit-test reads are the ones both renderers draw.
+add_executable(menutabs_test tests/menutabs_test.cpp)
+add_test(NAME menutabs COMMAND menutabs_test)
+
 # --- riding vs paused, and Pip riding along (src/petride.h) ---------------------
 add_executable(petride_test tests/petride_test.cpp)
 add_test(NAME petride COMMAND petride_test)

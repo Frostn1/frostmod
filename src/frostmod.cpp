@@ -51,6 +51,7 @@
 #include "offsets.h"
 #include "antifreeze.h"
 #include "physprofile.h" // the physics profile a server declares, and proving we applied it
+#include "barhold.h"     // the bars no longer fall to full lock at walking pace
 #include "aussie.h"     // aussiemode=1: other riders' collision bodies on the Beta 20 spring
 #include "servermsg.h" // rider-visibility patch: the numbers and the arithmetic
 #include "trainer.h"
@@ -7160,6 +7161,44 @@ static int              g_physRun   = 0;
 static HANDLE           g_physWake   = nullptr;         // that second datagram: ask now
 static HANDLE           g_physThread = nullptr;
 
+// The bar hold (barhold.h). Hooked the first time a profile lists it, then switched on and off
+// as the player moves between servers. Returns what a server can check: the first byte of the
+// game's steering function as it reads now, which is ours only while the hook is in.
+static int  (*g_bhSteer)(uint8_t*, float)                 = nullptr;
+static void (*g_bhJointTorque)(void*, float, float, float) = nullptr;
+static uintptr_t g_bhAt = 0;
+static bool      g_bhOn = false;
+
+static int hkBhSteer(uint8_t* bike, float dt) {
+    const int r = g_bhSteer(bike, dt);
+    const double add = barhold::Correction(bike);
+    if (add != 0) g_bhJointTorque(barhold::Field<void*>(bike, barhold::kJoint), (float)add, 0, 0);
+    return r;
+}
+
+static std::string BhSet(bool on) {
+    if (on && !g_bhAt && g_game == &GAME_MXB) {
+        const uintptr_t steer = Code(barhold::kRvaSteer), torque = Code(barhold::kRvaJointTorque);
+        bool same = steer && torque;
+        for (const barhold::Check& c : barhold::kChecks) same = same && CodeMatches(c.rva, c.bytes, c.len);
+        if (!same) {
+            Log("[physics] barhold not applied: the steering code is not beta21g's (game updated?)");
+        } else {
+            g_bhJointTorque = reinterpret_cast<void (*)(void*, float, float, float)>(torque);
+            if (InstallHook((void*)steer, (void*)&hkBhSteer, (void**)&g_bhSteer, "barhold steer(0x19D3E0)")) {
+                g_bhAt = steer;
+                g_bhOn = true;
+            }
+        }
+    } else if (g_bhAt && on != g_bhOn) {
+        if ((on ? MH_EnableHook((void*)g_bhAt) : MH_DisableHook((void*)g_bhAt)) == MH_OK) g_bhOn = on;
+    }
+    if (!g_bhOn) return "";
+    char live[16];
+    snprintf(live, sizeof live, "barhold=%02x", *reinterpret_cast<const uint8_t*>(g_bhAt));
+    return live;
+}
+
 static DWORD WINAPI PhysThread(LPVOID) {
     const physprofile::Profile* on = nullptr;   // the profile whose fixes are applied
     SOCKET           sock = INVALID_SOCKET;     // the server we are on, as the game reaches it
@@ -7189,6 +7228,7 @@ static DWORD WINAPI PhysThread(LPVOID) {
             lastIp = ip; fails = 0;
             if (on) Log("[physics] left the server: profile '%s' off, stock physics.", on->name);
             on = nullptr;
+            BhSet(false);
         }
         if (!ip || fails >= kMsgMaxFail) continue;
 
@@ -7208,9 +7248,8 @@ static DWORD WINAPI PhysThread(LPVOID) {
             continue;
         }
         // Fixes go on and off here: on for the ids the profile lists, off for every other one,
-        // each appending "id=<bytes read back from the patched code>" to `live`. No physics fix
-        // exists yet, so there is nothing to switch and `live` is empty.
-        const std::string live;
+        // each appending "id=<bytes read back from the patched code>" to `live`.
+        const std::string live = BhSet(strstr(p->fixes, "barhold=") != nullptr);
         if (p != on) {
             on = p;
             Log("[physics] this server runs physics profile '%s': applied (fixes: %s).", p->name,

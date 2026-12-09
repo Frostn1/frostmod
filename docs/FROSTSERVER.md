@@ -294,6 +294,7 @@ require_physics: true    # refuse a rider whose FrostMod has not proven it
 | Profile | Fixes |
 |---|---|
 | `aequa-0` | none: FrostMod is there and answers, the bike is stock |
+| `aequa-1` | `barhold`: below 3 m/s the handlebars hold where the stick is instead of falling to full lock (fades out between 2.5 and 3.5 m/s) |
 
 A name FrostServer does not know is logged and dropped, and the server declares nothing.
 

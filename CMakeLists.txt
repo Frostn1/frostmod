@@ -441,6 +441,11 @@ add_test(NAME mapguard COMMAND mapguard_test)
 add_executable(shockguard_test tests/shockguard_test.cpp)
 add_test(NAME shockguard COMMAND shockguard_test)
 
+# --- rut-edge launch limit test ----------------------------------------------
+# src/rutedge.h replayed on logged substeps: a wall hit is bounded, a landing is untouched.
+add_executable(rutedge_test tests/rutedge_test.cpp)
+add_test(NAME rutedge COMMAND rutedge_test)
+
 # --- session guards test ------------------------------------------------------
 # The four end-of-session / ASLR guards (src/sessionguards.h): the bytes each install checks,
 # the tables and counts they decode, and the two machine-code stubs. On Windows the stubs also

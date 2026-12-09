@@ -28,13 +28,13 @@ FrostServer on any stock dedicated server.
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.
 - The plugin no longer waits for the game's code on the game's thread.
-- **Crash joining an online session (`msvcr90.dll+0x36EDE` under `mxbikes.exe+0x5DD91`).**
-  Loading the setup for an online session, the game builds the path of the series' setup file
+- **Crash on servers loading a setup (`msvcr90.dll+0x36EDE` under `mxbikes.exe+0x5DD91`).**
+  Loading a bike setup in some modes, the game builds the path of the series' setup file
   with the series index taken from the bike index's slot, never set on that path. When the
   bike's number is past the end of the series list the path is built from whatever follows the
   list, and the string read runs off the end of memory. That index is now "no series" (-1,
   the game's own value for it) when it is not a series, so no series setup is loaded instead.
-  An index that is a series is left alone. 53 reports from 36 riders, every one online. Off
+  An index that is a series is left alone. 53 reports from 36 riders, 50 of them on a server. Off
   with `lookupguard=0`.
 
 ## 2026-12-07 - v0.66.0

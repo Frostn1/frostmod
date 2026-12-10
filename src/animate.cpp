@@ -943,13 +943,16 @@ animate::Config g_shownCfg;
 std::atomic<bool> g_paintsOn{true};
 bool g_updateOn = true;
 
-// The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
-// it. A screen with neither is another model's (a helmet, gear): it is left alone.
+// The model's own screen first (nullptr) if its animate.ini names the channel, then the packs made
+// for this bike, then the any-bike ones. A screen with none is another model's (a helmet, gear): it
+// is left alone. A .pkz bike's creator ships a pack naming the bike (no animate.ini can sit beside a
+// .pkz), so with no pick yet the rider sees the creator's screen, not the alphabetically first pack.
 std::vector<const animate::Pack*> Choices(int ch, const animate::Config& cfg, const std::string& bike) {
     std::vector<const animate::Pack*> c;
     if (cfg.on[ch]) c.push_back(nullptr);
-    for (const animate::Pack& p : *g_packs)
-        if (p.fits(bike, ch)) c.push_back(&p);
+    for (const bool any : {false, true})
+        for (const animate::Pack& p : *g_packs)
+            if ((p.bike == "*") == any && p.fits(bike, ch)) c.push_back(&p);
     return c;
 }
 

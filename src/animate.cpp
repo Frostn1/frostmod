@@ -31,6 +31,7 @@
 #include "animate_menu.h"
 #include "pluginsdk.h"
 #include "selfupdate.h"
+#include "spectra_hub.h"
 
 namespace {
 
@@ -941,7 +942,9 @@ std::string g_pickBike, g_pick[laptimer::kChannels + 1];   // each screen's pick
 animate::Values g_shown;                                     // this frame's values, for the menu's previews
 animate::Config g_shownCfg;
 std::atomic<bool> g_paintsOn{true};
+std::atomic<double> g_paintSpeed{1};
 bool g_updateOn = true;
+bool g_inHub = false;   // the menu is a tab of Spectra's F11 window, so Home opens nothing of ours
 
 // The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
 // it. A screen with neither is another model's (a helmet, gear): it is left alone.
@@ -1082,13 +1085,14 @@ void Frame() {
     for (const Face& f : g_faces)
         if (f.paint >= 0) onBike[f.paint] = true;
     const bool paintsOn = g_paintsOn;
+    const double paintDt = dt * g_paintSpeed;
     for (size_t i = 0; i < g_paints.size(); ++i) {
         PaintAnim& a = g_paints[i];
         a.fresh = nullptr;
         if (!paintsOn) continue;
         if (a.lottie) {
             if (!onBike[i]) continue;   // each renders on its own thread: a bike's dozen colourways would all run
-            a.lottieDt += dt;
+            a.lottieDt += paintDt;
             const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
             if (ms < a.lottieAt) continue;
             a.lottieAt = ms + 12;
@@ -1098,7 +1102,7 @@ void Frame() {
             continue;
         }
         const double k = a.drive == 1 ? 1 + 1.5 * v.rpm / (std::max)(1.0, double(v.redline)) : a.drive == 2 ? 1 + v.speed / 15.0 : 1.0;
-        a.phase = std::fmod(a.phase + dt * a.fps * k, double(a.frames.size()));
+        a.phase = std::fmod(a.phase + paintDt * a.fps * k, double(a.frames.size()));
     }
 
     static Image canvas;
@@ -1247,30 +1251,16 @@ void SavePlugin(const char* key, bool on) {
     Log("menu: %s = %s", key, on ? "on" : "off");
 }
 
-// The menu (Home): each screen's face with live previews, then animated paints, glow and updates.
-void Panel(int, int height, float scale) {
+// The menu's contents: each screen's face with live previews, then animated paints, glow and updates.
+// own = Animate's panel (Home) with its fonts; else a tab of Spectra's window, in Spectra's ImGui context and fonts.
+void Body(float scale, bool own) {
     using namespace animate_menu;
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float panelW = 440 * scale;
-    // left, middle: Spectra's panel is on the right and the game's and FrostMod's lines are top left
-    ImGui::SetNextWindowPos(ImVec2(20 * scale, height * 0.5f), 0, ImVec2(0, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height - 40 * scale));
-    ImGui::Begin("Animate##animate_menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
-    Glass();
-    ImGui::PushFont(title);
-    ImGui::TextUnformatted("Animate");
-    ImGui::PopFont();
-    const ImVec2 titleAt = ImGui::GetItemRectMin(), titleSize = ImGui::GetItemRectSize();
-    const float versionW = ImGui::CalcTextSize(ANIMATE_VERSION).x;
-    ImGui::SetCursorScreenPos(ImVec2(titleAt.x + ImGui::GetContentRegionAvail().x - versionW,
-                                     titleAt.y + (titleSize.y - ImGui::GetTextLineHeight()) * 0.5f));
-    ImGui::TextDisabled(ANIMATE_VERSION);
     auto group = [&](const char* text) {
         ImGui::Dummy(ImVec2(0, 6 * scale));
-        ImGui::PushFont(heading);
+        if (own) ImGui::PushFont(heading);
         ImGui::TextDisabled("%s", text);
-        ImGui::PopFont();
+        if (own) ImGui::PopFont();
     };
     auto note = [&](const char* text) {
         ImGui::PushTextWrapPos(0);
@@ -1339,16 +1329,70 @@ void Panel(int, int height, float scale) {
     bool paints = g_paintsOn, glow = !g_glowOff;
     if (row("Animated paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
     if (row("Screen glow", &glow)) g_glowOff = !glow;
+    float speed = float(g_paintSpeed.load());
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Paint speed");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+    if (ImGui::SliderFloat("##speed", &speed, 0.25f, 3.0f, "%.2fx")) g_paintSpeed = speed;
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        char v[16];
+        sprintf_s(v, "%.2f", g_paintSpeed.load());
+        WritePrivateProfileStringA("plugin", "speed", v, (g_dir + "animate.ini").c_str());
+        Log("menu: speed = %s", v);
+    }
     group("Updates");
     if (row("Update at game start", &g_updateOn)) SavePlugin("update", g_updateOn);
     ImGui::Dummy(ImVec2(0, 4 * scale));
-    note("Home closes this menu.  ] and [ switch faces, \\ the glow.");
+    note(own ? "Home closes this menu.  ] and [ switch faces, \\ the glow." : "] and [ switch faces, \\ the glow.");
+}
+
+// The menu (Home) on its own: left, middle, as Spectra's panel is on the right and the game's and FrostMod's lines are top left.
+void Panel(int, int height, float scale) {
+    using namespace animate_menu;
+    const float panelW = 440 * scale;
+    ImGui::SetNextWindowPos(ImVec2(20 * scale, height * 0.5f), 0, ImVec2(0, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height - 40 * scale));
+    ImGui::Begin("Animate##animate_menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+    Glass();
+    ImGui::PushFont(title);
+    ImGui::TextUnformatted("Animate");
+    ImGui::PopFont();
+    const ImVec2 titleAt = ImGui::GetItemRectMin(), titleSize = ImGui::GetItemRectSize();
+    const float versionW = ImGui::CalcTextSize(ANIMATE_VERSION).x;
+    ImGui::SetCursorScreenPos(ImVec2(titleAt.x + ImGui::GetContentRegionAvail().x - versionW,
+                                     titleAt.y + (titleSize.y - ImGui::GetTextLineHeight()) * 0.5f));
+    ImGui::TextDisabled(ANIMATE_VERSION);
+    Body(scale, true);
     ImGui::End();
+}
+
+// Spectra's F11 window (spectra_hub.h) draws this in its "Animate" tab, on the render thread.
+void HubTab(const SpectraMenuHost* host) {
+    ImGui::SetAllocatorFunctions(host->alloc, host->free, host->alloc_user);
+    ImGui::SetCurrentContext((ImGuiContext*)host->context);
+    Body(host->scale, false);
+}
+
+// With Spectra's menu in the game, the menu is a tab of its window instead of a panel of our own. Spectra's
+// plugin may start after this one, so it is looked for every 2 s until it is there.
+void JoinHub() {
+    static uint64_t nextTry = 0;
+    if (g_inHub || GetTickCount64() < nextTry) return;
+    nextTry = GetTickCount64() + 2000;
+    HMODULE menu = GetModuleHandleA("spectra_menu.dlo");
+    if (!menu) return;
+    nextTry = UINT64_MAX;   // one try: a refusal (another ImGui release) keeps our own panel
+    const auto add = (SpectraMenuAddTabFn)GetProcAddress(menu, "SpectraMenuAddTab");
+    g_inHub = add && add(IMGUI_VERSION_NUM, "Animate", &HubTab);
+    Log(g_inHub ? "menu: a tab of the Spectra menu (F11)" : "menu: the Spectra menu took no tab, Home opens ours");
 }
 
 BOOL WINAPI hkSwap(HDC dc) {
     Frame();
-    animate_menu::Frame(dc, Panel);
+    JoinHub();
+    if (!g_inHub) animate_menu::Frame(dc, Panel);
     return g_oSwap(dc);
 }
 
@@ -1424,7 +1468,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     Log("animate v" ANIMATE_VERSION " (%s)", g_self.c_str());
     if (DeleteFileA((g_self + ".old").c_str())) Log("update: removed the previous version");
     const animate::Config plugin = animate::Parse(ReadFile(g_dir + "animate.ini"));
-    g_updateOn = plugin.update, g_paintsOn = plugin.paints;
+    g_updateOn = plugin.update, g_paintsOn = plugin.paints, g_paintSpeed = plugin.speed;
     if (!g_updateOn) Log("update: off ([plugin] update = off in animate.ini)");
     else if (HANDLE h = CreateThread(nullptr, 0, Update, nullptr, 0, nullptr)) CloseHandle(h);
     if (!g_paintsOn) Log("animated paints off ([plugin] paints = off in animate.ini): they show their first frame");

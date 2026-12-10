@@ -71,6 +71,10 @@ int main() {
         bad.clear();
         const Config p = Parse("[plugin]\npaints = off\n", &bad);
         CHECK(!p.paints && p.update && bad.empty(), "paints = off read (the menu's switch): %s", bad.c_str());
+        const Config sp = Parse("[plugin]\nspeed = 1.5\n", &bad);
+        CHECK(sp.speed == 1.5 && bad.empty(), "speed = 1.5 read (the menu's slider): %s", bad.c_str());
+        const Config fast = Parse("[plugin]\nspeed = 9\nspeed = x\n", &bad);
+        CHECK(fast.speed == 1 && bad == "speed = 9\nspeed = x\n", "speed out of 0.25..3 or not a number named: %s", bad.c_str());
     }
     // Animate's releases are tagged animate-vX.Y.Z, apart from FrostMod's vX.Y.Z.
     {

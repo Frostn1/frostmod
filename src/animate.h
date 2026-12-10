@@ -49,6 +49,7 @@ struct Config {
     bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
     bool update = true;   // [plugin] update = off: the rider keeps this animate.dlo as it is
     bool paints = true;   // [plugin] paints = off: animated paints stand still on their first frame
+    double speed = 1;     // [plugin] speed = 0.25 to 3: animated paints play this many times as fast
 };
 
 /// Frostn1/animate's latest release tag, "animate-v1.2.3": newer than the running version? Any other
@@ -180,6 +181,12 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
           },
           [&](const std::string& k, const std::string& v, const std::string&) {
               if (chn == kPlugin) {
+                  if (k == "speed") {
+                      char* end = nullptr;
+                      const double x = std::strtod(v.c_str(), &end);
+                      if (end == v.c_str() || *end || !(x >= 0.25 && x <= 3)) return false;
+                      return c.speed = x, true;
+                  }
                   if ((k != "update" && k != "paints") || (v != "on" && v != "off")) return false;
                   (k == "update" ? c.update : c.paints) = v == "on";
                   return true;

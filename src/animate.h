@@ -851,20 +851,20 @@ inline int MatchAround(const std::vector<V3>& eye, size_t a, const Race& r, int 
 /// Which rider each light drawn this frame is on. `eye[k]` is where draw k put the light part, in
 /// the camera's space (the translation of its modelview). The light sits on the fork, so its
 /// matrix carries the rake and the steering: only distances are trusted, and they are the same in
-/// the camera's space as in the world. The light nearest the camera, within `near` (the onboard,
+/// the camera's space as in the world. The light nearest the camera, within `nearMax` (the onboard,
 /// chase and follow cameras ride with one bike), is the anchor:
 ///  - riding, it is our own bike, and every other light goes to the rider whose distance from us
 ///    matches its distance from ours;
 ///  - spectating (our bike not there), every rider is tried as the anchor, and the anchor is the one
 ///    rider under whom more of the other lights find a rider than under any other; a tie names no one.
 /// A light no rider matches, or several do, gets -1.
-inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float near = 7.0f) {
+inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f) {
     std::vector<int> who(eye.size(), -1);
     if (eye.empty()) return who;
     size_t a = 0;
     for (size_t k = 1; k < eye.size(); ++k)
         if (Dist(eye[k], V3{}) < Dist(eye[a], V3{})) a = k;
-    if (Dist(eye[a], V3{}) > near) return who;
+    if (Dist(eye[a], V3{}) > nearMax) return who;
     float err;
     const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
     if (me) {   // riding: is the anchor light ours? It is, unless another rider fits the other lights better

@@ -1658,7 +1658,7 @@ __declspec(dllexport) void RaceTrackPosition(int count, void* array, int elemSiz
         sdk::TrackPositionPrefix t;
         std::memcpy(&t, (const char*)array + size_t(i) * elemSize, sizeof(t));
         const animate::V3 at{t.m_fPosX, t.m_fPosY, t.m_fPosZ};
-        g_race.where.push_back({t.m_iRaceNum, at});
+        g_race.where.push_back({t.m_iRaceNum, at, t.m_fTrackPos});
         if (g_mePosOk && animate::Dist(at, g_mePos) < best) best = animate::Dist(at, g_mePos), me = t.m_iRaceNum;
     }
     if (me >= 0 && me != g_race.me) Log("leader: we are #%d", me);

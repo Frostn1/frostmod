@@ -778,7 +778,7 @@ struct Race {
     int session = -1, state = 0;
     std::vector<int> order;        // race numbers, P1 first
     std::vector<int> gapMs, gapLaps;   // per entry of `order`: behind the leader
-    struct Pos { int num; V3 at; };
+    struct Pos { int num; V3 at; float tp = -1; };   // tp: 0..1 along the centreline, -1 unknown
     std::vector<Pos> where;        // RaceTrackPosition, metres
     int me = -1;                   // our race number: the entry at our telemetry position
     int leader() const { return IsRace(session) && !order.empty() ? order[0] : -1; }
@@ -786,6 +786,11 @@ struct Race {
         for (const Pos& p : where)
             if (p.num == num) return &p.at;
         return nullptr;
+    }
+    float trackPos(int num) const {
+        for (const Pos& p : where)
+            if (p.num == num) return p.tp;
+        return -1;
     }
 };
 
@@ -806,36 +811,80 @@ inline void Standing(const Race& r, Values& v) {
     }
 }
 
-/// Which rider each light drawn this frame is on. `eye[k]` is where draw k put the light part, in
-/// the camera's space (the translation of its modelview). The light sits on the fork, so its
-/// matrix carries the rake and the steering: only distances are trusted, and they are the same
-/// in the camera's space as in the world. Our own bike is the light nearest the camera, within
-/// `ownMax` (the onboard and chase cameras ride with it); every other light goes to the rider
-/// whose distance from us matches its distance from ours. A light no rider matches, or two
-/// match, gets -1. Without our own light in view (a TV camera, the pits) all get -1.
-inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float ownMax = 7.0f) {
-    std::vector<int> who(eye.size(), -1);
-    const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
-    if (!me || eye.empty()) return who;
-    const V3 cam{};
-    size_t own = 0;
-    for (size_t k = 1; k < eye.size(); ++k)
-        if (Dist(eye[k], cam) < Dist(eye[own], cam)) own = k;
-    if (Dist(eye[own], cam) > ownMax) return who;
+/// The lights of `eye` round the anchor light `a`, taken to be rider `anchor`: each other light
+/// goes to the one rider whose distance from the anchor rider matches its distance from the anchor
+/// light (-1 when none or several do). Returns how many found a rider; `err` sums their misses.
+inline int MatchAround(const std::vector<V3>& eye, size_t a, const Race& r, int anchor, std::vector<int>& who, float* err) {
+    const V3* at = r.at(anchor);
+    who.assign(eye.size(), -1);
+    *err = 0;
+    if (!at) return 0;
+    int found = 0;
     for (size_t k = 0; k < eye.size(); ++k) {
-        if (Dist(eye[k], eye[own]) < 0.3f) { who[k] = r.me; continue; }   // our light again (another pass)
-        const float d = Dist(eye[k], eye[own]), tol = (std::max)(1.5f, 0.08f * d);
+        const float d = Dist(eye[k], eye[a]);
+        if (d < 0.3f) { who[k] = anchor; continue; }   // the anchor's light again (another pass)
+        const float tol = (std::max)(1.5f, 0.08f * d);
         int best = -1, hits = 0;
         float bestErr = tol;
         for (const Race::Pos& p : r.where) {
-            if (p.num == r.me) continue;
-            const float err = std::fabs(Dist(p.at, *me) - d);
-            if (err < tol) ++hits;
-            if (err < bestErr) bestErr = err, best = p.num;
+            if (p.num == anchor) continue;
+            const float e = std::fabs(Dist(p.at, *at) - d);
+            if (e < tol) ++hits;
+            if (e < bestErr) bestErr = e, best = p.num;
         }
-        who[k] = hits == 1 ? best : -1;
+        if (hits != 1) continue;
+        // The follow and chase cameras look along the anchor rider's way: a light further down the
+        // view (more -z) is a rider ahead on the track. A rider who is ahead but drawn behind, or the
+        // other way round, costs as much as a miss (a pair of riders is the same distance apart
+        // either way round; this tells them apart).
+        const float tpA = r.trackPos(anchor), tpB = r.trackPos(best);
+        if (tpA >= 0 && tpB >= 0 && std::fabs(eye[k].z - eye[a].z) > 3.0f) {
+            float dt = tpB - tpA;
+            dt -= std::floor(dt + 0.5f);   // round the lap: -0.5..0.5
+            if (std::fabs(dt) > 0.003f && (dt > 0) != (eye[k].z < eye[a].z)) { *err += tol; continue; }
+        }
+        who[k] = best, *err += bestErr, ++found;
     }
-    return who;
+    return found;
+}
+
+/// Which rider each light drawn this frame is on. `eye[k]` is where draw k put the light part, in
+/// the camera's space (the translation of its modelview). The light sits on the fork, so its
+/// matrix carries the rake and the steering: only distances are trusted, and they are the same in
+/// the camera's space as in the world. The light nearest the camera, within `near` (the onboard,
+/// chase and follow cameras ride with one bike), is the anchor:
+///  - riding, it is our own bike, and every other light goes to the rider whose distance from us
+///    matches its distance from ours;
+///  - spectating (our bike not there), every rider is tried as the anchor, and the anchor is the one
+///    rider under whom more of the other lights find a rider than under any other; a tie names no one.
+/// A light no rider matches, or several do, gets -1.
+inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float near = 7.0f) {
+    std::vector<int> who(eye.size(), -1);
+    if (eye.empty()) return who;
+    size_t a = 0;
+    for (size_t k = 1; k < eye.size(); ++k)
+        if (Dist(eye[k], V3{}) < Dist(eye[a], V3{})) a = k;
+    if (Dist(eye[a], V3{}) > near) return who;
+    float err;
+    const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
+    if (me) {   // riding: is the anchor light ours? It is, unless another rider fits the other lights better
+        MatchAround(eye, a, r, r.me, who, &err);
+        bool others = false;
+        for (size_t k = 0; k < eye.size(); ++k) others |= Dist(eye[k], eye[a]) >= 0.3f;
+        if (!others) return who;   // only our light in view
+    }
+    int bestN = 0, bestRider = -1, ties = 0;
+    float bestErr = 1e9f;
+    std::vector<int> w, bestWho(eye.size(), -1);
+    for (const Race::Pos& p : r.where) {
+        const int n = MatchAround(eye, a, r, p.num, w, &err);
+        if (n == 0) continue;
+        if (me && p.num == r.me) err -= 1.0f;   // riding: our own bike wins any close call
+        if (n > bestN || (n == bestN && err < bestErr - 0.5f)) bestN = n, bestErr = err, bestRider = p.num, bestWho = w, ties = 0;
+        else if (n == bestN && std::fabs(err - bestErr) <= 0.5f) ++ties;
+    }
+    if (bestRider < 0 || ties) return me ? std::vector<int>(eye.size(), -1) : who;
+    return bestWho;
 }
 
 /// Which channels another writer is feeding through the game integration's display block, from each

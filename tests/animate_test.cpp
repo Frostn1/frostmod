@@ -412,6 +412,22 @@ int main() {
         who = MatchLights(eye, r);
         CHECK(who[1] == -1, "two riders the same distance away: neither is guessed (%d)", who[1]);
     }
+    // Spectating a bot race (we are in the pits, not drawn): the camera follows #3 from behind.
+    {
+        Race r;
+        r.session = 6, r.me = 41, r.order = {5, 3, 8};
+        r.where = {{41, {500, 0, 500}, 0.0f}, {3, {0, 0, 0}, 0.40f}, {5, {0, 0, 18}, 0.42f}, {8, {0, 0, -30}, 0.37f}};
+        // follow cam 4 m behind #3, looking down -z along the track: #5 is 18 m on, #8 30 m back
+        std::vector<V3> eye = {{0, -1, -4}, {0.5f, -1, -22}, {-0.5f, -1, 26}};
+        std::vector<int> who = MatchLights(eye, r);
+        CHECK(who[0] == 3 && who[1] == 5 && who[2] == 8, "followed rider is the anchor, the others by distance (%d %d %d)", who[0], who[1], who[2]);
+        eye = {{0, -1, -4}, {0.5f, -1, -22}};   // only #3 and #5 in view: 18 m apart either way round
+        who = MatchLights(eye, r);
+        CHECK(who[0] == 3 && who[1] == 5, "a pair is told apart by who is ahead on the track (%d %d)", who[0], who[1]);
+        r.where[2].tp = 0.38f;                    // were #5 behind #3, the light ahead of the camera can't be #5
+        who = MatchLights(eye, r);
+        CHECK(who[1] != 5, "ahead in view but behind on track: not that rider (%d)", who[1]);
+    }
 
     if (g_failures) std::printf("%d failure(s)\n", g_failures);
     else std::printf("animate: all passed\n");

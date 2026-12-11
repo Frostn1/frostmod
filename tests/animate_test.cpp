@@ -335,6 +335,100 @@ int main() {
         CHECK(o == laptimer::TOP_FIRST && which == 1, "the closest paint wins, not the first close enough (got %d)", which);
     }
 
+    // Leader light: the preset, its keys, and the band lit and unlit.
+    {
+        std::string bad;
+        Config c = Parse("[channel5]\npreset = leader\nglow = on\n[channel4]\npreset = leader\npattern = pulse\nwhen = always\naccent1 = FF0000\n", &bad);
+        CHECK(bad.empty(), "leader keys read: %s", bad.c_str());
+        CHECK(c.spec[5].preset == P_LEADER && c.spec[5].width() == 256 && c.spec[5].height() == 64 && c.spec[5].animated(),
+              "leader: a 256 x 64 band, redrawn as it animates");
+        CHECK(!c.spec[5].always && !c.spec[5].patternSet && c.spec[4].always && c.spec[4].pattern == L_PULSE, "when and pattern read");
+        Parse("[channel1]\npreset = leader\nwhen = sometimes\npattern = strobe\n", &bad);
+        CHECK(bad == "when = sometimes\npattern = strobe\n", "a bad when / pattern named: %s", bad.c_str());
+
+        Values v;
+        Image on, off;
+        v.lit = true;
+        Draw(on, c.spec[5], v);
+        v.lit = false;
+        Draw(off, c.spec[5], v);
+        const uint8_t* mid = &on.px[(size_t(32) * 256 + 4) * 4];
+        CHECK(mid[1] > 200 && mid[0] < 140 && mid[2] < 160, "lit: green, as SMX's (%d %d %d)", mid[0], mid[1], mid[2]);
+        CHECK(Mean(on, 0, 64) > 3 * Mean(off, 0, 64), "unlit is dark lens (%.0f vs %.0f)", Mean(on, 0, 64), Mean(off, 0, 64));
+        const uint8_t* dark = &off.px[(size_t(32) * 256 + 4) * 4];
+        CHECK(dark[1] > dark[0] && dark[1] < 60, "unlit keeps a trace of its colour (%d %d %d)", dark[0], dark[1], dark[2]);
+
+        Spec pulse = c.spec[4];
+        v.lit = true, v.t = 0.0;   // pulse: sin at t = 0 is mid-way; at a quarter beat it peaks
+        Image a, b;
+        v.t = 0.25 / 1.2;
+        Draw(a, pulse, v);
+        v.t = 0.75 / 1.2;
+        Draw(b, pulse, v);
+        CHECK(Mean(a, 0, 64) > Mean(b, 0, 64) * 1.4, "pulse: bright at the peak, dim in the trough (%.0f vs %.0f)", Mean(a, 0, 64), Mean(b, 0, 64));
+
+        Spec chase = c.spec[5];
+        chase.pattern = L_CHASE, chase.patternSet = true;
+        v.t = 0.1;
+        Draw(a, chase, v);
+        auto col = [](const Image& im, int x) { return int(im.px[(size_t(32) * im.w + x) * 4 + 1]); };
+        CHECK(col(a, 64) > col(a, 154), "chase: the run is lit, the rest low (%d vs %d)", col(a, 64), col(a, 154));
+    }
+    // The race: our place and gap, and who leads.
+    {
+        Race r;
+        r.session = 6, r.order = {12, 41, 7}, r.gapMs = {0, 1400, 3000}, r.gapLaps = {0, 0, 1}, r.me = 41;
+        Values v;
+        Standing(r, v);
+        CHECK(v.pos == 2 && v.of == 3 && !v.leader && std::fabs(v.gap - 1.4) < 1e-9 && Gap(v) == "+1.4", "P2, 1.4 s down: %s", Gap(v).c_str());
+        CHECK(Value(W_POS, v, false) == "P2/3", "pos widget: %s", Value(W_POS, v, false).c_str());
+        r.order = {41, 12, 7}, r.gapMs = {0, 900, 3000};
+        Standing(r, v);
+        CHECK(v.leader && v.pos == 1 && Gap(v) == "-0.9" && r.leader() == 41, "leading, P2 0.9 s back: %s", Gap(v).c_str());
+        r.me = 7;
+        Standing(r, v);
+        CHECK(Gap(v) == "+1L", "a lap down: %s", Gap(v).c_str());
+        r.session = 1, r.me = 41;
+        Standing(r, v);
+        CHECK(!v.leader && r.leader() < 0, "practice: no leader light, whatever the order");
+    }
+    // Which drawn light is whose. We are #41 at the origin, #12 25 m ahead, #7 60 m back.
+    {
+        Race r;
+        r.session = 6, r.me = 41, r.order = {12, 41, 7};
+        r.where = {{41, {0, 0, 0}}, {12, {0, 1, 25}}, {7, {3, 0, -60}}};
+        // chase cam 4 m behind our bike; the camera looks down -z, so #12 is 29 m out, a bit off-centre
+        std::vector<V3> eye = {{0.2f, -1.0f, -4.0f}, {1.5f, 0.0f, -28.9f}};
+        std::vector<int> who = MatchLights(eye, r);
+        CHECK(who[0] == 41 && who[1] == 12, "own light nearest the camera, the other by its distance (%d %d)", who[0], who[1]);
+        eye = {{1.5f, 0.0f, -28.9f}, {0.2f, -1.0f, -4.0f}, {0.25f, -1.0f, -4.05f}};   // any order; our light twice (two passes)
+        who = MatchLights(eye, r);
+        CHECK(who[0] == 12 && who[1] == 41 && who[2] == 41, "order doesn't matter (%d %d %d)", who[0], who[1], who[2]);
+        eye = {{0, 0, -40}};
+        who = MatchLights(eye, r);
+        CHECK(who[0] == -1, "our own light not in view (a TV camera): nobody is guessed");
+        r.where.push_back({9, {-24, 0, 7}});   // #9 25 m from us too: #12 and #9 can't be told apart by distance
+        eye = {{0.2f, -1.0f, -4.0f}, {1.5f, 0.0f, -28.9f}};
+        who = MatchLights(eye, r);
+        CHECK(who[1] == -1, "two riders the same distance away: neither is guessed (%d)", who[1]);
+    }
+    // Spectating a bot race (we are in the pits, not drawn): the camera follows #3 from behind.
+    {
+        Race r;
+        r.session = 6, r.me = 41, r.order = {5, 3, 8};
+        r.where = {{41, {500, 0, 500}, 0.0f}, {3, {0, 0, 0}, 0.40f}, {5, {0, 0, 18}, 0.42f}, {8, {0, 0, -30}, 0.37f}};
+        // follow cam 4 m behind #3, looking down -z along the track: #5 is 18 m on, #8 30 m back
+        std::vector<V3> eye = {{0, -1, -4}, {0.5f, -1, -22}, {-0.5f, -1, 26}};
+        std::vector<int> who = MatchLights(eye, r);
+        CHECK(who[0] == 3 && who[1] == 5 && who[2] == 8, "followed rider is the anchor, the others by distance (%d %d %d)", who[0], who[1], who[2]);
+        eye = {{0, -1, -4}, {0.5f, -1, -22}};   // only #3 and #5 in view: 18 m apart either way round
+        who = MatchLights(eye, r);
+        CHECK(who[0] == 3 && who[1] == 5, "a pair is told apart by who is ahead on the track (%d %d)", who[0], who[1]);
+        r.where[2].tp = 0.38f;                    // were #5 behind #3, the light ahead of the camera can't be #5
+        who = MatchLights(eye, r);
+        CHECK(who[1] != 5, "ahead in view but behind on track: not that rider (%d)", who[1]);
+    }
+
     if (g_failures) std::printf("%d failure(s)\n", g_failures);
     else std::printf("animate: all passed\n");
     return g_failures ? 1 : 0;

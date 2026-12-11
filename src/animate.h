@@ -24,9 +24,9 @@ namespace animate {
 using laptimer::Image;
 using laptimer::Rgba;
 
-enum Preset { P_WATCH, P_DASH, P_SINGLE, P_RIMS, P_NUMBER, P_LIGHTS };
-enum Pattern { L_CHASE, L_TWINKLE, L_CYCLE, L_ALLON, L_RPM };
-enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK };
+enum Preset { P_WATCH, P_DASH, P_SINGLE, P_RIMS, P_NUMBER, P_LIGHTS, P_LEADER };
+enum Pattern { L_CHASE, L_TWINKLE, L_CYCLE, L_ALLON, L_RPM, L_PULSE };
+enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK, W_POS, W_GAP };
 
 /// One channel's screen, from its [channel<n>] section.
 struct Spec {
@@ -36,12 +36,14 @@ struct Spec {
     bool   mph = false;
     bool   glow = false;         // lit by itself, with a halo round it, in the game's light or not
     Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
-    Pattern pattern = L_CHASE;   // preset = lights only
+    Pattern pattern = L_CHASE;   // preset = lights and leader
+    bool    patternSet = false;  // leader: steady unless the creator names a pattern
+    bool    always = false;      // leader, `when = always`: lit on every bike (to check the part); else on the race leader's only
     std::vector<int> strings;    // bulbs per string, in chase order; empty = one string of every cell
-    bool animated() const { return preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS; }
+    bool animated() const { return preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS || preset == P_LEADER; }
     // lights: the template's own 512 x 256 pixels, so each bulb's cell lands where its UVs are
     int width() const { return preset == P_LIGHTS ? 512 : cw > 0 ? cw : preset == P_WATCH ? 232 : preset == P_NUMBER ? 512 : 256; }
-    int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : 128; }
+    int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : preset == P_LEADER ? 64 : 128; }
 };
 
 struct Config {
@@ -81,8 +83,8 @@ inline std::string Lower(std::string s) {
 }
 
 inline bool ParseWidget(const std::string& v, Widget* w) {
-    static const char* names[] = {"lap", "last", "pb", "avg", "rpm", "speed", "gear", "clock"};
-    for (int i = 0; i < 8; ++i)
+    static const char* names[] = {"lap", "last", "pb", "avg", "rpm", "speed", "gear", "clock", "pos", "gap"};
+    for (int i = 0; i < 10; ++i)
         if (v == names[i]) return *w = Widget(i), true;
     return false;
 }
@@ -96,14 +98,20 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
         else if (v == "rims") s.preset = P_RIMS;
         else if (v == "number") s.preset = P_NUMBER;
         else if (v == "lights") s.preset = P_LIGHTS;
+        else if (v == "leader") s.preset = P_LEADER;
         else return false;
         return true;
     }
     if (k == "pattern") {
-        static const char* names[] = {"chase", "twinkle", "cycle", "allon", "rpm"};
-        for (int i = 0; i < 5; ++i)
-            if (v == names[i]) return s.pattern = Pattern(i), true;
+        static const char* names[] = {"chase", "twinkle", "cycle", "allon", "rpm", "pulse"};
+        if (v == "steady") return s.pattern = L_ALLON, s.patternSet = true;
+        for (int i = 0; i < 6; ++i)
+            if (v == names[i]) return s.pattern = Pattern(i), s.patternSet = true;
         return false;
+    }
+    if (k == "when") {
+        s.always = v == "always";
+        return v == "always" || v == "lead";
     }
     if (k == "strings") {
         bool ok = true;
@@ -199,6 +207,11 @@ struct Values {
     double chase = 0;                                 // lights, rpm pattern: how far the chase has run, in bulbs (faster with revs)
     std::string number;                               // the rider's race number, from the profile
     int    hour = -1, minute = -1;
+    int    pos = 0, of = 0;                           // place in the race classification; 0 = none yet
+    double gap = -1;                                  // seconds behind the leader, or, leading, ahead of P2; -1 = none
+    int    gapLaps = 0;                               // whole laps behind the leader (leading: P2's laps behind us)
+    bool   leader = false;                            // leading a race (race 1 or race 2) right now
+    bool   lit = false;                               // preset = leader: draw the light on (the plugin decides per bike)
 };
 
 /// The average of the valid laps finished this event.
@@ -225,6 +238,15 @@ inline std::string Tenths(double s) {
 inline std::string Gear(int g) { return g <= 0 ? "N" : std::to_string(g); }
 inline std::string Speed(const Values& v, bool mph) {
     return v.speed < 0 ? "-" : std::to_string(int(v.speed * (mph ? 2.23694f : 3.6f) + 0.5f));
+}
+/// "+1.4" behind the leader, "-1.4" ahead of P2 when leading, "+1L" a lap or more down; "-" for none.
+inline std::string Gap(const Values& v) {
+    const char sign = v.leader ? '-' : '+';
+    if (v.gapLaps > 0) return std::string(1, sign) + std::to_string(v.gapLaps) + "L";
+    if (v.gap < 0) return "-";
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%c%.1f", sign, v.gap);
+    return buf;
 }
 inline std::string Clock(const Values& v) {
     if (v.hour < 0) return "--:--";
@@ -269,6 +291,8 @@ inline const char* Label(Widget w, bool mph) {
         case W_SPEED: return mph ? "MPH" : "KMH";
         case W_GEAR: return "GEAR";
         case W_CLOCK: return "TIME";
+        case W_POS: return "POS";
+        case W_GAP: return "GAP";
         default: return "LAP";
     }
 }
@@ -282,6 +306,8 @@ inline std::string Value(Widget w, const Values& v, bool mph) {
         case W_SPEED: return Speed(v, mph);
         case W_GEAR: return Gear(v.gear);
         case W_CLOCK: return Clock(v);
+        case W_POS: return laptimer::Position(v.pos, v.of);
+        case W_GAP: return Gap(v);
         default: return Tenths(v.live);
     }
 }
@@ -470,6 +496,39 @@ inline void Lights(Image& im, const Spec& s, const Values& v) {
         }
 }
 
+// ---- leader: the race leader's light, an LED band like SMX's on the fork tubes under the plate ----
+// The real ones (SuperMotocross, since 2023) are a green band on each fork tube, lit only on the
+// leader's bike, switched by the timing loops. The canvas is the band, u along it: LEDs every 8
+// pixels, brightest along the middle. Unlit it is dark smoked lens with a trace of its colour.
+
+/// How lit the band is at `x` (0..1 along it) at time `t`: steady, pulse, or chase.
+inline double LeaderLevel(const Spec& s, double t, double x) {
+    switch (s.patternSet ? s.pattern : L_ALLON) {
+        case L_PULSE: return 0.45 + 0.55 * (0.5 + 0.5 * std::sin(6.283185307 * 1.2 * t));   // 1.2 beats a second
+        case L_CHASE: {   // a bright run sweeping along the band once a second, the rest glowing low
+            const double d = Frac(x - t), w = 0.3;
+            return d < w ? 0.35 + 0.65 * std::sin(3.14159265 * d / w) : 0.35;
+        }
+        default: return 1.0;
+    }
+}
+
+inline void Leader(Image& im, const Spec& s, const Values& v) {
+    const int W = im.w, H = im.h;
+    const Rgba c = s.accent1, off = Mix(Rgba{16, 16, 18, 255}, c, 0.1);
+    for (int x = 0; x < W; ++x) {
+        const double lv = v.lit ? LeaderLevel(s, v.t, (x + 0.5) / W) : 0;
+        const bool seam = x % 8 == 7;   // between two LEDs
+        for (int y = 0; y < H; ++y) {
+            const double a = (y + 0.5) / H - 0.5, core = std::exp(-(a * a) / (0.18 * 0.18));
+            Rgba p = Mix(off, c, lv * (seam ? 0.55 : 1.0));
+            p = Mix(p, Rgba{255, 255, 255, 255}, lv * core * (seam ? 0.1 : 0.35));   // the diodes burn white-hot at the centre
+            uint8_t* q = &im.px[(size_t(y) * W + x) * 4];
+            q[0] = p.r, q[1] = p.g, q[2] = p.b, q[3] = 255;
+        }
+    }
+}
+
 /// The screen, row 0 = image top, at the spec's canvas size.
 inline void Draw(Image& im, const Spec& s, const Values& v) {
     const int W = s.width(), H = s.height();
@@ -496,6 +555,7 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
         case P_RIMS: Rims(im, s, v); break;
         case P_NUMBER: Number(im, s, v); break;
         case P_LIGHTS: Lights(im, s, v); break;
+        case P_LEADER: Leader(im, s, v); break;
         case P_SINGLE: {  // one widget filling the screen, its name under it
             const int bigH = H * 64 / 100;
             if (s.widget == W_RPM) {
@@ -704,6 +764,78 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
             }
         }
     }
+}
+
+// ---- the race: who leads, and which drawn light is whose ----
+
+inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)
+
+struct V3 { float x = 0, y = 0, z = 0; };
+inline float Dist(V3 a, V3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+
+/// What the game says about the race: the classification in order and where everyone is.
+struct Race {
+    int session = -1, state = 0;
+    std::vector<int> order;        // race numbers, P1 first
+    std::vector<int> gapMs, gapLaps;   // per entry of `order`: behind the leader
+    struct Pos { int num; V3 at; };
+    std::vector<Pos> where;        // RaceTrackPosition, metres
+    int me = -1;                   // our race number: the entry at our telemetry position
+    int leader() const { return IsRace(session) && !order.empty() ? order[0] : -1; }
+    const V3* at(int num) const {
+        for (const Pos& p : where)
+            if (p.num == num) return &p.at;
+        return nullptr;
+    }
+};
+
+/// Our place, the gap, and whether we lead, into `v`.
+inline void Standing(const Race& r, Values& v) {
+    v.pos = v.of = 0, v.gap = -1, v.gapLaps = 0, v.leader = false;
+    if (r.me < 0) return;
+    for (size_t i = 0; i < r.order.size(); ++i) {
+        if (r.order[i] != r.me) continue;
+        v.pos = int(i) + 1, v.of = int(r.order.size());
+        v.leader = i == 0 && IsRace(r.session);
+        const size_t g = i == 0 ? 1 : i;   // leading: how far P2 is behind us
+        if (g < r.order.size() && g < r.gapMs.size()) {
+            v.gapLaps = g < r.gapLaps.size() ? r.gapLaps[g] : 0;
+            v.gap = r.gapMs[g] >= 0 ? r.gapMs[g] / 1000.0 : -1;
+        }
+        return;
+    }
+}
+
+/// Which rider each light drawn this frame is on. `eye[k]` is where draw k put the light part, in
+/// the camera's space (the translation of its modelview). The light sits on the fork, so its
+/// matrix carries the rake and the steering: only distances are trusted, and they are the same
+/// in the camera's space as in the world. Our own bike is the light nearest the camera, within
+/// `ownMax` (the onboard and chase cameras ride with it); every other light goes to the rider
+/// whose distance from us matches its distance from ours. A light no rider matches, or two
+/// match, gets -1. Without our own light in view (a TV camera, the pits) all get -1.
+inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float ownMax = 7.0f) {
+    std::vector<int> who(eye.size(), -1);
+    const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
+    if (!me || eye.empty()) return who;
+    const V3 cam{};
+    size_t own = 0;
+    for (size_t k = 1; k < eye.size(); ++k)
+        if (Dist(eye[k], cam) < Dist(eye[own], cam)) own = k;
+    if (Dist(eye[own], cam) > ownMax) return who;
+    for (size_t k = 0; k < eye.size(); ++k) {
+        if (Dist(eye[k], eye[own]) < 0.3f) { who[k] = r.me; continue; }   // our light again (another pass)
+        const float d = Dist(eye[k], eye[own]), tol = (std::max)(1.5f, 0.08f * d);
+        int best = -1, hits = 0;
+        float bestErr = tol;
+        for (const Race::Pos& p : r.where) {
+            if (p.num == r.me) continue;
+            const float err = std::fabs(Dist(p.at, *me) - d);
+            if (err < tol) ++hits;
+            if (err < bestErr) bestErr = err, best = p.num;
+        }
+        who[k] = hits == 1 ? best : -1;
+    }
+    return who;
 }
 
 /// Which channels another writer is feeding through the game integration's display block, from each

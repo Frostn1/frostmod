@@ -13,6 +13,7 @@
 //   +0x7A860   host copies a rider's lists that were never filled    riderinfoguard=0
 //   +0x255F1F  mipmap level built from a NULL allocation             mipmapguard=0
 //   +0x715F3   event settings read with no event set                 eventcfgguard=0
+//   +0x157080  pkz lookup of a path longer than its stack buffers    pathguard=0
 //
 // No Win32 here, so tests/sessionguards_test.cpp runs anywhere.
 #pragma once
@@ -641,5 +642,108 @@ inline size_t BuildStub(uint8_t* s, uintptr_t stubVa, uint64_t backVa) {
 }
 
 }  // namespace eventcfg
+
+// =====================================================================================
+// +0x157080  -  A PATH TOO LONG FOR THE PKZ LOOKUP (an endless loop, not a crash)
+//
+// 0x1572B0 is the game's file open: `int open(void* out, const char* path)`, 37 callers (track,
+// bike, tyre, paint and sound loads). It strcpy's the path into a 0x220-byte stack buffer
+// (rsp+0x1F0, cookie at rsp+0x410) and tries fopen. When there is no loose file it calls
+// 0x157080, which looks for the file inside a `.pkz` higher up the path:
+//   0x1570C0  strcpy  buf    = path                ; rsp+0x20,  0x110 bytes
+//   loop:     p = strrchr(buf, '/'); *p = 0
+//             sprintf(s240, "%s.pkz", buf)         ; rsp+0x240, 0x110 bytes, cookie at rsp+0x350
+//             sprintf(s130, "%s/%s", name, path + (p - buf) + 1)   ; rsp+0x130, 0x110 bytes
+//             0x159CE0(out, s240, s130)            ; fopen(s240, "rb"); 1 = no such archive
+// None of the three copies has a bound. With a path of 269 characters or more, buf runs into
+// s130, and every pass rewrites s130 with "name/rest", which puts a '/' back into buf: strrchr
+// always finds one and the loop never reaches the root. The game's own code, run offline on the
+// beta21g image with a 300- and a 400-character tyres\oem_mx\... path, made over 3.6 million
+// fopen calls in 5 s and never returned; 120 and 250 characters return 1 ("not found") after
+// 9 and 15. Each pass also writes s240 past the cookie and the return address, so the hang
+// report's stack shows path text where the frames should be (frostmod.log 2026-12-12 21:40:35,
+// "[hang] #4 0x4F505320524F4854" = "THOR SPO" ... "#10 0x7A6B702E786D" = "mx.pkz"). It never
+// returns, so /GS never fires: the game freezes until it is killed.
+//
+// The guard: a detour on 0x1572B0. A path of kMaxPath characters or more gets the answer a
+// missing file gets (out = 0, return 1) without being copied. Nothing that long can be opened
+// from disk anyway (MAX_PATH; mxbikes.exe is not long-path aware), and below 269 the lookup is
+// safe, so kMaxPath = 260 changes nothing a game could rely on.
+//
+// The bytes are the same in beta21f (0x6B032CE7) and beta21g (0x6B09C7BA).
+// =====================================================================================
+namespace pathwalk {
+
+constexpr uintptr_t kRvaOpen   = 0x1572B0;   // int open(void* out, const char* path)
+constexpr uintptr_t kRvaWalk   = 0x157080;   // int walk(void* out, const char* path); 1 = not in any pkz
+constexpr uintptr_t kRvaCall   = 0x1574A2;   // open's only call to walk
+constexpr uintptr_t kRvaNotFound = 0x1573F6; // open's "mov eax, 1" exit
+constexpr size_t    kMaxPath   = 260;        // refuse paths of this many characters or more
+constexpr size_t    kWalkSafe  = 268;        // longest path the walk survives (buffers of 0x110)
+constexpr int       kNotFound  = 1;
+
+// open: four pushes, the frame, the cookie, out -> r12, the 16-byte default, then the strcpy.
+constexpr size_t  kOpenLen = 0x6E;
+constexpr uint8_t kOpen[kOpenLen] = {
+    0x40, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,             // push rbx, r12, r13, r14
+    0x48, 0x81, 0xec, 0x28, 0x04, 0x00, 0x00,                   // sub rsp, 0x428
+    0x48, 0x8b, 0x05, 0xda, 0xb5, 0x23, 0x00,                   // mov rax, [__security_cookie]
+    0x48, 0x33, 0xc4,                                           // xor rax, rsp
+    0x48, 0x89, 0x84, 0x24, 0x10, 0x04, 0x00, 0x00,             // mov [rsp+0x410], rax
+    0x4c, 0x8b, 0xe1,                                           // mov r12, rcx      (out)
+    0x48, 0x8d, 0x8c, 0x24, 0xd8, 0x01, 0x00, 0x00,             // lea rcx, [rsp+0x1D8]
+    0x4c, 0x8d, 0x35, 0x1d, 0x8d, 0xea, 0xff,                   // lea r14, [image base]
+    0x49, 0x8b, 0x86, 0x68, 0x53, 0x32, 0x00,                   // mov rax, [r14+0x325368]
+    0x48, 0x8b, 0xda,                                           // mov rbx, rdx      (path)
+    0x48, 0x89, 0x01,                                           // mov [rcx], rax
+    0x49, 0x8b, 0x86, 0x70, 0x53, 0x32, 0x00,                   // mov rax, [r14+0x325370]
+    0x48, 0x89, 0x41, 0x08,                                     // mov [rcx+8], rax
+    0x48, 0x8d, 0x8c, 0x24, 0xf0, 0x01, 0x00, 0x00,             // lea rcx, [rsp+0x1F0]  (0x220 bytes)
+    0x48, 0x2b, 0xca,                                           // sub rcx, rdx
+    0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, // nop
+    0x0f, 0xb6, 0x02,                                           // movzx eax, byte [rdx]   <- unbounded strcpy
+    0x48, 0xff, 0xc2,                                           // inc rdx
+    0x88, 0x44, 0x0a, 0xff,                                     // mov [rdx+rcx-1], al
+    0x84, 0xc0, 0x75, 0xf2,                                     // test al, al; jne
+};
+// walk: the frame (0x360, cookie at 0x350), the call that normalises the path, and the strcpy
+// into its 0x110-byte buffer at rsp+0x20.
+constexpr size_t  kWalkLen = 0x50;
+constexpr uint8_t kWalk[kWalkLen] = {
+    0x40, 0x53, 0x55, 0x41, 0x54,                               // push rbx, rbp, r12
+    0x48, 0x81, 0xec, 0x60, 0x03, 0x00, 0x00,                   // sub rsp, 0x360
+    0x48, 0x8b, 0x05, 0x0d, 0xb8, 0x23, 0x00,                   // mov rax, [__security_cookie]
+    0x48, 0x33, 0xc4,
+    0x48, 0x89, 0x84, 0x24, 0x50, 0x03, 0x00, 0x00,             // mov [rsp+0x350], rax
+    0x4c, 0x8b, 0xe1, 0x48, 0x8b, 0xca, 0x48, 0x8b, 0xea,       // r12 = out; rcx = rbp = path
+    0xe8, 0x44, 0x41, 0x00, 0x00,                               // call 0x15B1F0
+    0x48, 0x8d, 0x54, 0x24, 0x20,                               // lea rdx, [rsp+0x20]
+    0x48, 0x8b, 0xc8,
+    0x66, 0x66, 0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0f, 0xb6, 0x01, 0x48, 0xff, 0xc2, 0x48, 0xff, 0xc1, 0x88, 0x42, 0xff,   // unbounded strcpy
+    0x84, 0xc0, 0x75, 0xf0,
+};
+// open -> walk, and the check that sends walk's 1 to the not-found exit.
+constexpr size_t  kCallLen = 0x0E;
+constexpr uint8_t kCall[kCallLen] = {
+    0xe8, 0xd9, 0xfb, 0xff, 0xff,                               // call 0x157080
+    0x83, 0xf8, 0x01,                                           // cmp eax, 1
+    0x0f, 0x84, 0x46, 0xff, 0xff, 0xff,                         // je 0x1573F6
+};
+
+/// Length of `path`, but never reads more than `cap` bytes (a path with no terminator in reach
+/// counts as `cap`).
+inline size_t BoundedLen(const char* path, size_t cap) {
+    size_t n = 0;
+    while (n < cap && path[n]) ++n;
+    return n;
+}
+
+/// The detour's question: is this path one the game's lookup must not see?
+inline bool Refuse(const char* path) {
+    return path != nullptr && BoundedLen(path, kMaxPath) >= kMaxPath;
+}
+
+}  // namespace pathwalk
 
 }  // namespace sessionguards

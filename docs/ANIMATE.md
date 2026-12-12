@@ -43,8 +43,10 @@ to DDS.
 ## 3. The config file
 
 `animate.ini` says which channel shows which layout. Put it next to the bike's files
-(`mods\bikes\<your bike>\animate.ini`). For a bike shipped as a `.pkz`, or for gear, put it next
-to the plugin (`plugins\animate.ini`). Animate draws only the channels named here (and those a pack
+(`mods\bikes\<your bike>\animate.ini`). For gear, put it next to the plugin
+(`plugins\animate.ini`). A bike shipped as a `.pkz` has no folder to hold it: ship a pack made for
+the bike instead (see [Shipping](#shipping-a-bike-with-animate)), since every creator's zip would
+overwrite the one `plugins\animate.ini`. Animate draws only the channels named here (and those a pack
 is made for): a screen on another model, such as a helmet or a tablet, is left alone.
 
 ```ini
@@ -105,8 +107,9 @@ plugins\
 ```
 
 **Switching.** In game, `]` shows the next pack and `[` the previous one, on every screen that has
-more than one. The model's own screen from `animate.ini` always comes first. The rider's pick
-is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
+more than one. The model's own screen from `animate.ini` always comes first, then the packs
+whose `bike` names this bike, then the packs for any bike; until the rider picks, the first one
+shows. The rider's pick is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
 runs are picked up within two seconds.
 
 **The menu.** `Home` opens Animate's menu in game, and closes it. It shows each screen's faces as live
@@ -187,11 +190,37 @@ To put it on a bike's bar pad:
 5. **Point the bike at it.** `steer.hrc` names the steer object (`name = wsteer`, or `steera`,
    `steerb`, `steerc` for LODs). Keep the name the converted part has.
 6. **Add `animate.ini`** next to the bike with `[channel6]` and `preset = watch`.
-7. **Ship** the bike folder with `animate.dlo` beside it, and tell riders to copy the `.dlo`
-   into `<MX Bikes>\plugins\`.
+7. **Ship** it: see [Shipping](#shipping-a-bike-with-animate).
 
 In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
 amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
+
+## Shipping a bike with Animate
+
+Ship one zip laid out like the MX Bikes folder, so the rider copies it in once:
+
+```
+mods\bikes\<your bike>\...              the bike (or mods\bikes\<your bike>.pkz)
+plugins\animate.dlo                     the plugin from the Animate release, unchanged
+plugins\animate\packs\<your bike>\      your screen: pack.ini and its PNGs
+```
+
+Put the screen in a pack named after your bike, with `bike` set to the bike's folder name (for a
+`.pkz`, the folder inside it, normally the `.pkz`'s own name). That works for folder and `.pkz` bikes alike, and on your
+bike your pack shows before any-bike packs. A pack with no layers uses a built-in layout:
+
+```ini
+[pack]
+name = My bike's watch
+bike = <your bike>
+channel = 6
+preset = watch
+canvas = 232x256
+```
+
+Don't ship `plugins\animate.ini`: it holds the rider's own settings, and each creator's copy
+would overwrite the last. Another creator's `animate.dlo` in the same place is fine: every copy
+updates itself to the newest release (below).
 
 ## Updates
 

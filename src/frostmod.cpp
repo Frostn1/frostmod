@@ -4940,6 +4940,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     if (!g_hwOn.load()) fprintf(f, "hangwatch=0\n");
     if (!guards::mipmapguard_on.load()) fprintf(f, "mipmapguard=0\n");
     if (!guards::eventcfgguard_on.load()) fprintf(f, "eventcfgguard=0\n");
+    if (!guards::pathguard_on.load()) fprintf(f, "pathguard=0\n");
     if (!guards::lookupguard_on.load()) fprintf(f, "lookupguard=0\n");
     if (!guards::animguard_on.load()) fprintf(f, "animguard=0\n");
     if (!guards::nanrecover_on.load()) fprintf(f, "nanrecover=0\n");
@@ -5007,6 +5008,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "hangwatch=%d", &v) == 1) g_hwOn.store(v != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &v) == 1) guards::mipmapguard_on.store(v != 0);
         else if (sscanf_s(line, "eventcfgguard=%d", &v) == 1) guards::eventcfgguard_on.store(v != 0);
+        else if (sscanf_s(line, "pathguard=%d", &v) == 1) guards::pathguard_on.store(v != 0);
         else if (sscanf_s(line, "lookupguard=%d", &v) == 1) guards::lookupguard_on.store(v != 0);
         else if (sscanf_s(line, "animguard=%d", &v) == 1) guards::animguard_on.store(v != 0);
         // Only kept for the next save: whether the reset went in was decided at load.

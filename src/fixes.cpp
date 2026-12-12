@@ -80,6 +80,7 @@ void ResetConfigDefaults() {
     guards::setupguard_on.store(true);
     guards::mipmapguard_on.store(true);
     guards::eventcfgguard_on.store(true);
+    guards::pathguard_on.store(true);
     guards::lookupguard_on.store(true);
     guards::animguard_on.store(true);
     guards::nanrecover_on.store(true);
@@ -105,6 +106,7 @@ void ReadConfig() {
         else if (sscanf_s(line, "setupguard=%d", &value) == 1) guards::setupguard_on.store(value != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &value) == 1) guards::mipmapguard_on.store(value != 0);
         else if (sscanf_s(line, "eventcfgguard=%d", &value) == 1) guards::eventcfgguard_on.store(value != 0);
+        else if (sscanf_s(line, "pathguard=%d", &value) == 1) guards::pathguard_on.store(value != 0);
         else if (sscanf_s(line, "lookupguard=%d", &value) == 1) guards::lookupguard_on.store(value != 0);
         else if (sscanf_s(line, "animguard=%d", &value) == 1) guards::animguard_on.store(value != 0);
         else if (sscanf_s(line, "nanrecover=%d", &value) == 1) guards::nanrecover_on.store(value != 0);

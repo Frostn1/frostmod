@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -417,6 +418,106 @@ static void TestEventCfg() {
     CHECK(s[n - 14] == 0xff && s[n - 13] == 0x25 && got == back, "jmp back");
 }
 
+// ---- +0x157080: a path too long for the pkz lookup ------------------------------------------
+//
+// WalkModel is +0x157080 transcribed from its disassembly onto a model of its frame (buf at
+// rsp+0x20, s130 at +0x130, s240 at +0x240, the cookie at +0x350, the return address at +0x378).
+// sprintf is msvcrt's: each %s is measured first, then copied forward a byte at a time, so a
+// source that overlaps the destination is read as it is being overwritten. fopen always fails
+// (no archive by these names), which is the "1, keep walking" answer of 0x159CE0.
+struct WalkResult { bool looped; size_t highest; int passes; };
+static WalkResult WalkModel(const char* path) {
+    static uint8_t mem[0x2000];
+    std::memset(mem, 0xCC, sizeof(mem));
+    const size_t plen = std::strlen(path);
+    auto cstrlen = [](size_t at) { size_t n = 0; while (mem[at + n]) ++n; return n; };
+    auto rchr = [&](size_t at) -> long { long r = -1; for (size_t i = at; mem[i]; ++i) if (mem[i] == '/') r = (long)i; return r; };
+    std::memcpy(mem + 0x20, path, plen + 1);                     // 0x1570C0 strcpy
+    WalkResult r{false, 0, 0};
+    long p = rchr(0x20);
+    while (p >= 0) {
+        if (++r.passes > 5000) { r.looped = true; return r; }
+        mem[p] = 0;
+        if (mem[0x20] == 0 || std::strcmp((char*)mem + 0x20, ".") == 0 ||
+            std::strcmp((char*)mem + 0x20, "..") == 0) return r;
+        size_t o = 0x240, n = cstrlen(0x20);                      // sprintf(s240, "%s.pkz", buf)
+        for (size_t i = 0; i < n; ++i) mem[o++] = mem[0x20 + i];
+        for (const char* t = ".pkz"; *t; ++t) mem[o++] = (uint8_t)*t;
+        mem[o] = 0;
+        if (o > r.highest) r.highest = o;
+        const long q = rchr(0x20);
+        const size_t name = q >= 0 ? (size_t)q + 1 : 0x20;
+        size_t rest = (size_t)(p - 0x20) + 1;
+        if (rest > plen) rest = plen;
+        o = 0x130; n = cstrlen(name);                             // sprintf(s130, "%s/%s", name, rest)
+        for (size_t i = 0; i < n; ++i) mem[o++] = mem[name + i];
+        mem[o++] = '/';
+        for (const char* t = path + rest; *t; ++t) mem[o++] = (uint8_t)*t;
+        mem[o] = 0;
+        if (o > r.highest) r.highest = o;
+        p = rchr(0x20);                                           // 0x1571D2
+    }
+    return r;
+}
+
+static void TestPathWalk() {
+    using namespace pathwalk;
+    // The detour's question.
+    char buf[400];
+    std::memset(buf, 'a', sizeof(buf));
+    buf[kMaxPath - 1] = 0;
+    CHECK(!Refuse(buf), "259 characters go to the game");
+    buf[kMaxPath - 1] = 'a'; buf[kMaxPath] = 0;
+    CHECK(Refuse(buf), "260 characters are refused");
+    CHECK(!Refuse(nullptr), "a NULL path is the game's business");
+    static char unterminated[kMaxPath];                          // no NUL anywhere: read at most kMaxPath
+    std::memset(unterminated, 'b', sizeof(unterminated));
+    CHECK(BoundedLen(unterminated, kMaxPath) == kMaxPath && Refuse(unterminated), "bounded read");
+    CHECK(kMaxPath <= kWalkSafe, "refuse before the lookup can loop");
+
+    // The bytes the install insists on say what the header says.
+    CHECK(kOpen[0x0B] == 0x28 && kOpen[0x0C] == 0x04, "open: frame 0x428");
+    CHECK(kOpen[0x4F] == 0xf0 && kOpen[0x50] == 0x01, "open: path buffer at rsp+0x1F0");
+    CHECK(kOpen[0x1D] == 0x10 && kOpen[0x1E] == 0x04, "open: cookie at rsp+0x410 (0x220 bytes of path)");
+    CHECK(kWalk[0x08] == 0x60 && kWalk[0x09] == 0x03 && kWalk[0x1A] == 0x50 && kWalk[0x1B] == 0x03,
+          "walk: frame 0x360, cookie at rsp+0x350");
+    CHECK(kWalk[0x2E] == 0x54 && kWalk[0x30] == 0x20, "walk: lea rdx, [rsp+0x20] (the strcpy target)");
+    CHECK(RipTarget(kCall, kRvaCall, 1, 5) == kRvaWalk, "open calls walk");
+    CHECK(RipTarget(kCall + 8, kRvaCall + 8, 2, 6) == kRvaNotFound, "walk's 1 goes to open's not-found exit");
+
+    // Repro on the model: every length up to kWalkSafe returns, the next one never does.
+    const char* root = "N:/PiBoSo/MX Bikes/mods/tyres/oem_mx/";
+    const char* word = "THOR SPORTMODE R SPORT/";
+    bool safe = true;
+    for (size_t len = 40; len <= kWalkSafe; ++len) {
+        std::string_view r(root);
+        char p[600] = {};
+        std::memcpy(p, root, r.size());
+        for (size_t i = r.size(); i < len; ++i) p[i] = word[(i - r.size()) % 23];
+        const WalkResult w = WalkModel(p);
+        if (w.looped || w.highest >= 0x350) { safe = false; std::printf("  len %zu unsafe\n", len); break; }
+    }
+    CHECK(safe, "the lookup returns, inside its buffers, for every length up to %zu", kWalkSafe);
+    char longp[600] = {};
+    std::memcpy(longp, root, std::strlen(root));
+    for (size_t i = std::strlen(root); i < 300; ++i) longp[i] = word[(i - std::strlen(root)) % 23];
+    const WalkResult w = WalkModel(longp);
+    CHECK(w.looped, "a 300-character tyres path never leaves the lookup");
+    CHECK(w.highest > 0x378, "and writes past the cookie and the return address (0x%zx)", w.highest);
+    CHECK(Refuse(longp), "the guard refuses it before the lookup");
+
+    // The dump-side evidence: OB's hang report, 2026-12-12 21:40:35, frames #4..#10 of the stuck
+    // render thread (frostmod.log). Read as bytes they are the end of the s240 the lookup was
+    // fopen'ing: path text where 0x157080's return address and its caller's frame should be.
+    const uint64_t frames[] = {0x4F505320524F4854ull, 0x205245444F4D5452ull, 0x2F6F532F524F5053ull,
+                               0x73656B694220584Dull, 0x79742F73646F6D2Full, 0x5F6D656F2F736572ull,
+                               0x00007A6B702E786Dull};
+    char text[64] = {};
+    std::memcpy(text, frames, sizeof(frames));
+    CHECK(std::strcmp(text, "THOR SPORTMODER SPOR/So/MX Bikes/mods/tyres/oem_mx.pkz") == 0,
+          "the hang frames are path text: '%s'", text);
+}
+
 int main() {
     TestEventCfg();
     TestBikeList();
@@ -426,6 +527,7 @@ int main() {
     TestRiderInfo();
     TestMipmap();
     TestRates();
+    TestPathWalk();
 #ifdef _WIN32
     TestEventCfgLive();
     TestListBoxLive();

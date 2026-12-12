@@ -941,7 +941,6 @@ std::string g_pickBike, g_pick[laptimer::kChannels + 1];   // each screen's pick
 animate::Values g_shown;                                     // this frame's values, for the menu's previews
 animate::Config g_shownCfg;
 std::atomic<bool> g_paintsOn{true};
-bool g_updateOn = true;
 
 // The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
 // it. A screen with neither is another model's (a helmet, gear): it is left alone.
@@ -1247,102 +1246,118 @@ void SavePlugin(const char* key, bool on) {
     Log("menu: %s = %s", key, on ? "on" : "off");
 }
 
-// The menu (Home): each screen's face with live previews, then animated paints, glow and updates.
-void Panel(int, int height, float scale) {
+// What the menu holds, built from what is animated on this bike and gear: a row of face tiles between [ and ]
+// for each screen it has, the selected face's name under it, then the paint and glow chips when there is a paint
+// or a glow. Updates are a setting, not here: animate.ini's [plugin] update, and the MXB App's settings. It draws
+// into the current ImGui window, so a shared menu (the MXB App's, with Spectra, Tellus and Game integration) can
+// show it as Animate's tab.
+void Contents(float scale) {
     using namespace animate_menu;
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float panelW = 440 * scale;
-    // left, middle: Spectra's panel is on the right and the game's and FrostMod's lines are top left
-    ImGui::SetNextWindowPos(ImVec2(20 * scale, height * 0.5f), 0, ImVec2(0, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(panelW, 0), ImVec2(panelW, height - 40 * scale));
-    ImGui::Begin("Animate##animate_menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
-    Glass();
-    ImGui::PushFont(title);
-    ImGui::TextUnformatted("Animate");
-    ImGui::PopFont();
-    const ImVec2 titleAt = ImGui::GetItemRectMin(), titleSize = ImGui::GetItemRectSize();
-    const float versionW = ImGui::CalcTextSize(ANIMATE_VERSION).x;
-    ImGui::SetCursorScreenPos(ImVec2(titleAt.x + ImGui::GetContentRegionAvail().x - versionW,
-                                     titleAt.y + (titleSize.y - ImGui::GetTextLineHeight()) * 0.5f));
-    ImGui::TextDisabled(ANIMATE_VERSION);
-    auto group = [&](const char* text) {
-        ImGui::Dummy(ImVec2(0, 6 * scale));
-        ImGui::PushFont(heading);
-        ImGui::TextDisabled("%s", text);
-        ImGui::PopFont();
-    };
-    auto note = [&](const char* text) {
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextDisabled("%s", text);
-        ImGui::PopTextWrapPos();
-    };
+    bool paint = false, glows = false;
+    std::vector<int> screens;
+    for (const Face& f : g_faces) {
+        paint |= f.paint >= 0, glows |= f.glow;
+        if (f.paint < 0 && std::find(screens.begin(), screens.end(), f.channel) == screens.end() &&
+            !Choices(f.channel, g_shownCfg, g_pickBike).empty()) screens.push_back(f.channel);
+    }
+    std::sort(screens.begin(), screens.end());
 
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float tile = 64 * scale, gap = 10 * scale, rounding = 10 * scale, pad = 4 * scale, keyW = 40 * scale;
+    const float left = ImGui::GetCursorScreenPos().x;
+    float y = ImGui::GetCursorScreenPos().y, width = 0;
+    struct Line { float y, w; };   // what to centre once the widest line is known
     static uint64_t drawnAt = 0;
     const uint64_t now = GetTickCount64();
     const bool redraw = now - drawnAt >= 50;
     if (redraw) drawnAt = now;
-    std::vector<int> screens;
-    for (int ch = 1; ch <= laptimer::kChannels; ++ch)
-        if (!Choices(ch, g_shownCfg, g_pickBike).empty()) screens.push_back(ch);
-    if (screens.empty()) {
-        group("Watch face");
-        note("No watch faces installed. They go in plugins\\animate\\packs.");
-    }
+
     for (int ch : screens) {
-        char name[32];
-        sprintf_s(name, screens.size() > 1 ? "Screen %d" : "Watch face", ch);
-        group(name);
         const auto c = Choices(ch, g_shownCfg, g_pickBike);
+        const int n = int(c.size());
         int chosen = 0;
-        for (size_t k = 0; k < c.size(); ++k)
-            if (c[k] && c[k]->folder == g_pick[ch]) chosen = int(k);
-        const int cols = (std::min)(int(c.size()), 4);
-        const float tileW = (ImGui::GetContentRegionAvail().x - style.ItemSpacing.x * 3) / 4, tileH = tileW * 256 / 232;
-        const float pad = 5 * scale, rounding = 12 * scale;
-        for (size_t k = 0; k < c.size(); ++k) {
-            if (k % cols) ImGui::SameLine();
-            ImGui::PushID(int(ch * 100 + k));
-            if (ImGui::InvisibleButton("face", ImVec2(tileW, tileH)) && int(k) != chosen) Pick(ch, c[k], int(k), c.size()), chosen = int(k);
-            const bool hovered = ImGui::IsItemHovered();
+        for (int k = 0; k < n; ++k)
+            if (c[k] && c[k]->folder == g_pick[ch]) chosen = k;
+        auto pick = [&](int k) { chosen = (k + n) % n; Pick(ch, c[chosen], chosen, c.size()); };
+        ImGui::PushID(ch);
+        float x = left;
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        if (Keycap("prev", "[", ImVec2(keyW, tile), -1)) pick(chosen - 1);
+        x += keyW + gap;
+        for (int k = 0; k < n; ++k, x += tile + gap) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            ImGui::PushID(k);
+            if (ImGui::InvisibleButton("face", ImVec2(tile, tile)) && k != chosen) pick(k);
+            ImGui::PopID();
+            const bool hovered = ImGui::IsItemHovered(), on = k == chosen;
             const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            if (int(k) == chosen) LitRim(a, b, rounding);
-            else dl->AddRect(a, b, IM_COL32(255, 255, 255, hovered ? 70 : 22), rounding, 0, 1.0f);
-            // the face at its own shape, centred in the tile
+            if (on)   // a soft glow outside the ring
+                for (int i = 3; i >= 1; --i)
+                    dl->AddRect(ImVec2(a.x - i * 2 * scale, a.y - i * 2 * scale), ImVec2(b.x + i * 2 * scale, b.y + i * 2 * scale),
+                                (kGreen & 0x00FFFFFF) | (IM_COL32_A_MASK & IM_COL32(0, 0, 0, 22 * (4 - i))), rounding + i * 2 * scale, 0, 2 * scale);
+            dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 200), rounding);
             const animate::Spec& spec = c[k] ? c[k]->spec : g_shownCfg.spec[ch];
-            const float fit = (std::min)((tileW - pad * 2) / spec.width(), (tileH - pad * 2) / spec.height());
+            const float fit = (std::min)((tile - pad * 2) / spec.width(), (tile - pad * 2) / spec.height());
             const ImVec2 mid((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), half(spec.width() * fit * 0.5f, spec.height() * fit * 0.5f);
             dl->AddImageRounded((ImTextureID)(intptr_t)Preview(ch, c[k], redraw), ImVec2(mid.x - half.x, mid.y - half.y),
-                                ImVec2(mid.x + half.x, mid.y + half.y), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, rounding - pad);
+                                ImVec2(mid.x + half.x, mid.y + half.y), ImVec2(0, 0), ImVec2(1, 1),
+                                on || hovered ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 153), rounding - pad);
+            if (on) dl->AddRect(a, b, kGreen, rounding, 0, 2 * scale);
             if (hovered) ImGui::SetTooltip("%s", c[k] ? c[k]->name.c_str() : "The model's own screen");
-            ImGui::PopID();
         }
-        const animate::Pack* p = c[chosen];
-        ImGui::TextUnformatted(p ? p->name.c_str() : "The model's own screen");
-        if (p && !p->author.empty()) ImGui::SameLine(), ImGui::TextDisabled("by %s", p->author.c_str());
-        bool shown = false;
-        for (const Face& f : g_faces) shown |= f.channel == ch && f.paint < 0;
-        if (!shown) note("This bike has no screen for it. The face shows on a bike or gear that has one.");
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        if (Keycap("next", "]", ImVec2(keyW, tile), 1)) pick(chosen + 1);
+        width = (std::max)(width, x + keyW - left);
+        const char* name = c[chosen] ? c[chosen]->name.c_str() : "The model's own screen";
+        y += tile + gap;
+        ImGui::SetCursorScreenPos(ImVec2(left + (x + keyW - left - ImGui::CalcTextSize(name).x) * 0.5f, y));
+        ImGui::TextUnformatted(name);
+        y += ImGui::GetTextLineHeight() + gap * 1.4f;
+        ImGui::PopID();
     }
 
-    auto row = [&](const char* label, bool* v) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(label);
-        ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFrameHeight());
-        ImGui::PushID(label);
-        const bool changed = Switch("##on", v);
-        ImGui::PopID();
-        return changed;
-    };
-    group("Paints");
-    bool paints = g_paintsOn, glow = !g_glowOff;
-    if (row("Animated paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
-    if (row("Screen glow", &glow)) g_glowOff = !glow;
-    group("Updates");
-    if (row("Update at game start", &g_updateOn)) SavePlugin("update", g_updateOn);
-    ImGui::Dummy(ImVec2(0, 4 * scale));
-    note("Home closes this menu.  ] and [ switch faces, \\ the glow.");
+    if (paint || glows) {
+        const float chipsW = (paint ? ImGui::CalcTextSize("Paints").x : 0) + (glows ? ImGui::CalcTextSize("Glow").x : 0) +
+                             ImGui::GetStyle().FramePadding.x * 4 * (paint + glows) + (paint && glows ? gap : 0);
+        width = (std::max)(width, chipsW);
+        float x = left + (width - chipsW) * 0.5f;
+        bool paints = g_paintsOn, glow = !g_glowOff;
+        if (paint) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            if (Chip("Paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
+            x = ImGui::GetItemRectMax().x + gap;
+        }
+        if (glows) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            if (Chip("Glow", &glow)) g_glowOff = !glow;
+        }
+        y = ImGui::GetItemRectMax().y;
+    }
+    if (screens.empty() && !paint && !glows) {
+        ImGui::SetCursorScreenPos(ImVec2(left, y));
+        ImGui::TextDisabled("Nothing animated on this bike");
+        width = ImGui::GetItemRectSize().x;
+        y = ImGui::GetItemRectMax().y;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(left, y));
+    ImGui::Dummy(ImVec2(width, 0));
+}
+
+// Animate on its own (Home): the contents in one card, centred, its bottom 6% above the screen's so it clears the
+// HUD. Spectra's menu (F11) is a column down the right edge, 560 wide at 1080p: the card stays clear of it.
+void Panel(int width, int height, float scale) {
+    ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.94f), 0, ImVec2(0.5f, 1));
+    ImGui::Begin("Animate##animate_menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar);
+    // the close hint, small and faint in the card's top right corner, on a line of its own above the contents
+    const float h = 24 * scale;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h));
+    Contents(scale);
+    // placed from the contents' right edge, not the window's: the window sizes itself to what is in it
+    const float right = ImGui::GetItemRectMax().x;
+    ImGui::SetCursorScreenPos(ImVec2(right - ImGui::CalcTextSize("Home").x - h * 0.5f, at.y));
+    if (animate_menu::Keycap("close", "Home", ImVec2(0, h), 0, true)) animate_menu::Close();
     ImGui::End();
 }
 
@@ -1424,8 +1439,8 @@ __declspec(dllexport) int Startup(char* savePath) {
     Log("animate v" ANIMATE_VERSION " (%s)", g_self.c_str());
     if (DeleteFileA((g_self + ".old").c_str())) Log("update: removed the previous version");
     const animate::Config plugin = animate::Parse(ReadFile(g_dir + "animate.ini"));
-    g_updateOn = plugin.update, g_paintsOn = plugin.paints;
-    if (!g_updateOn) Log("update: off ([plugin] update = off in animate.ini)");
+    g_paintsOn = plugin.paints;
+    if (!plugin.update) Log("update: off ([plugin] update = off in animate.ini)");
     else if (HANDLE h = CreateThread(nullptr, 0, Update, nullptr, 0, nullptr)) CloseHandle(h);
     if (!g_paintsOn) Log("animated paints off ([plugin] paints = off in animate.ini): they show their first frame");
     LoadPaints();

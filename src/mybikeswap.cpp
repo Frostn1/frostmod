@@ -5,8 +5,10 @@
 //     [swaps]
 //     MX1OEM_2023_Honda_CRF450R = Tierra Honda
 // At Startup each line becomes a bike-list entry <save>\mods\bikes\MyBikeSwap_<hash>: the game's
-// own 250xf base files from bikes.pkz plus the swap's files. The bike scan comes after plugin
-// Startup, so the entry lists in the same launch. While the game builds the own rider's bike gfx,
+// own 250xf base files from bikes.pkz plus the swap's files. The game scans the bike list before
+// plugin Startup, so a new entry lists from the next launch; an entry already listed is rebuilt in
+// place (the game reads its files only when it loads the gfx). An entry whose line is gone is
+// removed at Shutdown, never while the game still lists it. While the game builds the own rider's bike gfx,
 // the hooks hand it that entry's index instead of the real bike's. The vehicle record's bike
 // folder (+0x30), which physics and the server read, is never written.
 // Map: mxbapp-private mxbikes/game/rider_gfx.c; RVAs in offsets.h (beta21f/21g).
@@ -144,12 +146,17 @@ bool Build(mz_zip_archive& pkz, const std::string& dir, const std::string& name,
     return WriteText(dir + "\\" + name + ".ini", out) && WriteText(dir + "\\" + kMarker, bike + "\n" + folder + "\n");
 }
 
+std::string g_bikes;
+
+bool Ours(const std::string& d) {
+    return !_strnicmp(d.c_str(), kPrefix, strlen(kPrefix)) &&
+           GetFileAttributesA((g_bikes + "\\" + d + "\\" + kMarker).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 void Prepare(const std::string& save, const std::string& gameDir, const std::string& iniPath) {
-    const std::string bikes = save + "mods\\bikes", swaps = save + "My Bike Swap";
-    for (const std::string& d : List(bikes, true))
-        if (!_strnicmp(d.c_str(), kPrefix, strlen(kPrefix)) &&
-            GetFileAttributesA((bikes + "\\" + d + "\\" + kMarker).c_str()) != INVALID_FILE_ATTRIBUTES)
-            Remove(bikes + "\\" + d);
+    g_bikes = save + "mods\\bikes";
+    const std::string& bikes = g_bikes;
+    const std::string swaps = save + "My Bike Swap";
 
     char section[8192] = {0};
     GetPrivateProfileSectionA("swaps", section, sizeof(section), iniPath.c_str());
@@ -175,6 +182,7 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         char name[32];
         sprintf_s(name, "%s%08x", kPrefix, h);
         const std::string dir = bikes + "\\" + name;
+        if (Ours(name)) Remove(dir);
         if (IsDir(dir)) {
             Log("%s: %s exists and is not ours, that bike stays stock", bike.c_str(), dir.c_str());
             continue;
@@ -328,12 +336,17 @@ __declspec(dllexport) int Startup(char* savePath) {
 }
 __declspec(dllexport) void Shutdown() {
     MH_DisableHook(MH_ALL_HOOKS);
+    for (const std::string& d : List(g_bikes, true)) {
+        bool wanted = false;
+        for (const Swap& s : g_swaps) wanted |= !_stricmp(s.entry.c_str(), d.c_str());
+        if (!wanted && Ours(d)) Remove(g_bikes + "\\" + d), Log("removed %s: its line is gone", d.c_str());
+    }
     if (g_log) fclose(g_log), g_log = nullptr;
 }
 __declspec(dllexport) void EventInit(void*, int) {
     for (const Swap& s : g_swaps)
         Log("%s: '%s' is %s", s.bike.c_str(), s.folder.c_str(),
-            BikeIndexOf(s.entry.c_str()) >= 0 ? "in the bike list" : "NOT in the bike list: that bike stays stock");
+            BikeIndexOf(s.entry.c_str()) >= 0 ? "in the bike list" : "set up now, it shows from the next game start");
 }
 __declspec(dllexport) void EventDeinit() {}
 __declspec(dllexport) void RunInit(void*, int) {}

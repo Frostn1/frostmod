@@ -663,6 +663,9 @@ constexpr uintptr_t RVA_PAINT_COUNT   = 0x109DE88; // int32 paints count
 constexpr int       PAINT_STRIDE      = 0x18C;     // +0x00 bike index, +0x04 name
 constexpr int       PAINT_BIKE        = 0x00;
 constexpr int       PAINT_NAME        = 0x04;
+constexpr int       PAINT_LABEL       = 0x24, PAINT_LABEL_LEN = 100;   // what the paint picker shows
+constexpr uintptr_t RVA_PAINT_CAP     = 0xF3DC40;  // int32 rows allocated; the loader doubles it
+constexpr uintptr_t RVA_REALLOC       = 0x15B400;  // void*(void*, int bytes) on the game's heap (21e 0x15B510)
 // Vehicle records: one per remote rider, filled by vehicle create 0x5CAE0.
 constexpr uintptr_t RVA_VEHICLES      = 0xF4EE20;
 constexpr int       VEHICLE_MAX       = 50;

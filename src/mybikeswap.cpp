@@ -316,9 +316,13 @@ void Rescan() {
 // Lists the swap's paints in the real bike's picker, so the player picks one like any other paint. The
 // table is the game's own heap block: it grows through the game's realloc, as its loader does.
 void AddPaints() {
-    static const uint8_t code[] = {0x89,0x54,0x24,0x10,0x48,0x89,0x4C,0x24,0x08,0x48,0x83,0xEC,0x28};
-    const auto grow = (void* (__fastcall*)(void*, int))(g_base + mxb::RVA_REALLOC);
-    if (memcmp((const void*)grow, code, sizeof(code))) return Log("the paint list is not beta21f/21g's: not extended");
+    static const uint8_t site[] = {0x69,0xD2,0x8C,0x01,0x00,0x00,0x48,0x8B,0xCE,0xE8};   // rows * 0x18C; call realloc
+    void* (__fastcall* grow)(void*, int) = nullptr;
+    const uint8_t* loader = (const uint8_t*)(g_base + mxb::RVA_PAINTS_LOADER);
+    for (int i = 0; i < 0x600 && !grow; ++i)
+        if (!memcmp(loader + i, site, sizeof(site)))
+            grow = (decltype(grow))(loader + i + sizeof(site) + 4 + *(const int*)(loader + i + sizeof(site)));
+    if (!grow) return Log("the paint list is not beta21f/21g's: not extended");
     uintptr_t& tab = *(uintptr_t*)(g_base + mxb::RVA_PAINT_TABLE);
     int& count = *(int*)(g_base + mxb::RVA_PAINT_COUNT);
     int& cap = *(int*)(g_base + mxb::RVA_PAINT_CAP);

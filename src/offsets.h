@@ -653,6 +653,9 @@ constexpr uintptr_t RVA_PAINT_APPLY   = 0x4DB40;   // (int bike_idx, char* name,
 constexpr uintptr_t RVA_BIKE_BUILD = 0x4D7B0; // (void* gfxBlock, int bikeIdx, ...), 19 args
 constexpr uintptr_t RVA_BIKE_BUILD_DEFERRED = 0x44F10; // (void* block, int bikeIdx, ...), 21 args
 constexpr uintptr_t RVA_BIKE_PAINT_LOOKUP = 0x454B0; // stand clone: (block, bikeIdx, paint, out)
+// beta21e 0x4CA20: memset the block, then 0x4A700 clones the bike objects from bikeIdx's
+// templates. The mesh comes from here, not from 0x4D7B0 (which only paints).
+constexpr uintptr_t RVA_BIKE_TEMPLATE_COPY = 0x4C910; // (void* gfxBlock, int bikeIdx, int tyre, ...)
 constexpr uintptr_t RVA_BIKE_GFX_LOAD = 0x48060; // int(bikeIdx, mode), skipped if entry+0x5D0 != 0
 constexpr int       BIKE_GFX_STATE = 0x5D0; // int in bike entry: 0 = gfx not loaded
 constexpr uintptr_t RVA_PAINT_TABLE   = 0xF4EDF8;  // qword: pointer to the paints table

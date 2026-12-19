@@ -267,14 +267,22 @@ FetchContent_Declare(
     URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
 )
 FetchContent_Populate(miniz)
+FetchContent_Declare(
+    monocypher
+    URL      https://monocypher.org/download/monocypher-4.0.2.tar.gz
+    URL_HASH SHA256=38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c
+)
+FetchContent_Populate(monocypher)
+set(MONOCYPHER_SRC "${monocypher_SOURCE_DIR}/src/monocypher.c" "${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c")
+set(MONOCYPHER_INC "${monocypher_SOURCE_DIR}/src" "${monocypher_SOURCE_DIR}/src/optional")
 enable_language(C)   # miniz.c is C (tentative definitions)
 frostmod_version_rc(MYBIKESWAP_DLL_RC VFT_DLL "mybikeswap.dlo" "My Bike Swap - your modelswap on your bike only, for MX Bikes")
-add_library(mybikeswap SHARED src/mybikeswap.cpp "${miniz_SOURCE_DIR}/miniz.c"
+add_library(mybikeswap SHARED src/mybikeswap.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${MYBIKESWAP_DLL_RC})
 set_property(TARGET mybikeswap PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-target_include_directories(mybikeswap PRIVATE "${minhook_SOURCE_DIR}/include" "${miniz_SOURCE_DIR}")
+target_include_directories(mybikeswap PRIVATE "${minhook_SOURCE_DIR}/include" "${miniz_SOURCE_DIR}" ${MONOCYPHER_INC})
 target_compile_definitions(mybikeswap PRIVATE MYBIKESWAP_VERSION="${MYBIKESWAP_VERSION}"
     MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_TIME)
 set_target_properties(mybikeswap PROPERTIES OUTPUT_NAME "mybikeswap" PREFIX "")
@@ -285,6 +293,9 @@ set_target_properties(mybikeswap PROPERTIES OUTPUT_NAME "mybikeswap" PREFIX "")
 # every other target here it builds and runs anywhere, which makes it the only
 # part of FrostMod that CI can actually execute rather than just compile.
 enable_testing()
+add_executable(mybikeswap_licence_test tests/mybikeswap_licence_test.cpp ${MONOCYPHER_SRC})
+target_include_directories(mybikeswap_licence_test PRIVATE ${MONOCYPHER_INC})
+add_test(NAME mybikeswap_licence COMMAND mybikeswap_licence_test)
 add_executable(offsets_test tests/offsets_test.cpp)
 add_test(NAME offsets COMMAND offsets_test)
 add_executable(aob_test tests/aob_test.cpp)

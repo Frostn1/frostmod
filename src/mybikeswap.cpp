@@ -11,6 +11,8 @@
 // removed at Shutdown, never while the game still lists it. While the game builds the own rider's bike gfx,
 // the hooks hand it that entry's index instead of the real bike's. The vehicle record's bike
 // folder (+0x30), which physics and the server read, is never written.
+// Runs only with mybikeswap.lic beside it: a Frost Models store licence for the Steam account the game is
+// signed into (src/mybikeswap_licence.h). No licence, or another account's, and nothing is set up.
 // Map: mxbapp-private mxbikes/game/rider_gfx.c; RVAs in offsets.h (beta21f/21g).
 #include <windows.h>
 #include <cstdarg>
@@ -23,9 +25,15 @@
 
 #include "MinHook.h"
 #include "miniz.h"
+#include "mybikeswap_licence.h"
 #include "offsets.h"
 
 namespace {
+
+// The Frost Models store's licence signing key (LICENCE_SIGNING_KEY on the platform).
+constexpr uint8_t kLicenceKey[32] = {0xad, 0x4d, 0x04, 0x77, 0xf7, 0xab, 0x5e, 0x95, 0x84, 0x09, 0x9d,
+                                     0x72, 0xbe, 0xfd, 0xf6, 0x5d, 0xf7, 0x33, 0x61, 0x18, 0x0b, 0x8c,
+                                     0x12, 0x54, 0x3d, 0xb9, 0x89, 0xc5, 0x63, 0x69, 0x14, 0x7d};
 
 constexpr const char* kPrefix = "MyBikeSwap_";
 constexpr const char* kMarker = "mybikeswap.txt";
@@ -307,6 +315,46 @@ bool Install() {
     return true;
 }
 
+// The account the game itself is signed into, through its own steam_api64.dll (flat API, SteamUser019).
+// 0 when the game runs without Steam.
+uint64_t SteamId() {
+    const HMODULE s = GetModuleHandleA("steam_api64.dll");
+    if (!s) return 0;
+    const auto client = (void* (*)())GetProcAddress(s, "SteamClient");
+    const auto user = (int (*)())GetProcAddress(s, "SteamAPI_GetHSteamUser");
+    const auto pipe = (int (*)())GetProcAddress(s, "SteamAPI_GetHSteamPipe");
+    const auto getUser = (void* (*)(void*, int, int, const char*))GetProcAddress(s, "SteamAPI_ISteamClient_GetISteamUser");
+    const auto getId = (uint64_t (*)(void*))GetProcAddress(s, "SteamAPI_ISteamUser_GetSteamID");
+    if (!client || !user || !pipe || !getUser || !getId) return 0;
+    void* c = client();
+    void* u = c ? getUser(c, user(), pipe(), "SteamUser019") : nullptr;
+    return u ? getId(u) : 0;
+}
+
+bool Licensed(const std::string& path) {
+    std::string file;
+    if (FILE* f = _fsopen(path.c_str(), "rb", _SH_DENYNO)) {
+        char b[512];
+        for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) file.append(b, n);
+        fclose(f);
+    } else {
+        Log("no mybikeswap.lic beside the plugin: every bike stays stock");
+        return false;
+    }
+    const uint64_t id = SteamId();
+    if (!id) {
+        Log("Steam is not signed in: every bike stays stock");
+        return false;
+    }
+    Log("Steam account %llu", (unsigned long long)id);
+    if (const char* why = mybikeswap::LicenceProblem(file, kLicenceKey, id)) {
+        Log("%s: every bike stays stock", why);
+        return false;
+    }
+    Log("licensed to this Steam account");
+    return true;
+}
+
 }  // namespace
 
 extern "C" {
@@ -329,6 +377,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     g_log = _fsopen((dir + "mybikeswap.log").c_str(), "w", _SH_DENYWR);
     g_base = (uintptr_t)GetModuleHandleA(nullptr);
     Log("My Bike Swap " MYBIKESWAP_VERSION ", %d bikes listed so far", *(const int*)(g_base + mxb::RVA_BIKE_COUNT));
+    if (!Licensed(dir + "mybikeswap.lic")) return 0;
     Prepare(save, game, dir + "mybikeswap.ini");
     if (g_swaps.empty()) Log("no swap set up in mybikeswap.ini: every bike stays stock");
     else if (Install()) Log("on: your own bike draws its swap, everyone else sees stock");
@@ -336,7 +385,7 @@ __declspec(dllexport) int Startup(char* savePath) {
 }
 __declspec(dllexport) void Shutdown() {
     MH_DisableHook(MH_ALL_HOOKS);
-    for (const std::string& d : List(g_bikes, true)) {
+    for (const std::string& d : g_bikes.empty() ? std::vector<std::string>() : List(g_bikes, true)) {
         bool wanted = false;
         for (const Swap& s : g_swaps) wanted |= !_stricmp(s.entry.c_str(), d.c_str());
         if (!wanted && Ours(d)) Remove(g_bikes + "\\" + d), Log("removed %s: its line is gone", d.c_str());

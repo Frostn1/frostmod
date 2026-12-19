@@ -156,9 +156,9 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
     mz_zip_archive pkz{};
     bool open = false;
     for (const char* line = section; *line; line += strlen(line) + 1) {
-        const std::string text = line;
+        const std::string text = Trim(line);
         const size_t eq = text.find('=');
-        if (eq == std::string::npos) continue;
+        if (eq == std::string::npos || text[0] == ';' || text[0] == '#') continue;
         const std::string bike = Trim(text.substr(0, eq)), folder = Trim(text.substr(eq + 1));
         if (bike.empty() || folder.empty()) continue;
         const std::string swapDir = swaps + "\\" + folder;

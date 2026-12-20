@@ -932,23 +932,29 @@ std::string ViewPath(int k, bool shadow) {
 }
 
 // Reads the roster from this thread: a slot the game rewrites under us reads as garbage or faults, both harmless here.
-bool RosterGuids(std::vector<std::string>* out) {
+// SEH only (no C++ objects beside __try): the GUIDs as 18 hex digits each, how many.
+int RosterHex(char (*out)[19]) {
+    int n = 0;
     __try {
         for (int k = 0; k < mxb::ROSTER_MAX; ++k) {
             const uintptr_t slot = g_base + mxb::RVA_ROSTER + (uintptr_t)k * mxb::ROSTER_STRIDE;
             if (*(const int*)slot < 1) continue;
-            char hex[19];
             for (int b = 0; b < 9; ++b) {
                 const uint8_t v = *(const uint8_t*)(slot + mxb::ROSTER_GUID + 8 - b);
-                hex[2 * b] = "0123456789ABCDEF"[v >> 4], hex[2 * b + 1] = "0123456789ABCDEF"[v & 15];
+                out[n][2 * b] = "0123456789ABCDEF"[v >> 4], out[n][2 * b + 1] = "0123456789ABCDEF"[v & 15];
             }
-            hex[18] = 0;
-            out->push_back(hex);
+            out[n++][18] = 0;
         }
-        return true;
+        return n;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        return -1;
     }
+}
+bool RosterGuids(std::vector<std::string>* out) {
+    static char hex[mxb::ROSTER_MAX][19];
+    const int n = RosterHex(hex);
+    for (int i = 0; i < n; ++i) out->push_back(hex[i]);
+    return n >= 0;
 }
 
 // Hands one offer's files to the mxbsecure plugin, into a free slot. Each file is fetched into memory and freed as

@@ -5,7 +5,9 @@
 #include <backends/imgui_impl_win32.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
+#include <string>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -17,6 +19,9 @@ ImFont* heading = nullptr;
 
 namespace {
 
+ImFont* g_small = nullptr;      // names under tiles
+ImFont* g_cardHead = nullptr;   // a notice, read from across the room
+ImFont* g_cardText = nullptr;
 HWND g_window = nullptr;
 HHOOK g_hook = nullptr;
 bool g_imgui = false, g_keyWas = false;
@@ -101,6 +106,12 @@ void Fonts(float scale) {
     if (!io.FontDefault) io.FontDefault = io.Fonts->AddFontDefault();
     if (!heading) heading = io.FontDefault;
     if (!title) title = heading;
+    g_small = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 14 * scale, nullptr, ranges);
+    g_cardHead = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 20 * scale, nullptr, ranges);
+    g_cardText = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 20 * scale, nullptr, ranges);
+    if (!g_small) g_small = io.FontDefault;
+    if (!g_cardHead) g_cardHead = title;
+    if (!g_cardText) g_cardText = io.FontDefault;
     if (g_imgui) ImGui_ImplOpenGL3_DestroyFontsTexture();   // NewFrame re-uploads it inside Draw
     g_scale = scale;
 }
@@ -158,7 +169,7 @@ void Init(HWND hwnd, int height) {
     p_bindBuffer = reinterpret_cast<BindFn>(wglGetProcAddress("glBindBuffer"));
 }
 
-void Draw(int width, int height, void (*panel)(int, int, float)) {
+void Draw(int width, int height, Drawn panel, Drawn notice) {
     constexpr GLenum kDrawFramebuffer = 0x8CA9, kDrawFramebufferBinding = 0x8CA6;
     constexpr GLenum kUnpackBuffer = 0x88EC, kUnpackBufferBinding = 0x88EF;
     // With show_HUD=0 the game starts no 2D pass, so Spectra may apply its post effects in its own SwapBuffers
@@ -178,7 +189,8 @@ void Draw(int width, int height, void (*panel)(int, int, float)) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_SKIP_ROWS, 0); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0); glPixelStorei(GL_UNPACK_SWAP_BYTES, 0);
     ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
-    panel(width, height, g_scale);
+    if (panel) panel(width, height, g_scale);
+    if (notice) notice(width, height, g_scale);
     glBindTexture(GL_TEXTURE_2D, (GLuint)texture);   // the panel's preview uploads bind theirs
     ImGui::Render(); ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glPopClientAttrib();
@@ -188,7 +200,7 @@ void Draw(int width, int height, void (*panel)(int, int, float)) {
 
 }  // namespace
 
-void Frame(HDC dc, void (*panel)(int, int, float)) {
+void Frame(HDC dc, Drawn panel, Drawn notice) {
     HWND hwnd = WindowFromDC(dc);
     RECT rc{};
     if (!hwnd || !GetClientRect(hwnd, &rc)) return;
@@ -201,7 +213,7 @@ void Frame(HDC dc, void (*panel)(int, int, float)) {
     const bool down = (GetAsyncKeyState(kKey) & 0x8000) != 0;
     if (down && !g_keyWas && GetForegroundWindow() == hwnd) Toggle();
     g_keyWas = down;
-    if (open) Draw(width, height, panel);
+    if (open || notice) Draw(width, height, open ? panel : nullptr, notice);
 }
 
 void Shutdown() {
@@ -231,6 +243,61 @@ void LitRim(ImVec2 a, ImVec2 b, float rounding) {
     const int first = dl->VtxBuffer.Size;
     dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), rounding, 0, 1.0f);
     Paint(dl, first, a.x, b.x, 0.9f);
+}
+
+float ButtonWidth(const char* text, float scale) { return ImGui::CalcTextSize(text).x + 32 * scale; }
+
+bool Button(const char* text, bool main, float scale) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(16 * scale, 6 * scale));
+    ImGui::PushStyleColor(ImGuiCol_Button, main ? IM_COL32(240, 241, 247, 255) : IM_COL32(255, 255, 255, 18));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, main ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 255, 255, 32));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, main ? IM_COL32(214, 216, 226, 255) : IM_COL32(255, 255, 255, 44));
+    ImGui::PushStyleColor(ImGuiCol_Text, main ? IM_COL32(12, 12, 20, 255) : IM_COL32(240, 241, 247, 255));
+    const bool pressed = ImGui::Button(text);
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
+    return pressed;
+}
+
+void SmallName(const char* text, ImVec2 at, float width, bool lit, float scale) {
+    const float px = 14 * scale;
+    auto w = [&](const std::string& s) { return g_small->CalcTextSizeA(px, FLT_MAX, 0, s.c_str()).x; };
+    std::string s = text;
+    if (w(s) > width) {
+        while (!s.empty() && w(s + "...") > width) s.pop_back();
+        s += "...";
+    }
+    ImGui::GetWindowDrawList()->AddText(g_small, px, ImVec2(at.x + (width - w(s)) * 0.5f, at.y),
+                                        lit ? IM_COL32(240, 241, 247, 255) : IM_COL32(143, 148, 171, 255), s.c_str());
+}
+
+void Card(int width, float scale, const char* head, const char* text, bool bad) {
+    const float w = 520 * scale;
+    ImGui::SetNextWindowPos(ImVec2(width - 48 * scale, 48 * scale), 0, ImVec2(1, 0));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(w, 0), ImVec2(w, FLT_MAX));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(23 * scale, 19 * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.031f, 0.031f, 0.055f, 0.9f));
+    ImGui::Begin("##animate_notice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
+                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = ImGui::GetWindowPos(), size = ImGui::GetWindowSize(), b(a.x + size.x, a.y + size.y);
+    const int first = dl->VtxBuffer.Size;
+    dl->AddRect(a, b, bad ? IM_COL32(255, 90, 90, 178) : IM_COL32(255, 255, 255, 255), ImGui::GetStyle().WindowRounding, 0, 1.2f);
+    if (!bad) Paint(dl, first, 0, 0, 0.7f, ImVec2((a.x + b.x) * 0.5f, a.y + size.y * 0.35f));
+    ImGui::PushFont(g_cardHead);
+    ImGui::TextUnformatted(head);
+    ImGui::PopFont();
+    ImGui::PushFont(g_cardText);
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(165, 169, 187, 255));
+    ImGui::PushTextWrapPos(383 * scale);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 bool Switch(const char* id, bool* v) {

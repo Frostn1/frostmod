@@ -26,7 +26,7 @@ list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
 set(ANIMATE_VERSION "1.1.0")
 # mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
-set(MYBIKESWAP_VERSION "1.0.4")
+set(MYBIKESWAP_VERSION "1.1.0")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on
@@ -321,6 +321,8 @@ enable_testing()
 add_executable(mybikeswap_licence_test tests/mybikeswap_licence_test.cpp ${MONOCYPHER_SRC})
 target_include_directories(mybikeswap_licence_test PRIVATE ${MONOCYPHER_INC})
 add_test(NAME mybikeswap_licence COMMAND mybikeswap_licence_test)
+add_executable(mybikeswap_riders_test tests/mybikeswap_riders_test.cpp)
+add_test(NAME mybikeswap_riders COMMAND mybikeswap_riders_test)
 add_executable(offsets_test tests/offsets_test.cpp)
 add_test(NAME offsets COMMAND offsets_test)
 add_executable(aob_test tests/aob_test.cpp)

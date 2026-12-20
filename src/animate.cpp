@@ -1316,7 +1316,9 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     }
     g_glow.uniform1f(g_glow.shell, 0);
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
-    const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f}, lod[] = {2.0f, 4.0f};
+    const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f};
+    const bool picture = f.screen >= 0 && !LiveOf(f).frames.empty();   // a PNG or GIF: one bright shape on black would show as eight
+    const float lod[] = {picture ? 4.0f : 2.0f, picture ? 6.0f : 4.0f};
     for (int r = 0; r < 2 && nearby && !g_overhaul && !f.bulbs; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
@@ -2135,7 +2137,7 @@ void Panel(int, int height, float scale) {
         head("Make a screen", nullptr);
         note("Point at a texture and its part lights up on the bike. Click the one you want.");
         FindParts();
-        const float cellH = tileW + 21 * scale;
+        const float cellH = tileW + 23 * scale;
         Part picked;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
         ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, (std::max)(cellH, height - 240 * scale)));
@@ -2282,7 +2284,7 @@ std::atomic<int> g_updated{0};   // 1 a newer version is in place, 2 there is on
 void Notice(int width, int, float scale) {
     const bool ready = g_updated == 1;
     animate_menu::Card(width, scale, ready ? ("Animate " + g_updatedTo + " is ready").c_str() : "Animate couldn't update",
-                       ready ? "Restart the game to use it." : "Download your copy again at mxbsecure.com/animate. Need help? discord.gg/nNdq2jfuBa", !ready);
+                       ready ? "Restart the game to use it." : "Download your copy again at\nmxbsecure.com/animate. Need help?\ndiscord.gg/nNdq2jfuBa", !ready);
 }
 
 BOOL WINAPI hkSwap(HDC dc) {

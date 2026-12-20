@@ -27,6 +27,7 @@ HHOOK g_hook = nullptr;
 bool g_imgui = false, g_keyWas = false;
 int g_cursorAdjust = 0;
 float g_scale = 1;
+constexpr float kLine = 1.33f;   // Segoe UI's line height: ImGui sizes a font by its line, the sizes here are the letters'
 
 using BindFn = void(APIENTRY*)(GLenum, GLuint);
 BindFn p_bindFramebuffer = nullptr, p_bindBuffer = nullptr;
@@ -98,17 +99,17 @@ void Style() {
 void Fonts(float scale) {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
-    const float px = 17 * scale;
+    const float px = 17 * kLine * scale;
     static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2212, 0x2212, 0};
     io.FontDefault = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", px, nullptr, ranges);
     heading = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", px, nullptr, ranges);
-    title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22 * scale, nullptr, ranges);
+    title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 22 * kLine * scale, nullptr, ranges);
     if (!io.FontDefault) io.FontDefault = io.Fonts->AddFontDefault();
     if (!heading) heading = io.FontDefault;
     if (!title) title = heading;
-    g_small = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 14 * scale, nullptr, ranges);
-    g_cardHead = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 20 * scale, nullptr, ranges);
-    g_cardText = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 20 * scale, nullptr, ranges);
+    g_small = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 14 * kLine * scale, nullptr, ranges);
+    g_cardHead = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", 20 * kLine * scale, nullptr, ranges);
+    g_cardText = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 20 * kLine * scale, nullptr, ranges);
     if (!g_small) g_small = io.FontDefault;
     if (!g_cardHead) g_cardHead = title;
     if (!g_cardText) g_cardText = io.FontDefault;
@@ -260,7 +261,7 @@ bool Button(const char* text, bool main, float scale) {
 }
 
 void SmallName(const char* text, ImVec2 at, float width, bool lit, float scale) {
-    const float px = 14 * scale;
+    const float px = 14 * kLine * scale;
     auto w = [&](const std::string& s) { return g_small->CalcTextSizeA(px, FLT_MAX, 0, s.c_str()).x; };
     std::string s = text;
     if (w(s) > width) {

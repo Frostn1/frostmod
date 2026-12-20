@@ -1310,4 +1310,9 @@ __declspec(dllexport) void RunStop() {}
 __declspec(dllexport) void RunLap(void*, int) {}
 __declspec(dllexport) void RunSplit(void*, int) {}
 __declspec(dllexport) void RunTelemetry(void*, int, float, float) {}
+// Called through a session in the pits too, where Draw is not: the game builds riders only while you aren't riding, so
+// that is where a swap goes on or comes off.
+__declspec(dllexport) void RaceTrackPosition(int, void*, int) {
+    if (g_viewOpen) ViewTick();
+}
 }

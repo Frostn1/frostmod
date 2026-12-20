@@ -942,6 +942,7 @@ animate::Values g_shown;                                     // this frame's val
 animate::Config g_shownCfg;
 std::atomic<bool> g_paintsOn{true};
 bool g_updateOn = true;
+bool g_locked = false;   // opened from animate.dlo.mxbsecure, a copy locked to this rider: no file of its own to update
 
 // The model's own screen first (nullptr) if its animate.ini names the channel, then the packs for
 // it. A screen with neither is another model's (a helmet, gear): it is left alone.
@@ -1339,8 +1340,10 @@ void Panel(int, int height, float scale) {
     bool paints = g_paintsOn, glow = !g_glowOff;
     if (row("Animated paints", &paints)) g_paintsOn = paints, SavePlugin("paints", paints);
     if (row("Screen glow", &glow)) g_glowOff = !glow;
-    group("Updates");
-    if (row("Update at game start", &g_updateOn)) SavePlugin("update", g_updateOn);
+    if (!g_locked) {
+        group("Updates");
+        if (row("Update at game start", &g_updateOn)) SavePlugin("update", g_updateOn);
+    }
     ImGui::Dummy(ImVec2(0, 4 * scale));
     note("Home closes this menu.  ] and [ switch faces, \\ the glow.");
     ImGui::End();
@@ -1425,7 +1428,9 @@ __declspec(dllexport) int Startup(char* savePath) {
     if (DeleteFileA((g_self + ".old").c_str())) Log("update: removed the previous version");
     const animate::Config plugin = animate::Parse(ReadFile(g_dir + "animate.ini"));
     g_updateOn = plugin.update, g_paintsOn = plugin.paints;
-    if (!g_updateOn) Log("update: off ([plugin] update = off in animate.ini)");
+    g_locked = GetFileAttributesA(g_self.c_str()) == INVALID_FILE_ATTRIBUTES;
+    if (g_locked) Log("update: off, this copy is locked to your GUID: newer versions are where you got it");
+    else if (!g_updateOn) Log("update: off ([plugin] update = off in animate.ini)");
     else if (HANDLE h = CreateThread(nullptr, 0, Update, nullptr, 0, nullptr)) CloseHandle(h);
     if (!g_paintsOn) Log("animated paints off ([plugin] paints = off in animate.ini): they show their first frame");
     LoadPaints();

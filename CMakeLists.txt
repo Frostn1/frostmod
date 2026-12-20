@@ -26,7 +26,7 @@ list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
 set(ANIMATE_VERSION "1.0.0")
 # mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
-set(MYBIKESWAP_VERSION "1.0.1")
+set(MYBIKESWAP_VERSION "1.0.2")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on

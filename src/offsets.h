@@ -658,6 +658,9 @@ constexpr uintptr_t RVA_BIKE_PAINT_LOOKUP = 0x454B0; // stand clone: (block, bik
 constexpr uintptr_t RVA_BIKE_TEMPLATE_COPY = 0x4C910; // (void* gfxBlock, int bikeIdx, int tyre, ...)
 constexpr uintptr_t RVA_BIKE_GFX_LOAD = 0x48060; // int(bikeIdx, mode), skipped if entry+0x5D0 != 0
 constexpr int       BIKE_GFX_STATE = 0x5D0; // int in bike entry: 0 = gfx not loaded
+// The main menu's bike: one gfx block of its own, outside the vehicle records. Its page (21e 0xE8790,
+// ID_PLACEHOLDER) frees and rebuilds it through the deferred builder on every bike or paint pick.
+constexpr uintptr_t RVA_MENU_GFX = 0x4CACC0;
 constexpr uintptr_t RVA_PAINT_TABLE   = 0xF4EDF8;  // qword: pointer to the paints table
 constexpr uintptr_t RVA_PAINT_COUNT   = 0x109DE88; // int32 paints count
 constexpr int       PAINT_STRIDE      = 0x18C;     // +0x00 bike index, +0x04 name

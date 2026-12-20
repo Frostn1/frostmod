@@ -10,8 +10,8 @@
 // plugin Startup, so a new entry makes it scan again (Rescan); an entry already listed is rebuilt in
 // place (the game reads its files only when it loads the gfx). An entry whose swap is gone is
 // removed at Shutdown, never while the game still lists it. The swap's paints are added to the real
-// bike's paint list (AddPaints). While the game builds the own rider's bike gfx,
-// the hooks hand it that entry's index instead of the real bike's. The vehicle record's bike
+// bike's paint list (AddPaints). While the game builds the own rider's bike gfx, on track or in the
+// main menu, the hooks hand it that entry's index instead of the real bike's. The vehicle record's bike
 // folder (+0x30), which physics and the server read, is never written.
 // Runs only with mybikeswap.lic beside it: a Frost Models store licence for the Steam account the game is
 // signed into (src/mybikeswap_licence.h). No licence, or another account's, and nothing is set up.
@@ -46,7 +46,7 @@ struct Swap { std::string bike, folder, entry; std::vector<std::string> paints; 
 uintptr_t g_base;
 FILE* g_log;
 std::vector<Swap> g_swaps;
-volatile LONG g_logged[4][mxb::VEHICLE_MAX];
+volatile LONG g_logged[4][mxb::VEHICLE_MAX + 1];   // last: the menu bike
 
 void Log(const char* fmt, ...) {
     if (!g_log) return;
@@ -359,24 +359,29 @@ int Remap(void* block, int bikeIdx, int hook, const char** paint = nullptr) {
     static const char* const kHook[] = {"copy", "build", "deferred", "paint"};
     __try {
         const uintptr_t first = g_base + mxb::RVA_VEHICLES + mxb::VEH_GFX, delta = (uintptr_t)block - first;
-        if ((uintptr_t)block < first || delta % mxb::VEHICLE_STRIDE || delta / mxb::VEHICLE_STRIDE >= mxb::VEHICLE_MAX)
+        const bool menu = (uintptr_t)block == g_base + mxb::RVA_MENU_GFX;   // always the player's own pick
+        if (!menu && ((uintptr_t)block < first || delta % mxb::VEHICLE_STRIDE || delta / mxb::VEHICLE_STRIDE >= mxb::VEHICLE_MAX))
             return bikeIdx;
-        const int slot = (int)(delta / mxb::VEHICLE_STRIDE);
-        const char* bike = (const char*)(g_base + mxb::RVA_VEHICLES + (uintptr_t)slot * mxb::VEHICLE_STRIDE + mxb::VEH_BIKE);
+        const int slot = menu ? mxb::VEHICLE_MAX : (int)(delta / mxb::VEHICLE_STRIDE);
+        const char* bike = menu ? (const char*)BikeEntry(bikeIdx) + mxb::BIKE_FOLDER
+            : (const char*)(g_base + mxb::RVA_VEHICLES + (uintptr_t)slot * mxb::VEHICLE_STRIDE + mxb::VEH_BIKE);
+        if (!bike) return bikeIdx;
         int result = bikeIdx;
-        if (*(const int*)(g_base + mxb::RVA_OWN_VEHICLE) - 1 == slot) {
+        if (menu || *(const int*)(g_base + mxb::RVA_OWN_VEHICLE) - 1 == slot) {
             for (const Swap& s : g_swaps) {
                 if (_stricmp(s.bike.c_str(), bike)) continue;
                 const int idx = BikeIndexOf(s.entry.c_str());
                 const uintptr_t entry = BikeEntry(idx);
-                if (entry && !*(const int*)(entry + mxb::BIKE_GFX_STATE)) ((GfxLoad_t)(g_base + mxb::RVA_BIKE_GFX_LOAD))(idx, 0);
-                if (!entry || !*(const int*)(entry + mxb::BIKE_GFX_STATE)) continue;
+                if (!entry) continue;
+                // The track's templates. The menu's builder reads the entry's files itself.
+                if (!menu && !*(const int*)(entry + mxb::BIKE_GFX_STATE)) ((GfxLoad_t)(g_base + mxb::RVA_BIKE_GFX_LOAD))(idx, 0);
+                if (!menu && !*(const int*)(entry + mxb::BIKE_GFX_STATE)) continue;
                 result = idx;
                 if (paint && !s.paints.empty() && (!*paint || !PaintRow(idx, *paint))) *paint = s.paints[0].c_str();
             }
         }
         if (!InterlockedExchange(&g_logged[hook][slot], 1))
-            Log("%s slot %d bike '%.40s': index %d -> %d%s, paint '%.40s'", kHook[hook], slot, bike, bikeIdx, result,
+            Log("%s %s %d bike '%.40s': index %d -> %d%s, paint '%.40s'", menu ? "menu" : "track", kHook[hook], slot, bike, bikeIdx, result,
                 result != bikeIdx ? " (your swap)" : "", paint && *paint ? *paint : "");
         return result;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

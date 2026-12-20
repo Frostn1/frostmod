@@ -24,7 +24,7 @@ list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
 list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate.dlo has its own version line, apart from FrostMod's: its releases are tagged
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
-set(ANIMATE_VERSION "1.0.1")
+set(ANIMATE_VERSION "1.1.0")
 # mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
 set(MYBIKESWAP_VERSION "1.0.3")
 
@@ -265,8 +265,8 @@ target_include_directories(mxbcoach PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(mxbcoach PROPERTIES OUTPUT_NAME "mxbcoach" PREFIX "")
 
 # --- animate (live model screens, no MXB App) ----------------------------------
-# animate.dlo ships with a creator's model and goes into <MX Bikes>\plugins\: it draws the
-# frost_custom screens from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
+# animate.dlo goes into <MX Bikes>\plugins\: it draws the live screens creators put on their
+# models from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
 # Static CRT and MinHook compiled in, like setupfix: one file, no redistributable to install.
 add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp src/animate_menu.cpp
     "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
@@ -276,7 +276,7 @@ add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp src/animate_me
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${ANIMATE_DLL_RC})
 set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32)
+target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32 comdlg32 shell32)
 target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
 target_compile_definitions(animate PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
@@ -391,6 +391,10 @@ add_executable(laptimer_test tests/laptimer_test.cpp)
 add_test(NAME laptimer COMMAND laptimer_test)
 add_executable(animate_test tests/animate_test.cpp)
 add_test(NAME animate COMMAND animate_test)
+if(WIN32)
+    add_executable(animate_update_test tests/animate_update_test.cpp)
+    add_test(NAME animate_update COMMAND animate_update_test)
+endif()
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)
 add_test(NAME displayfeed COMMAND displayfeed_test)

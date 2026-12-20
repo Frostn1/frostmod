@@ -661,6 +661,10 @@ constexpr int       BIKE_GFX_STATE = 0x5D0; // int in bike entry: 0 = gfx not lo
 // The main menu's bike: one gfx block of its own, outside the vehicle records. Its page (21e 0xE8790,
 // ID_PLACEHOLDER) frees and rebuilds it through the deferred builder on every bike or paint pick.
 constexpr uintptr_t RVA_MENU_GFX = 0x4CACC0;
+// vfs_open(int* handle, const char* path): the loose file, else the folder's .pkz. At the two offsets it calls
+// the jumps to the CRT's fopen and fclose, the only ones any reader uses.
+constexpr uintptr_t RVA_VFS_OPEN = RVA_VFS_LOOKUP;
+constexpr int VFS_OPEN_FOPEN = 0x1D4, VFS_OPEN_FCLOSE = 0x37A;
 constexpr uintptr_t RVA_PAINT_TABLE   = 0xF4EDF8;  // qword: pointer to the paints table
 constexpr uintptr_t RVA_PAINT_COUNT   = 0x109DE88; // int32 paints count
 constexpr int       PAINT_STRIDE      = 0x18C;     // +0x00 bike index, +0x04 name

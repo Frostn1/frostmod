@@ -26,7 +26,7 @@ list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
 set(ANIMATE_VERSION "1.0.0")
 # mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
-set(MYBIKESWAP_VERSION "1.0.2")
+set(MYBIKESWAP_VERSION "1.0.3")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on
@@ -258,7 +258,7 @@ target_compile_definitions(animate PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 
 # --- mybikeswap (My Bike Swap: a modelswap on your own bike only) -------------
-# mybikeswap.dlo goes into <MX Bikes>\plugins\ with mybikeswap.ini. It builds a bike-list entry per
+# mybikeswap.dlo goes into <MX Bikes>\plugins\. It finds the swaps in mods\bikes, builds a bike-list entry per
 # swap from the game's own bikes.pkz (read with miniz) and hands it to the own rider's gfx builders
 # only (src/mybikeswap.cpp). Static CRT and MinHook compiled in: one file, nothing to install.
 FetchContent_Declare(

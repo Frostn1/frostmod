@@ -1,18 +1,22 @@
 // mybikeswap.dlo - My Bike Swap: a modelswap drawn on your own bike only. Every other rider, bot
 // and server keeps seeing the stock bike, and physics never changes.
 //
-// mybikeswap.ini beside the plugin maps a bike to a swap folder in <save>\My Bike Swap\:
-//     [swaps]
-//     MX1OEM_2023_Honda_CRF450R = Tierra Honda
-// A swap folder no line names goes on the bike its own name says (BikeFor), so most need no ini.
-// At Startup each swap becomes a bike-list entry <save>\mods\bikes\MyBikeSwap_<hash>: the game's
-// own 250xf base files from bikes.pkz plus the swap's files. The game scans the bike list before
-// plugin Startup, so a new entry makes it scan again (Rescan); an entry already listed is rebuilt in
-// place (the game reads its files only when it loads the gfx). An entry whose swap is gone is
-// removed at Shutdown, never while the game still lists it. The swap's paints are added to the real
-// bike's paint list (AddPaints). While the game builds the own rider's bike gfx, on track or in the
-// main menu, the hooks hand it that entry's index instead of the real bike's. The vehicle record's bike
-// folder (+0x30), which physics and the server read, is never written.
+// A swap is installed like any other: mods\bikes\<bike>\ with model.edf (or a locked model.edf.mxbsecure)
+// beside the bike's own <bike>.pkz. The game alone would draw it on every rider on that bike. Here:
+//   - the game's file opens are hooked, and that folder's look and sound files are hidden, so the game falls
+//     back to the .pkz: the real bike is stock for everyone (Hidden);
+//   - each swap gets a bike-list entry mods\bikes\MyBikeSwap_<hash>: the game's own 250xf base files from
+//     bikes.pkz, nothing else. Any file it lacks is read from the swap's folder, then from the real bike's
+//     .pkz, which is what the game does with the folder itself (HkOpen, HkFopen);
+//   - while the game builds the own rider's bike gfx, on track or in the main menu, the hooks hand it that
+//     entry's index instead of the real bike's. The vehicle record's bike folder (+0x30), which physics
+//     and the server read, is never written.
+// A locked file opens through the mxbsecure plugin's own hook; when it doesn't open (another account's
+// file) the bike stays stock (Opens).
+// 1.0.2 and older read swaps from <save>\My Bike Swap\, named for the bike or mapped in mybikeswap.ini
+// ([swaps] <bike> = <folder>). Those still work and win over mods\bikes.
+// The game scans the bike list before plugin Startup, so a new entry makes it scan again (Rescan). An entry
+// whose swap is gone is removed at Shutdown, never while the game still lists it.
 // Runs only with mybikeswap.lic beside it: a Frost Models store licence for the Steam account the game is
 // signed into (src/mybikeswap_licence.h). No licence, or another account's, and nothing is set up.
 // Map: mxbapp-private mxbikes/game/rider_gfx.c; RVAs in offsets.h (beta21f/21g).
@@ -41,11 +45,13 @@ constexpr const char* kPrefix = "MyBikeSwap_";
 constexpr const char* kMarker = "mybikeswap.txt";
 constexpr const char* kBase = "bikes/250xf/";   // stock base files: every install has bikes.pkz
 
-struct Swap { std::string bike, folder, entry; std::vector<std::string> paints; };
+// src: the swap's own folder. installed: it is in mods\bikes. hide: mods\bikes\<bike> has loose files to hide.
+struct Swap { std::string bike, folder, entry, src; bool installed, hide; std::vector<std::string> paints, locked; };
 
 uintptr_t g_base;
 FILE* g_log;
 std::vector<Swap> g_swaps;
+std::string g_bikes;   // <mods>\bikes
 volatile LONG g_logged[4][mxb::VEHICLE_MAX + 1];   // last: the menu bike
 
 void Log(const char* fmt, ...) {
@@ -103,73 +109,52 @@ bool WriteText(const std::string& path, const std::string& text) {
     return fclose(f) == 0 && ok;
 }
 
-// The file gfx.cfg's shadow blocks name when the swap doesn't ship it: in mods\bikes it comes from the
-// stock bike's own .pkz, which the entry doesn't have, and the bike would cast no shadow.
-std::string MissingShadow(const std::string& swapDir) {
-    FILE* f = nullptr;
-    if (fopen_s(&f, (swapDir + "\\gfx.cfg").c_str(), "rb") || !f) return "";
-    std::string prev, block, missing;
-    char buf[512];
-    while (missing.empty() && fgets(buf, sizeof(buf), f)) {
-        const std::string line = Trim(buf);
-        if (line == "{") block = prev;
-        else if (line == "}") block.clear();
-        else if (const size_t eq = line.find('='); eq != std::string::npos) {
-            const std::string v = Trim(line.substr(eq + 1));
-            if (!_stricmp(block.c_str(), "shadow") && !_stricmp(Trim(line.substr(0, eq)).c_str(), "file") && !v.empty() &&
-                v.find_first_of("\\/:") == std::string::npos &&
-                GetFileAttributesA((swapDir + "\\" + v).c_str()) == INVALID_FILE_ATTRIBUTES)
-                missing = v;
-        }
-        if (!line.empty()) prev = line;
-    }
-    fclose(f);
-    return missing;
+bool Exists(const std::string& p) { return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+bool EndsWith(const std::string& s, const char* end) {
+    const size_t n = strlen(end);
+    return s.size() >= n && !_stricmp(s.c_str() + s.size() - n, end);
 }
 
-// The base gives the entry what the bike list needs to show it (.ini, .cfg, .geom, .engn, sounds);
-// the swap gives every visual file. The cfg names 250xf.geom and 250xf.engn, so those keep their
-// names as well as taking the folder's.
-bool Build(mz_zip_archive& pkz, const std::string& dir, const std::string& name, const std::string& swapDir,
-           const std::string& bike, const std::string& folder, std::vector<std::string>& paints) {
+// The locked files of a swap folder, named as the game opens them.
+std::vector<std::string> Locked(const std::string& dir) {
+    std::vector<std::string> out;
+    for (const std::string& f : List(dir, false)) if (EndsWith(f, ".edf.mxbsecure")) out.push_back(f.substr(0, f.size() - 10));
+    return out;
+}
+
+bool HasModel(const std::string& dir) {
+    for (const std::string& f : List(dir, false)) if (EndsWith(f, ".edf") || EndsWith(f, ".edf.mxbsecure")) return true;
+    return false;
+}
+
+// Only what the bike list needs to show the entry: .ini, .cfg, .geom and .engn. The cfg names 250xf.geom and
+// 250xf.engn, so those keep their names as well as taking the folder's. An old-style swap's paints are linked
+// in, for the game to list; an installed one's are the real bike's already.
+bool Build(mz_zip_archive& pkz, const std::string& dir, const std::string& name, const Swap& s, std::vector<std::string>& paints) {
     if (!CreateDirectoryA(dir.c_str(), nullptr)) return false;
-    // The swap's own low model (*_s.edf) casts its shadow; a swap without one gets the base bike's.
-    const std::string shadow = MissingShadow(swapDir);
-    std::string low, ini;
-    for (const std::string& f : List(swapDir, false))
-        if (f.size() > 6 && !_stricmp(f.c_str() + f.size() - 6, "_s.edf")) low = f;
-    if (!shadow.empty() && !low.empty() && !LinkOrCopy(swapDir + "\\" + low, dir + "\\" + shadow)) return false;
+    std::string ini;
     for (mz_uint i = 0, n = mz_zip_reader_get_num_files(&pkz); i < n; ++i) {
         char path[260];
         mz_zip_reader_get_filename(&pkz, i, path, sizeof(path));
         if (_strnicmp(path, kBase, strlen(kBase)) != 0 || mz_zip_reader_is_file_a_directory(&pkz, i)) continue;
         const std::string rel = path + strlen(kBase), ext = rel.substr(rel.find_last_of('.') + 1);
-        const bool casts = !shadow.empty() && low.empty() && !_stricmp(rel.c_str(), "250xf_s.edf");
-        if (casts) {
-            if (!mz_zip_reader_extract_to_file(&pkz, i, (dir + "\\" + shadow).c_str(), 0)) return false;
-            continue;
-        }
-        if (rel.find('/') != std::string::npos || !_stricmp(ext.c_str(), "edf") || !_stricmp(ext.c_str(), "hrc") ||
-            !_stricmp(rel.c_str(), "gfx.cfg"))
-            continue;
+        if (_strnicmp(rel.c_str(), "250xf.", 6) || !_stricmp(ext.c_str(), "edf")) continue;
         size_t size = 0;
         char* data = (char*)mz_zip_reader_extract_to_heap(&pkz, i, &size, 0);
         if (!data) return false;
-        const std::string bytes(data, size), own = name + "." + ext;
+        const std::string bytes(data, size);
         mz_free(data);
-        const bool named = !_strnicmp(rel.c_str(), "250xf.", 6);
-        if (named && !_stricmp(ext.c_str(), "ini")) { ini = bytes; continue; }
-        if (!WriteText(dir + "\\" + rel, bytes) || (named && !WriteText(dir + "\\" + own, bytes))) return false;
+        if (!_stricmp(ext.c_str(), "ini")) { ini = bytes; continue; }
+        if (!WriteText(dir + "\\" + rel, bytes) || !WriteText(dir + "\\" + name + "." + ext, bytes)) return false;
     }
     if (ini.empty()) return false;
 
-    for (const std::string& f : List(swapDir, false))
-        if (!LinkOrCopy(swapDir + "\\" + f, dir + "\\" + f)) return false;
-    if (IsDir(swapDir + "\\paints")) {
+    if (!s.installed && IsDir(s.src + "\\paints")) {
         if (!CreateDirectoryA((dir + "\\paints").c_str(), nullptr)) return false;
-        for (const std::string& f : List(swapDir + "\\paints", false)) {
-            if (!LinkOrCopy(swapDir + "\\paints\\" + f, dir + "\\paints\\" + f)) return false;
-            if (f.size() > 4 && !_stricmp(f.c_str() + f.size() - 4, ".pnt")) paints.push_back(f.substr(0, f.size() - 4));
+        for (const std::string& f : List(s.src + "\\paints", false)) {
+            if (!LinkOrCopy(s.src + "\\paints\\" + f, dir + "\\paints\\" + f)) return false;
+            if (EndsWith(f, ".pnt")) paints.push_back(f.substr(0, f.size() - 4));
         }
     }
 
@@ -181,15 +166,13 @@ bool Build(mz_zip_archive& pkz, const std::string& dir, const std::string& name,
         if (nl == std::string::npos) nl = ini.size();
         std::string line = ini.substr(at, nl - at), key = Trim(line.substr(0, line.find('=')));
         at = nl + 1;
-        if (!_stricmp(key.c_str(), "name")) line = "name = My Bike Swap: " + folder + "\r";
+        if (!_stricmp(key.c_str(), "name")) line = "name = My Bike Swap: " + s.folder + "\r";
         else if (!_stricmp(key.c_str(), "short_name")) line = "short_name = My Bike Swap\r";
         else if (!_stricmp(key.c_str(), "default") && !paints.empty()) line = "default = " + paints[0] + "\r";
         out += line + "\n";
     }
-    return WriteText(dir + "\\" + name + ".ini", out) && WriteText(dir + "\\" + kMarker, bike + "\n" + folder + "\n");
+    return WriteText(dir + "\\" + name + ".ini", out) && WriteText(dir + "\\" + kMarker, s.bike + "\n" + s.folder + "\n");
 }
-
-std::string g_bikes;
 
 bool Ours(const std::string& d) {
     return !_strnicmp(d.c_str(), kPrefix, strlen(kPrefix)) &&
@@ -233,42 +216,53 @@ std::string BikeFor(const std::string& folder) {
 }
 
 void Prepare(const std::string& save, const std::string& gameDir, const std::string& iniPath) {
-    g_bikes = save + "mods\\bikes";
+    // The mods folder the game uses: global.ini can move it out of the save folder.
+    const std::string mods = (const char*)(g_base + mxb::RVA_RELOAD_MODS);
+    g_bikes = (mods.empty() ? save + "mods\\" : mods) + "bikes";
     const std::string& bikes = g_bikes;
     const std::string swaps = save + "My Bike Swap";
 
     char section[8192] = {0};
     GetPrivateProfileSectionA("swaps", section, sizeof(section), iniPath.c_str());
-    std::vector<std::pair<std::string, std::string>> want;   // bike, swap folder
+    std::vector<Swap> want;
     const auto listed = [&](const std::string& t, bool bike) {
-        for (const auto& w : want) if (!_stricmp((bike ? w.first : w.second).c_str(), t.c_str())) return true;
+        for (const auto& w : want) if (!_stricmp((bike ? w.bike : w.folder).c_str(), t.c_str())) return true;
         return false;
+    };
+    // Installed: a loose folder over a bike the game has as a .pkz.
+    const auto installed = [&](const std::string& bike) {
+        return !Ours(bike) && Exists(bikes + "\\" + bike + ".pkz") && BikeIndexOf(bike.c_str()) >= 0 && HasModel(bikes + "\\" + bike);
+    };
+    const auto add = [&](const std::string& bike, const std::string& folder, const std::string& src, bool in) {
+        if (HasModel(src)) want.push_back({bike, folder, "", src, in, in || installed(bike), {}, Locked(src)});
+        else Log("%s: no model.edf in %s", bike.c_str(), src.c_str());   // mods\bikes may have one
     };
     for (const char* line = section; *line; line += strlen(line) + 1) {
         const std::string text = Trim(line);
         const size_t eq = text.find('=');
         if (eq == std::string::npos || text[0] == ';' || text[0] == '#') continue;
         const std::string bike = Trim(text.substr(0, eq)), folder = Trim(text.substr(eq + 1));
-        if (!bike.empty() && !folder.empty()) want.push_back({bike, folder});
+        if (!bike.empty() && !folder.empty()) add(bike, folder, swaps + "\\" + folder, false);
     }
     for (const std::string& folder : List(swaps, true)) {
         if (listed(folder, false)) continue;
         const std::string bike = BikeFor(folder);
         if (bike.empty()) Log("'%s': no single bike fits that name, rename the folder to the bike's or add a line", folder.c_str());
         else if (listed(bike, true)) Log("'%s': %s already has a swap", folder.c_str(), bike.c_str());
-        else want.push_back({bike, folder});
+        else add(bike, folder, swaps + "\\" + folder, false);
+    }
+    for (const std::string& folder : List(bikes, true)) {
+        if (!installed(folder)) continue;
+        if (listed(folder, true)) Log("%s: the swap in My Bike Swap is used, not the one in mods\\bikes", folder.c_str());
+        else add(folder, folder, bikes + "\\" + folder, true);
     }
 
     mz_zip_archive pkz{};
     bool open = false;
-    for (const auto& [bike, folder] : want) {
-        const std::string swapDir = swaps + "\\" + folder;
-        if (GetFileAttributesA((swapDir + "\\model.edf").c_str()) == INVALID_FILE_ATTRIBUTES) {
-            Log("%s: no model.edf in %s, that bike stays stock", bike.c_str(), swapDir.c_str());
-            continue;
-        }
+    for (Swap& w : want) {
+        const std::string& bike = w.bike;
         if (!open && !(open = mz_zip_reader_init_file(&pkz, (gameDir + "bikes.pkz").c_str(), 0))) {
-            Log("cannot read %sbikes.pkz: every bike stays stock", gameDir.c_str());
+            Log("cannot read %sbikes.pkz: off", gameDir.c_str());
             return;
         }
         uint32_t h = 2166136261u;   // FNV-1a: the same bike always gets the same folder
@@ -281,14 +275,14 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
             Log("%s: %s exists and is not ours, that bike stays stock", bike.c_str(), dir.c_str());
             continue;
         }
-        std::vector<std::string> paints;
-        if (!Build(pkz, dir, name, swapDir, bike, folder, paints)) {
+        if (!Build(pkz, dir, name, w, w.paints)) {
             Log("%s: could not build %s (error %lu), that bike stays stock", bike.c_str(), dir.c_str(), GetLastError());
             Remove(dir);
             continue;
         }
-        g_swaps.push_back({bike, folder, name, paints});
-        Log("%s: '%s' ready as %s", bike.c_str(), folder.c_str(), name);
+        w.entry = name;
+        g_swaps.push_back(w);
+        Log("%s: swap found in %s%s, ready as %s", bike.c_str(), w.src.c_str(), w.locked.empty() ? "" : " (locked file)", name);
     }
     if (open) mz_zip_reader_end(&pkz);
 }
@@ -329,15 +323,20 @@ void AddPaints() {
     for (const Swap& s : g_swaps) {
         const int bike = BikeIndexOf(s.bike.c_str()), entry = BikeIndexOf(s.entry.c_str());
         if (bike < 0 || entry < 0) continue;
+        // An installed swap's paints are listed under the real bike already: its entry gets them all, the .pkz's
+        // too, so the paint picked is the paint drawn. An old-style swap's go the other way, marked.
+        const int from = s.installed ? bike : entry, to = s.installed ? entry : bike;
         int added = 0;
         for (int i = 0, n = count; i < n; ++i) {
             char row[mxb::PAINT_STRIDE];
             memcpy(row, (const void*)(tab + (uintptr_t)i * mxb::PAINT_STRIDE), sizeof(row));
-            if (*(const int*)row != entry || PaintRow(bike, row + mxb::PAINT_NAME)) continue;
-            *(int*)row = bike;
-            char* label = row + mxb::PAINT_LABEL;   // what the picker shows and matches a click by
-            label[mxb::PAINT_LABEL_LEN - 8] = 0;
-            strcat_s(label, mxb::PAINT_LABEL_LEN, " (swap)");
+            if (*(const int*)row != from || PaintRow(to, row + mxb::PAINT_NAME)) continue;
+            *(int*)row = to;
+            if (!s.installed) {
+                char* label = row + mxb::PAINT_LABEL;   // what the picker shows and matches a click by
+                label[mxb::PAINT_LABEL_LEN - 8] = 0;
+                strcat_s(label, mxb::PAINT_LABEL_LEN, " (swap)");
+            }
             if (count >= cap) {
                 void* grown = grow((void*)tab, (count + 64) * mxb::PAINT_STRIDE);
                 if (!grown) return;
@@ -347,8 +346,80 @@ void AddPaints() {
             memcpy((void*)(tab + (uintptr_t)count * mxb::PAINT_STRIDE), row, sizeof(row));
             ++count, ++added;
         }
-        if (added) Log("%s: %d swap paints added to its paint list", s.bike.c_str(), added);
+        if (added) Log("%s: %d paints %s", s.bike.c_str(), added, s.installed ? "shared with your swap" : "of the swap added to its paint list");
     }
+}
+
+using Open_t = int(__fastcall*)(int*, const char*);
+using Fopen_t = void*(__cdecl*)(const char*, const char*);
+using Fclose_t = int(__cdecl*)(void*);
+Open_t g_open;
+Fopen_t g_fopen;
+Fclose_t g_fclose;
+volatile LONG g_fileLogs;
+
+// path's part under <mods>\bikes\<folder>\, or null. The game mixes / and \, and cases.
+const char* Under(const char* path, const std::string& folder) {
+    const auto eat = [&](const std::string& want) {
+        for (const char w : want) {
+            const char c = *path++;
+            if (c == '/' || c == '\\' ? w != '/' && w != '\\' : tolower((uint8_t)c) != tolower((uint8_t)w)) return false;
+        }
+        return true;
+    };
+    return eat(g_bikes) && eat("\\") && eat(folder) && eat("\\") ? path : nullptr;
+}
+
+// A bike's look and sound, not its physics: what of a swap only its owner gets. Paints are files in a subfolder.
+bool Hidden(const char* rel) {
+    if (strpbrk(rel, "/\\")) return false;
+    const char* dot = strrchr(rel, '.');
+    if (!dot) return false;
+    for (const char* e : {".edf", ".hrc", ".tga", ".dds", ".bmp", ".png", ".jpg", ".shd", ".wav", ".scl"}) if (!_stricmp(dot, e)) return true;
+    return !_stricmp(rel, "gfx.cfg") || !_stricmp(rel, "sfx.cfg");
+}
+
+// The game's only way to a loose file: every reader ends at this jump to the CRT's fopen, the mxbsecure
+// plugin's hook being behind it.
+void* __cdecl HkFopen(const char* path, const char* mode) {
+    if (path && mode && *mode == 'r')
+        for (const Swap& s : g_swaps) {
+            if (const char* rel = s.hide ? Under(path, s.bike) : nullptr; rel && Hidden(rel)) {
+                if (EndsWith(rel, ".edf") && InterlockedIncrement(&g_fileLogs) < 80)
+                    Log("stock: the game asked for %s\\%s and gets the .pkz's", s.bike.c_str(), rel);
+                return nullptr;
+            }
+            if (const char* rel = Under(path, s.entry)) {
+                if (void* f = g_fopen(path, mode)) return f;
+                void* f = g_fopen((s.src + "\\" + rel).c_str(), mode);
+                if (f && EndsWith(rel, ".edf") && InterlockedIncrement(&g_fileLogs) < 80) Log("your bike: read %s\\%s", s.folder.c_str(), rel);
+                return f;
+            }
+        }
+    return g_fopen(path, mode);
+}
+
+// The game's file open: the loose file, else the bike's .pkz. What neither the entry nor the swap has comes from
+// the real bike, as for any folder over a .pkz.
+int __fastcall HkOpen(int* out, const char* path) {
+    if (path)
+        for (const Swap& s : g_swaps)
+            if (const char* rel = Under(path, s.entry)) {
+                const std::string own = s.src + "\\" + rel;
+                if (Exists(path) || Exists(own) || Exists(own + ".mxbsecure")) break;
+                return g_open(out, (g_bikes + "\\" + s.bike + "\\" + rel).c_str());
+            }
+    return g_open(out, path);
+}
+
+// A locked swap opens only for the account it was made for, through the mxbsecure plugin.
+bool Opens(const Swap& s) {
+    for (const std::string& f : s.locked) {
+        void* h = g_fopen((s.src + "\\" + f).c_str(), "rb");
+        if (!h) return false;
+        g_fclose(h);
+    }
+    return true;
 }
 
 using GfxLoad_t = int(__fastcall*)(int, int);
@@ -372,7 +443,7 @@ int Remap(void* block, int bikeIdx, int hook, const char** paint = nullptr) {
                 if (_stricmp(s.bike.c_str(), bike)) continue;
                 const int idx = BikeIndexOf(s.entry.c_str());
                 const uintptr_t entry = BikeEntry(idx);
-                if (!entry) continue;
+                if (!entry || !Opens(s)) continue;
                 // The track's templates. The menu's builder reads the entry's files itself.
                 if (!menu && !*(const int*)(entry + mxb::BIKE_GFX_STATE)) ((GfxLoad_t)(g_base + mxb::RVA_BIKE_GFX_LOAD))(idx, 0);
                 if (!menu && !*(const int*)(entry + mxb::BIKE_GFX_STATE)) continue;
@@ -434,26 +505,50 @@ bool Install() {
     static const uint8_t build[] = {0x4C,0x8B,0xDC,0x55,0x48,0x81,0xEC,0x90,0x03,0x00,0x00};
     static const uint8_t deferred[] = {0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
     static const uint8_t paint[] = {0x40,0x55,0x56,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x81,0xEC,0x90,0x03,0x00,0x00};
+    static const uint8_t open[] = {0x40,0x53,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x81,0xEC,0x28,0x04,0x00,0x00};
+    static const uint8_t call[] = {0xE8};
     static const uint8_t load[] = {0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57};
+    const bool hooked = *(const uint8_t*)(g_base + mxb::RVA_VFS_OPEN) == 0xE9;
     const struct { uintptr_t rva; const uint8_t* bytes; size_t n; void* detour; void** orig; } site[] = {
         {mxb::RVA_BIKE_TEMPLATE_COPY, copy, sizeof(copy), (void*)&HkCopy, (void**)&g_copy},
         {mxb::RVA_BIKE_BUILD, build, sizeof(build), (void*)&HkBuild, (void**)&g_build},
         {mxb::RVA_BIKE_BUILD_DEFERRED, deferred, sizeof(deferred), (void*)&HkDeferred, (void**)&g_deferred},
         {mxb::RVA_BIKE_PAINT_LOOKUP, paint, sizeof(paint), (void*)&HkPaint, (void**)&g_paint},
         {mxb::RVA_BIKE_GFX_LOAD, load, sizeof(load), nullptr, nullptr},
+        // FrostMod guards this one too: its 5-byte jump may be there first, and the hook goes in front of it.
+        {mxb::RVA_VFS_OPEN + (hooked ? 5 : 0), open + (hooked ? 5 : 0), sizeof(open) - (hooked ? 5 : 0), nullptr, nullptr},
+        {mxb::RVA_VFS_OPEN + mxb::VFS_OPEN_FOPEN, call, 1, nullptr, nullptr},
+        {mxb::RVA_VFS_OPEN + mxb::VFS_OPEN_FCLOSE, call, 1, nullptr, nullptr},
     };
     for (const auto& s : site)
         if (memcmp((const void*)(g_base + s.rva), s.bytes, s.n)) {
             Log("the game code at 0x%zx is not the beta21f/21g bike builder (another game build, or another plugin "
-                "hooks it): off, every bike stays stock", (size_t)s.rva);
+                "hooks it): off, swaps show as without this plugin", (size_t)s.rva);
             return false;
         }
+    // The jumps to the CRT that vfs_open calls. The jump is hooked, not the import slot behind it: that one
+    // belongs to the mxbsecure plugin.
+    const auto target = [](uintptr_t rva) { const uint8_t* c = (const uint8_t*)(g_base + rva); return (uint8_t*)c + 5 + *(const int*)(c + 1); };
+    uint8_t* const fopenJmp = target(mxb::RVA_VFS_OPEN + mxb::VFS_OPEN_FOPEN);
+    g_fclose = (Fclose_t)target(mxb::RVA_VFS_OPEN + mxb::VFS_OPEN_FCLOSE);
+    if (fopenJmp[0] != 0xE9 && (fopenJmp[0] != 0xFF || fopenJmp[1] != 0x25)) {
+        Log("the game's fopen is not where beta21f/21g has it: off, swaps show as without this plugin");
+        return false;
+    }
     if (MH_Initialize() != MH_OK) return false;
+    const struct { void *at, *detour, **orig; } file[] = {{fopenJmp, (void*)&HkFopen, (void**)&g_fopen},
+        {(void*)(g_base + mxb::RVA_VFS_OPEN), (void*)&HkOpen, (void**)&g_open}};
+    for (const auto& f : file)
+        if (MH_CreateHook(f.at, f.detour, f.orig) != MH_OK || MH_EnableHook(f.at) != MH_OK) {
+            MH_DisableHook(MH_ALL_HOOKS);
+            Log("could not hook the game's file open: off, swaps show as without this plugin");
+            return false;
+        }
     for (const auto& s : site)
         if (s.detour && (MH_CreateHook((void*)(g_base + s.rva), s.detour, s.orig) != MH_OK ||
                          MH_EnableHook((void*)(g_base + s.rva)) != MH_OK)) {
             MH_DisableHook(MH_ALL_HOOKS);
-            Log("could not hook 0x%zx: off, every bike stays stock", (size_t)s.rva);
+            Log("could not hook 0x%zx: off, swaps show as without this plugin", (size_t)s.rva);
             return false;
         }
     return true;
@@ -482,17 +577,17 @@ bool Licensed(const std::string& path) {
         for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) file.append(b, n);
         fclose(f);
     } else {
-        Log("no mybikeswap.lic beside the plugin: every bike stays stock");
+        Log("no mybikeswap.lic beside the plugin: off");
         return false;
     }
     const uint64_t id = SteamId();
     if (!id) {
-        Log("Steam is not signed in: every bike stays stock");
+        Log("Steam is not signed in: off");
         return false;
     }
     Log("Steam account %llu", (unsigned long long)id);
     if (const char* why = mybikeswap::LicenceProblem(file, kLicenceKey, id)) {
-        Log("%s: every bike stays stock", why);
+        Log("%s: off", why);
         return false;
     }
     Log("licensed to this Steam account");
@@ -523,7 +618,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     Log("My Bike Swap " MYBIKESWAP_VERSION ", %d bikes listed so far", *(const int*)(g_base + mxb::RVA_BIKE_COUNT));
     if (!Licensed(dir + "mybikeswap.lic")) return 0;
     Prepare(save, game, dir + "mybikeswap.ini");
-    if (g_swaps.empty()) Log("no swap in the My Bike Swap folder: every bike stays stock");
+    if (g_swaps.empty()) Log("no swap found in %s", g_bikes.c_str());
     else if (Install()) {
         bool fresh = false;   // a bike or a paint the boot scan didn't see
         for (const Swap& s : g_swaps) {
@@ -536,6 +631,7 @@ __declspec(dllexport) int Startup(char* savePath) {
             Log("bike list read again: %d bikes", *(const int*)(g_base + mxb::RVA_BIKE_COUNT));
         }
         AddPaints();
+        for (const Swap& s : g_swaps) if (!Opens(s)) Log("%s: the locked swap does not open for this account, it stays stock", s.bike.c_str());
         Log("on: your own bike draws its swap, everyone else sees stock");
     }
     return 0;

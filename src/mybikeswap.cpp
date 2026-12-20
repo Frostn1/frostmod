@@ -1027,7 +1027,7 @@ void ViewLoop() {
 }
 
 void Notice(const std::string& line, const char* sub) {
-    g_notice = line, g_noticeSub = sub, g_noticeUntil = GetTickCount64() + 8000;
+    g_notice = line, g_noticeSub = sub, g_noticeUntil = 0;   // 8 s from when it is first drawn: not in the pits
 }
 
 std::string RiderName(const std::string& guid) {
@@ -1294,6 +1294,7 @@ __declspec(dllexport) void Draw(int, int* numQuads, void** quads, int* numString
     if (quads) *quads = nullptr;
     int n = 0;
     if (g_viewOpen) ViewTick();
+    if (!g_notice.empty() && !g_noticeUntil) g_noticeUntil = GetTickCount64() + 8000;
     if (!g_notice.empty() && GetTickCount64() < g_noticeUntil) {
         const std::pair<const std::string*, float> lines[] = {{&g_notice, 0.032f}, {&g_noticeSub, 0.058f}};
         for (const auto& l : lines) {

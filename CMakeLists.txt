@@ -25,6 +25,8 @@ list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate.dlo has its own version line, apart from FrostMod's: its releases are tagged
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
 set(ANIMATE_VERSION "1.0.1")
+# mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
+set(MYBIKESWAP_VERSION "1.0.3")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on
@@ -47,6 +49,13 @@ function(frostmod_version_rc out_var filetype original_filename description)
         set(FROSTMOD_RC_PRODUCT "Animate")
         set(FROSTMOD_VERSION "${ANIMATE_VERSION}")
         string(REPLACE "." ";" _parts "${ANIMATE_VERSION}")
+        list(GET _parts 0 FROSTMOD_VERSION_MAJOR)
+        list(GET _parts 1 FROSTMOD_VERSION_MINOR)
+        list(GET _parts 2 FROSTMOD_VERSION_PATCH)
+    elseif(original_filename STREQUAL "mybikeswap.dlo")
+        set(FROSTMOD_RC_PRODUCT "My Bike Swap")
+        set(FROSTMOD_VERSION "${MYBIKESWAP_VERSION}")
+        string(REPLACE "." ";" _parts "${MYBIKESWAP_VERSION}")
         list(GET _parts 0 FROSTMOD_VERSION_MAJOR)
         list(GET _parts 1 FROSTMOD_VERSION_MINOR)
         list(GET _parts 2 FROSTMOD_VERSION_PATCH)
@@ -273,12 +282,45 @@ target_compile_definitions(animate PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 target_compile_options(animate PRIVATE /Zc:threadSafeInit-)   # its guards live in a TLS section
 
+# --- mybikeswap (My Bike Swap: a modelswap on your own bike only) -------------
+# mybikeswap.dlo goes into <MX Bikes>\plugins\. It finds the swaps in mods\bikes, builds a bike-list entry per
+# swap from the game's own bikes.pkz (read with miniz) and hands it to the own rider's gfx builders
+# only (src/mybikeswap.cpp). Static CRT and MinHook compiled in: one file, nothing to install.
+FetchContent_Declare(
+    miniz
+    URL      https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+)
+FetchContent_Populate(miniz)
+FetchContent_Declare(
+    monocypher
+    URL      https://monocypher.org/download/monocypher-4.0.2.tar.gz
+    URL_HASH SHA256=38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c
+)
+FetchContent_Populate(monocypher)
+set(MONOCYPHER_SRC "${monocypher_SOURCE_DIR}/src/monocypher.c" "${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c")
+set(MONOCYPHER_INC "${monocypher_SOURCE_DIR}/src" "${monocypher_SOURCE_DIR}/src/optional")
+enable_language(C)   # miniz.c is C (tentative definitions)
+frostmod_version_rc(MYBIKESWAP_DLL_RC VFT_DLL "mybikeswap.dlo" "My Bike Swap - your modelswap on your bike only, for MX Bikes")
+add_library(mybikeswap SHARED src/mybikeswap.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
+    "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+    "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
+    ${MYBIKESWAP_DLL_RC})
+set_property(TARGET mybikeswap PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_include_directories(mybikeswap PRIVATE "${minhook_SOURCE_DIR}/include" "${miniz_SOURCE_DIR}" ${MONOCYPHER_INC})
+target_compile_definitions(mybikeswap PRIVATE MYBIKESWAP_VERSION="${MYBIKESWAP_VERSION}"
+    MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_TIME)
+set_target_properties(mybikeswap PROPERTIES OUTPUT_NAME "mybikeswap" PREFIX "")
+
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see
 # tests/offsets_test.cpp for why). Pure constants - no Win32, no game - so unlike
 # every other target here it builds and runs anywhere, which makes it the only
 # part of FrostMod that CI can actually execute rather than just compile.
 enable_testing()
+add_executable(mybikeswap_licence_test tests/mybikeswap_licence_test.cpp ${MONOCYPHER_SRC})
+target_include_directories(mybikeswap_licence_test PRIVATE ${MONOCYPHER_INC})
+add_test(NAME mybikeswap_licence COMMAND mybikeswap_licence_test)
 add_executable(offsets_test tests/offsets_test.cpp)
 add_test(NAME offsets COMMAND offsets_test)
 add_executable(aob_test tests/aob_test.cpp)
@@ -717,7 +759,7 @@ endif()
 
 # put the exe and dll next to each other so frostmod.exe finds frostmod.dll by
 # default. frostmod.exe + frostmod.dll coexist fine (different extensions).
-set_target_properties(frostmod frostmod_app frostserver frostserver_app mxbcoach setupfix animate PROPERTIES
+set_target_properties(frostmod frostmod_app frostserver frostserver_app mxbcoach setupfix animate mybikeswap PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(FROSTMOD_FIXES)
@@ -815,3 +857,9 @@ add_custom_command(TARGET animate POST_BUILD
             "$<TARGET_FILE:animate>" "$<TARGET_FILE_DIR:animate>/animate.dlo"
     VERBATIM
     COMMENT "Copying animate.dll -> animate.dlo (PiBoSo plugin)")
+
+add_custom_command(TARGET mybikeswap POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mybikeswap>" "$<TARGET_FILE_DIR:mybikeswap>/mybikeswap.dlo"
+    VERBATIM
+    COMMENT "Copying mybikeswap.dll -> mybikeswap.dlo (PiBoSo plugin)")

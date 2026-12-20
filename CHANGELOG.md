@@ -5,6 +5,8 @@
 FrostServer on any stock dedicated server.
 
 ### Added
+- **Animate 1.0.1 can be locked to one rider.** mxbsecure's plugin opens a copy of `animate.dlo`
+  locked to a GUID, for that rider only. A locked copy doesn't update itself.
 - **Animate 1.0.0: its own version and an in-game menu.** `animate.dlo` now has a version of its
   own (file properties: Animate 1.0.0), released as `animate-vX.Y.Z` on Frostn1/animate and no
   longer with every FrostMod tag. `Home` opens its menu, in the Spectra menu's look: the watch

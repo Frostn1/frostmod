@@ -211,6 +211,8 @@ to `plugins\animate.ini` (by hand works too):
 update = off
 ```
 
+A copy locked to one rider's GUID (`animate.dlo.mxbsecure`) doesn't update itself.
+
 `paints = off` in the same section, or the menu's switch, keeps animated paints still on their first frame.
 
 ## With the game integration or MXB App installed

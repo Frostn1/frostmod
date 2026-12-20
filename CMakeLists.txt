@@ -24,7 +24,7 @@ list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
 list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate.dlo has its own version line, apart from FrostMod's: its releases are tagged
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
-set(ANIMATE_VERSION "1.0.0")
+set(ANIMATE_VERSION "1.0.1")
 # mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
 set(MYBIKESWAP_VERSION "1.0.3")
 
@@ -145,6 +145,30 @@ FetchContent_Declare(
     URL_HASH SHA256=b448d88a005173e56d668d7baa08925b65569589226f73f2146775b0f796ce6c
 )
 FetchContent_Populate(thorvg)
+# animate.dlo has no TLS section, so mxbsecure's plugin can open a copy locked to one rider
+# (src/flsvar.h): ThorVG's three thread_locals move to fiber-local slots.
+function(thorvg_patch file from to)
+    set(_path "${thorvg_SOURCE_DIR}/src/${file}")
+    file(READ "${_path}" _text)
+    string(FIND "${_text}" "${to}" _done)
+    string(FIND "${_text}" "${from}" _at)
+    if(_done EQUAL -1)
+        if(_at EQUAL -1)
+            message(FATAL_ERROR "thorvg ${file}: '${from}' is gone, look at the TLS patch again")
+        endif()
+        string(REPLACE "${from}" "${to}" _text "${_text}")
+        file(WRITE "${_path}" "${_text}")
+    endif()
+endfunction()
+thorvg_patch(renderer/cpu_engine/tvgSwMemPool.cpp "static thread_local SwMpool* _pool = nullptr;"
+    "#include \"flsvar.h\"\nstatic FlsVar<SwMpool*> _poolVar;\n#define _pool _poolVar.get()")
+thorvg_patch(renderer/tvgRender.cpp "#include \"tvgRender.h\"" "#include \"tvgRender.h\"
+#include \"flsvar.h\"
+struct Scratch { tvg::RenderPath paths[3]; int idx = 0; };
+static FlsVar<Scratch> _scratch;")
+thorvg_patch(renderer/tvgRender.cpp "static thread_local RenderPath dbuffers[3];" "auto& dbuffers = _scratch.get().paths;")
+thorvg_patch(renderer/tvgRender.cpp "static thread_local int idx = 0;" "int& idx = _scratch.get().idx;")
+thorvg_patch(modules/lottie/rapidjson/document.h "thread_local static char buffer" "static char buffer")   # only ever an empty value
 file(WRITE "${CMAKE_BINARY_DIR}/thorvg-config/config.h"
     "#pragma once\n#define THORVG_CPU_ENGINE_SUPPORT 1\n#define THORVG_FILE_IO_SUPPORT 1\n"
     "#define THORVG_LOTTIE_LOADER_SUPPORT 1\n#define THORVG_PARTIAL_RENDER_SUPPORT 1\n"
@@ -156,10 +180,10 @@ file(GLOB THORVG_SRC
 add_library(thorvg STATIC ${THORVG_SRC})
 set_property(TARGET thorvg PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_compile_definitions(thorvg PUBLIC TVG_STATIC PRIVATE NOMINMAX)
-target_compile_options(thorvg PRIVATE /utf-8 /permissive- /W2)
+target_compile_options(thorvg PRIVATE /utf-8 /permissive- /W2 /Zc:threadSafeInit-)
 target_include_directories(thorvg PUBLIC "${thorvg_SOURCE_DIR}/inc" "${thorvg_SOURCE_DIR}/src/modules/lottie"
     PRIVATE "${CMAKE_BINARY_DIR}/thorvg-config" "${thorvg_SOURCE_DIR}/src/common" "${thorvg_SOURCE_DIR}/src/renderer"
-    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw")
+    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw" "${CMAKE_SOURCE_DIR}/src")
 
 # --- the mod DLL ---------------------------------------------------------------
 add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
@@ -256,6 +280,7 @@ target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg
 target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
 target_compile_definitions(animate PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
+target_compile_options(animate PRIVATE /Zc:threadSafeInit-)   # its guards live in a TLS section
 
 # --- mybikeswap (My Bike Swap: a modelswap on your own bike only) -------------
 # mybikeswap.dlo goes into <MX Bikes>\plugins\. It finds the swaps in mods\bikes, builds a bike-list entry per
@@ -320,6 +345,14 @@ if(WIN32 AND FROSTMOD_FIXES)
     add_dependencies(fixesexports_test frostmod_fixes)
     add_test(NAME fixesexports COMMAND fixesexports_test
              "$<TARGET_FILE_DIR:frostmod_fixes>/frostmod_fixes.dlo")
+endif()
+
+# A locked copy of animate.dlo is mapped from memory by mxbsecure's plugin, which refuses an image
+# with a TLS section or delayed imports.
+if(WIN32)
+    add_executable(animate_lockable_test tests/animate_lockable_test.cpp)
+    add_dependencies(animate_lockable_test animate)
+    add_test(NAME animate_lockable COMMAND animate_lockable_test "$<TARGET_FILE:animate>")
 endif()
 
 # --- command channel test ------------------------------------------------------

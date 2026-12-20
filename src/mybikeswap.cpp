@@ -19,7 +19,7 @@
 // whose swap is gone is removed at Shutdown, never while the game still lists it.
 // Runs only with mybikeswap.lic beside it: a Frost Models store licence for the Steam account the game is
 // signed into (src/mybikeswap_licence.h). No licence, or another account's, and nothing is set up.
-// Map: mxbapp-private mxbikes/game/rider_gfx.c; RVAs in offsets.h (beta21f/21g).
+// RVAs in offsets.h (beta21f/21g).
 #include <windows.h>
 #include <cstdarg>
 #include <cstdint>

@@ -34,6 +34,8 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <share.h>
 #include <string>
 #include <vector>
@@ -42,6 +44,11 @@
 #include "miniz.h"
 #include "mybikeswap_licence.h"
 #include "mybikeswap_riders.h"
+#include "mybikeswap_view.h"
+#include "pluginsdk.h"
+#include <psapi.h>
+#include <winhttp.h>
+#pragma comment(lib, "winhttp.lib")
 #include "offsets.h"
 
 namespace {
@@ -54,6 +61,7 @@ constexpr uint8_t kLicenceKey[32] = {0xad, 0x4d, 0x04, 0x77, 0xf7, 0xab, 0x5e, 0
 constexpr const char* kPrefix = "MyBikeSwap_";
 constexpr const char* kMarker = "mybikeswap.txt";
 constexpr const char* kBase = "bikes/250xf/";   // stock base files: every install has bikes.pkz
+constexpr int kViewSlots = 4;                    // other riders' swaps by view key at once
 
 // src: the swap's own folder. installed: it is in mods\bikes. hide: mods\bikes\<bike> has loose files to hide.
 // locked: its locked files, full paths as the game opens them. guid, model, shadow: a line of riders.txt; its
@@ -65,6 +73,7 @@ struct Swap {
     std::string guid, model, shadow;
     int opens = -1;      // its locked files open on this account: -1 not asked yet
     bool late = false;   // its bike was found after the game loaded it
+    int view = -1;       // a view-key slot (another rider's swap for a while): its index, guid "-" while free
 };
 
 uintptr_t g_base;
@@ -332,11 +341,21 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         if (ok) want.push_back(w);
     }
     for (const std::string& b : bad) Log("%s: left out", b.c_str());
+    // View-key slots: entries ready for other riders' swaps that arrive while riding with them (ViewLoop). Their files
+    // are only ever in memory, under these paths.
+    if (GetPrivateProfileIntA("view", "off", 0, iniPath.c_str()) == 0)
+        for (int k = 0; k < kViewSlots; ++k) {
+            const std::string src = g_riders + "\\view\\" + std::to_string(k);
+            Swap w{"", "view " + std::to_string(k), "", src, false, false, {}, {src + "\\model.edf", src + "\\model_shadow.edf"}, "-",
+                   src + "\\model.edf", src + "\\model_shadow.edf"};
+            w.view = k;
+            want.push_back(w);
+        }
 
     mz_zip_archive pkz{};
     bool open = false;
     for (Swap& w : want) {
-        const std::string& bike = w.guid.empty() ? w.bike : w.guid;
+        const std::string& bike = w.view >= 0 ? w.folder : w.guid.empty() ? w.bike : w.guid;
         if (!open && !(open = mz_zip_reader_init_file(&pkz, (gameDir + "bikes.pkz").c_str(), 0))) {
             Log("cannot read %sbikes.pkz: off", gameDir.c_str());
             return;
@@ -551,7 +570,8 @@ int __fastcall HkOpen(int* out, const char* path) {
         for (const Swap& s : g_swaps)
             if (const char* rel = Under(path, s.entry)) {
                 const std::string own = Source(s, rel);
-                if (s.bike.empty() || Exists(path) || Exists(own) || Exists(own + ".mxbsecure")) break;
+                if (s.bike.empty() || Exists(path) || Exists(own) || Exists(own + ".mxbsecure") || (s.view >= 0 && own == s.model) ||
+                    (s.view >= 0 && own == s.shadow)) break;
                 return g_open(out, (g_bikes + "\\" + s.bike + "\\" + rel).c_str());
             }
     return g_open(out, path);
@@ -813,6 +833,323 @@ uint64_t SteamId() {
     return u ? getId(u) : 0;
 }
 
+// ---- view keys: other riders' swaps while you ride with them ----------------------------------------------
+// ViewLoop (its own thread) reports the server, track and rider list every 30 s and gets a view key for each listed
+// rider who shares a swap (src/mybikeswap_view.h). Their locked files are fetched into memory and handed to the
+// mxbsecure plugin with the key (mxbsecure_view_open): it keeps them in memory under a view slot's paths and opens
+// them only until the key's expiry. The game thread (ViewTick, from Draw) puts the rider's GUID on the slot, which
+// makes the slot that rider's swap, and when the key runs out without a renewal takes it off and rebuilds that
+// rider stock: the game's own rider re-load (CHANGEINFO), after its gfx are torn down as session end does.
+
+using ViewOpen_t = int64_t (*)(const char*, const uint8_t*, size_t, const uint8_t*, size_t);
+using ViewRenew_t = int64_t (*)(const char*, const uint8_t*, size_t);
+using ViewClose_t = int64_t (*)(const char*);
+ViewOpen_t g_viewOpen;
+ViewRenew_t g_viewRenew;
+ViewClose_t g_viewClose;
+
+struct ViewSlot {
+    std::string owner, bike;   // set by ViewLoop when its files are held
+    uint64_t expires = 0;      // unix s: the earliest of its files' keys
+    bool held = false;         // ViewLoop: the files are in the mxbsecure plugin
+    bool applied = false;      // game thread: the slot's Swap carries the owner's GUID
+};
+ViewSlot g_slot[kViewSlots];
+std::mutex g_viewMu;
+std::string g_server, g_track;   // from EventInit, under g_viewMu
+std::string g_licence;           // mybikeswap.lic, for the control plane
+std::string g_api = "https://api.mxbsecure.com";
+std::vector<std::string> g_rebuild;   // game thread: GUIDs whose bike is to be built again
+std::string g_notice, g_noticeSub;
+ULONGLONG g_noticeUntil;
+
+uint64_t UnixNow() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return ((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000ull - 11644473600ull;
+}
+
+Swap* ViewSwap(int k) {
+    for (Swap& s : g_swaps) if (s.view == k) return &s;
+    return nullptr;
+}
+
+// The mxbsecure plugin's view exports, from whichever loaded module has them (it is mxbsecure-plugin.dlo today).
+bool FindViewExports() {
+    HMODULE mods[512];
+    DWORD need = 0;
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need)) return false;
+    for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512; ++i)
+        if (auto open = (ViewOpen_t)GetProcAddress(mods[i], "mxbsecure_view_open")) {
+            g_viewOpen = open;
+            g_viewRenew = (ViewRenew_t)GetProcAddress(mods[i], "mxbsecure_view_renew");
+            g_viewClose = (ViewClose_t)GetProcAddress(mods[i], "mxbsecure_view_close");
+            return g_viewRenew && g_viewClose;
+        }
+    return false;
+}
+
+// One request to the control plane. The HTTP status (0: not reached); the answer in *out, at most `cap` bytes.
+DWORD Http(const wchar_t* verb, const std::string& path, const std::string& body, std::string* out, size_t cap) {
+    URL_COMPONENTS u{sizeof(u)};
+    wchar_t host[256], wpath[1024];
+    const std::wstring api(g_api.begin(), g_api.end()), full = api + std::wstring(path.begin(), path.end());
+    u.lpszHostName = host, u.dwHostNameLength = 256, u.lpszUrlPath = wpath, u.dwUrlPathLength = 1024;
+    if (!WinHttpCrackUrl(full.c_str(), 0, 0, &u)) return 0;
+    DWORD status = 0;
+    HINTERNET ses = WinHttpOpen(L"MyBikeSwap", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) return 0;
+    WinHttpSetTimeouts(ses, 5000, 5000, 30000, 120000);
+    if (HINTERNET con = WinHttpConnect(ses, host, u.nPort, 0)) {
+        if (HINTERNET req = WinHttpOpenRequest(con, verb, wpath, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                               u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)) {
+            const std::string h = "Content-Type: application/json\r\nX-MXB-Licence: " + mybikeswap::Base64(g_licence) + "\r\n";
+            const std::wstring wh(h.begin(), h.end());
+            if (WinHttpSendRequest(req, wh.c_str(), (DWORD)-1, (void*)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) &&
+                WinHttpReceiveResponse(req, nullptr)) {
+                DWORD size = sizeof(status);
+                WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+                for (DWORD got = 0;;) {
+                    const size_t at = out->size();
+                    if (at >= cap) { status = 0; break; }
+                    out->resize(at + 65536 < cap ? at + 65536 : cap);
+                    if (!WinHttpReadData(req, &(*out)[at], (DWORD)(out->size() - at), &got)) { status = 0; out->resize(at); break; }
+                    out->resize(at + got);
+                    if (!got) break;
+                }
+            }
+            WinHttpCloseHandle(req);
+        }
+        WinHttpCloseHandle(con);
+    }
+    WinHttpCloseHandle(ses);
+    return status;
+}
+
+std::string ViewPath(int k, bool shadow) {
+    const Swap* s = ViewSwap(k);
+    return s ? (shadow ? s->shadow : s->model) : "";
+}
+
+// Reads the roster from this thread: a slot the game rewrites under us reads as garbage or faults, both harmless here.
+// SEH only (no C++ objects beside __try): the GUIDs as 18 hex digits each, how many.
+int RosterHex(char (*out)[19]) {
+    int n = 0;
+    __try {
+        for (int k = 0; k < mxb::ROSTER_MAX; ++k) {
+            const uintptr_t slot = g_base + mxb::RVA_ROSTER + (uintptr_t)k * mxb::ROSTER_STRIDE;
+            if (*(const int*)slot < 1) continue;
+            for (int b = 0; b < 9; ++b) {
+                const uint8_t v = *(const uint8_t*)(slot + mxb::ROSTER_GUID + 8 - b);
+                out[n][2 * b] = "0123456789ABCDEF"[v >> 4], out[n][2 * b + 1] = "0123456789ABCDEF"[v & 15];
+            }
+            out[n++][18] = 0;
+        }
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool RosterGuids(std::vector<std::string>* out) {
+    static char hex[mxb::ROSTER_MAX][19];
+    const int n = RosterHex(hex);
+    for (int i = 0; i < n; ++i) out->push_back(hex[i]);
+    return n >= 0;
+}
+
+// Hands one offer's files to the mxbsecure plugin, into a free slot. Each file is fetched into memory and freed as
+// soon as the plugin has its copy.
+void TakeOffer(const mybikeswap::ViewOffer& o, int k) {
+    uint64_t expires = UINT64_MAX;
+    std::vector<std::string> opened;
+    for (const mybikeswap::ViewFile& f : o.files) {
+        std::string blob;
+        blob.reserve((size_t)f.size);
+        const DWORD st = Http(L"GET", "/v1/myswap/share/file?owner=" + o.owner + "&name=" + f.name, "", &blob, 512u << 20);
+        const std::string path = ViewPath(k, f.shadow);
+        const int64_t r = st == 200 ? g_viewOpen(path.c_str(), (const uint8_t*)blob.data(), blob.size(), (const uint8_t*)f.key.data(), f.key.size()) : 0;
+        Log("view: %s %s: fetched %zu bytes (HTTP %lu), %s", o.owner.c_str(), f.name.c_str(), blob.size(), st, r > 0 ? "opens" : "does not open");
+        std::string().swap(blob);
+        if (r <= 0) {
+            if (f.shadow) continue;   // the stock shadow then
+            for (const std::string& p : opened) g_viewClose(p.c_str());
+            return;
+        }
+        opened.push_back(path);
+        expires = (uint64_t)r < expires ? (uint64_t)r : expires;
+    }
+    std::lock_guard<std::mutex> lk(g_viewMu);
+    g_slot[k].owner = o.owner, g_slot[k].bike = o.bike, g_slot[k].expires = expires, g_slot[k].held = true;
+}
+
+void ViewLoop() {
+    Sleep(10000);
+    for (;; Sleep(30000)) {
+        std::string server, track;
+        {
+            std::lock_guard<std::mutex> lk(g_viewMu);
+            server = g_server, track = g_track;
+        }
+        std::vector<std::string> roster;
+        if (server.empty() || !RosterGuids(&roster) || roster.size() < 2) continue;
+        std::string answer;
+        const DWORD st = Http(L"POST", "/v1/myswap/presence", mybikeswap::PresenceBody(server, track, roster), &answer, 1u << 20);
+        if (st != 200) {
+            static DWORD last = 1;
+            if (st != last) Log("view: the control plane answered %lu", st), last = st;
+            continue;
+        }
+        for (const mybikeswap::ViewOffer& o : mybikeswap::ParseOffers(answer)) {
+            if (o.owner == g_me) continue;
+            int held = -1, spare = -1;
+            {
+                std::lock_guard<std::mutex> lk(g_viewMu);
+                for (int k = 0; k < kViewSlots; ++k) {
+                    if (g_slot[k].held && g_slot[k].owner == o.owner) held = k;
+                    if (!g_slot[k].held && !g_slot[k].applied && spare < 0 && ViewSwap(k)) spare = k;
+                }
+            }
+            if (held >= 0) {   // a renewal: the same files, a later expiry
+                uint64_t expires = UINT64_MAX;
+                for (const mybikeswap::ViewFile& f : o.files) {
+                    const int64_t r = g_viewRenew(ViewPath(held, f.shadow).c_str(), (const uint8_t*)f.key.data(), f.key.size());
+                    if (r > 0 && (uint64_t)r < expires) expires = (uint64_t)r;
+                }
+                std::lock_guard<std::mutex> lk(g_viewMu);
+                if (expires != UINT64_MAX && g_slot[held].owner == o.owner) g_slot[held].expires = expires;
+            } else if (spare >= 0) {
+                TakeOffer(o, spare);
+            } else {
+                Log("view: %s shares a swap, but all %d view slots are in use", o.owner.c_str(), kViewSlots);
+            }
+        }
+    }
+}
+
+void Notice(const std::string& line, const char* sub) {
+    g_notice = line, g_noticeSub = sub, g_noticeUntil = 0;   // 8 s from when it is first drawn: not in the pits
+}
+
+std::string RiderName(const std::string& guid) {
+    int id;
+    std::string g, name;
+    for (int k = 0; k < mxb::ROSTER_MAX; ++k)
+        if (RosterSlot(k, &id, &g, &name) && g == guid && !name.empty()) return name;
+    return guid;
+}
+
+// ---- rebuilding a rider (FrostMod's RIDER REBUILD, src/frostmod.cpp) ----
+using BusFn = int64_t(__fastcall*)(uint32_t, void*, void*, void*, void*, void*, void*, void*, void*, void*, void*, void*,
+                                   void*, void*, void*, void*);
+bool g_canRebuild;
+
+bool Prologue(uintptr_t rva, const uint8_t* bytes, size_t n) { return !memcmp((const void*)(g_base + rva), bytes, n); }
+
+// 0x5E570's own test for skipping the builder: no change in progress and the local rider riding.
+bool BuildDeferred() {
+    if (*(const int*)(g_base + mxb::RVA_CHANGE_BUSY) != 0) return false;
+    const int own = *(const int*)(g_base + mxb::RVA_OWN_VEHICLE);
+    if (own < 1 || own > mxb::VEHICLE_MAX) return false;
+    return *(const int*)(g_base + mxb::RVA_VEHICLES + (uintptr_t)(own - 1) * mxb::VEHICLE_STRIDE + mxb::VEH_RIDING) != 0;
+}
+
+// Tear the rider's gfx down as session end does (the re-load alone memsets the block and leaves the old objects
+// drawn), re-load it, put back the notice line the re-load adds, and link it to its race slot again.
+bool RebuildVehicle(int i) {
+    __try {
+        const uintptr_t v = g_base + mxb::RVA_VEHICLES + (uintptr_t)i * mxb::VEHICLE_STRIDE, blk = v + mxb::VEH_GFX;
+        int conn = 0;
+        for (int r = 0; r < mxb::LOAD_REQUEST_MAX && !conn; ++r) {
+            const int* q = (const int*)(g_base + mxb::RVA_LOAD_REQUESTS + (uintptr_t)r * mxb::LOAD_REQUEST_STRIDE);
+            if (q[0] && q[0x30 / 4] == i + 1) conn = q[1];
+        }
+        const BusFn bus = *(BusFn*)(g_base + mxb::RVA_CMD_BUS_PTR);
+        if (!conn || !bus) return false;
+        ((int64_t(__fastcall*)(void*))(g_base + mxb::RVA_VEHICLE_GFX_FREE))((void*)blk);
+        if (const int stand = *(const int*)(v + mxb::VEH_HANDLE); stand > 0) {
+            bus(0x5C, (void*)(intptr_t)stand, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                nullptr, nullptr, nullptr, nullptr);
+            *(volatile int*)(v + mxb::VEH_HANDLE) = 0;
+        }
+        *(volatile int*)(blk + mxb::GFX_BUILT) = 0;
+        const int count = *(const int*)(g_base + mxb::RVA_NOTICE_COUNT), wrap = *(const int*)(g_base + mxb::RVA_NOTICE_WRAP),
+                  seq = *(const int*)(g_base + mxb::RVA_NOTICE_SEQ), at = count < mxb::NOTICE_MAX ? count : wrap;
+        static uint8_t saved[mxb::NOTICE_STRIDE];
+        const bool keep = at >= 0 && at < mxb::NOTICE_MAX;
+        if (keep) memcpy(saved, (const void*)(g_base + mxb::RVA_NOTICES + (uintptr_t)at * mxb::NOTICE_STRIDE), sizeof(saved));
+        const int rc = ((int(__fastcall*)(int))(g_base + mxb::RVA_RIDER_RELOAD))(conn);
+        if (keep) {
+            memcpy((void*)(g_base + mxb::RVA_NOTICES + (uintptr_t)at * mxb::NOTICE_STRIDE), saved, sizeof(saved));
+            *(volatile int*)(g_base + mxb::RVA_NOTICE_COUNT) = count, *(volatile int*)(g_base + mxb::RVA_NOTICE_WRAP) = wrap;
+            *(volatile int*)(g_base + mxb::RVA_NOTICE_SEQ) = seq;
+        }
+        const int raceNum = *(const int*)(v + mxb::VEH_KEY);
+        for (int e = 0, n = *(const int*)(g_base + mxb::RVA_RACE_ENTRY_COUNT); rc == 0 && e < n && e < 1000; ++e) {
+            const uintptr_t key = g_base + mxb::RVA_RACE_ENTRY_KEY + (uintptr_t)e * mxb::RACE_ENTRY_STRIDE;
+            if (*(const int*)key != raceNum) continue;
+            int payload[2] = {raceNum, *(const int*)(key + 0xC)};
+            ((int64_t(__fastcall*)(int*))(g_base + mxb::RVA_RIDER_LINK))(payload);
+            break;
+        }
+        return rc == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Game thread, every frame (Draw): slots in and out, and the rebuilds they ask for.
+void ViewTick() {
+    const uint64_t now = UnixNow();
+    {
+        std::lock_guard<std::mutex> lk(g_viewMu);
+        for (int k = 0; k < kViewSlots; ++k) {
+            ViewSlot& v = g_slot[k];
+            Swap* s = ViewSwap(k);
+            if (!s) continue;
+            if (v.held && !v.applied && v.expires > now) {
+                s->guid = v.owner, s->bike = v.bike, s->late = true, s->opens = -1;
+                v.applied = true;
+                g_rebuild.push_back(v.owner);
+                Notice(RiderName(v.owner) + "'s swap is on", "Seen while you're both on this server");
+                Log("view: %s's swap is on (%s, key until %llu)", v.owner.c_str(), v.bike.c_str(), (unsigned long long)v.expires);
+            } else if (v.held && v.expires <= now) {
+                g_viewClose(s->model.c_str()), g_viewClose(s->shadow.c_str());
+                if (v.applied) {
+                    g_rebuild.push_back(v.owner);
+                    Notice(RiderName(v.owner) + "'s swap is locked again", "The view key ran out: back to stock");
+                    Log("view: %s's key ran out, back to stock", v.owner.c_str());
+                }
+                s->guid = "-", s->bike.clear(), s->opens = -1;
+                v = ViewSlot{};
+            }
+        }
+    }
+    static ULONGLONG next = 0;
+    if (g_rebuild.empty() || !g_canRebuild || GetTickCount64() < next || BuildDeferred()) return;
+    const std::string guid = g_rebuild.front();
+    g_rebuild.erase(g_rebuild.begin());
+    for (int i = 0; i < mxb::VEHICLE_MAX; ++i) {
+        if (i == *(const int*)(g_base + mxb::RVA_OWN_VEHICLE) - 1 || !*(const int*)(g_base + mxb::RVA_VEHICLES + (uintptr_t)i * mxb::VEHICLE_STRIDE) ||
+            GuidOf(i, false) != guid)
+            continue;
+        const bool ok = RebuildVehicle(i);
+        Log("view: rebuilt %s's bike (vehicle %d): %s", guid.c_str(), i, ok ? "done" : "the game turned it down");
+        next = GetTickCount64() + 2000;
+    }
+}
+
+// The on-track notice, in the font this plugin registers (DrawInit).
+char g_fontName[64];
+struct PluginString {   // the game's SPluginString_t
+    char text[100];
+    float pos[2];          // 0..1 from the top left
+    int font;              // 1-based, into this plugin's own fonts
+    float size;
+    int justify;           // 0 left
+    unsigned long abgr;
+};
+PluginString g_strings[4];
+
 bool Licensed(const std::string& path) {
     if (!Exists(path)) {
         Log("no mybikeswap.lic beside the plugin: off");
@@ -833,6 +1170,7 @@ bool Licensed(const std::string& path) {
     char guid[19];
     sprintf_s(guid, "FF%016llX", (unsigned long long)id);
     g_me = guid;
+    g_licence = file;
     return true;
 }
 
@@ -882,10 +1220,26 @@ __declspec(dllexport) int Startup(char* savePath) {
         AddPaints();
         int riders = 0;
         for (Swap& s : g_swaps) {
+            if (s.view >= 0) continue;
             riders += !s.guid.empty();
             if (!Opens(s)) Log("%s: the locked swap does not open for this account, it stays stock", (s.guid.empty() ? s.bike : s.guid).c_str());
         }
         Log("on: your own bike draws its swap, %d riders from riders.txt draw theirs, everyone else is stock", riders);
+        if (ViewSwap(0)) {
+            char api[256] = {0};
+            GetPrivateProfileStringA("view", "server", "", api, sizeof(api), (dir + "mybikeswap.ini").c_str());
+            if (*api) g_api = api;
+            static const uint8_t reload[] = {0x40, 0x56, 0xb8, 0x10, 0xae, 0x00, 0x00, 0xe8};
+            static const uint8_t gfxFree[] = {0x40, 0x56, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x91, 0x54, 0x4c, 0x00, 0x00};
+            static const uint8_t link[] = {0x40, 0x56, 0x48, 0x83, 0xec, 0x30, 0x44, 0x8b, 0x0d};
+            g_canRebuild = Prologue(mxb::RVA_RIDER_RELOAD, reload, sizeof(reload)) && Prologue(mxb::RVA_VEHICLE_GFX_FREE, gfxFree, sizeof(gfxFree)) &&
+                           Prologue(mxb::RVA_RIDER_LINK, link, sizeof(link));
+            if (!FindViewExports()) Log("view keys: no mxbsecure plugin with view keys is loaded, other riders' shared swaps stay stock");
+            else {
+                std::thread(ViewLoop).detach();
+                Log("view keys: on (%s)%s", g_api.c_str(), g_canRebuild ? "" : ", but this game build can't rebuild a rider: a swap shows only on riders who join after its key");
+            }
+        }
     }
     return 0;
 }
@@ -898,13 +1252,64 @@ __declspec(dllexport) void Shutdown() {
     }
     if (g_log) fclose(g_log), g_log = nullptr;
 }
-__declspec(dllexport) void EventInit(void*, int) {
+__declspec(dllexport) void EventInit(void* data, int size) {
     if (g_copy) AddPaints();   // a mod reload (FrostMod) rebuilds the list without them
+    if (data && size >= (int)sizeof(sdk_mxb::SPluginsBikeEvent_t)) {
+        const auto* e = (const sdk_mxb::SPluginsBikeEvent_t*)data;
+        std::lock_guard<std::mutex> lk(g_viewMu);
+        g_server.assign(e->m_szServerName, strnlen(e->m_szServerName, sizeof(e->m_szServerName)));
+        g_track.assign(e->m_szTrackID, strnlen(e->m_szTrackID, sizeof(e->m_szTrackID)));
+        Log("event: server '%s', track '%s'", g_server.c_str(), g_track.c_str());
+    }
     for (const Swap& s : g_swaps)
-        Log("%s: '%s' is %s", (s.guid.empty() ? s.bike : s.guid).c_str(), s.folder.c_str(),
+        if (s.view < 0) Log("%s: '%s' is %s", (s.guid.empty() ? s.bike : s.guid).c_str(), s.folder.c_str(),
             BikeIndexOf(s.entry.c_str()) >= 0 ? "in the bike list" : "not in the bike list: it stays stock");
 }
-__declspec(dllexport) void EventDeinit() {}
+__declspec(dllexport) void EventDeinit() {
+    std::lock_guard<std::mutex> lk(g_viewMu);
+    g_server.clear(), g_track.clear();   // off the server: no more reports, so no more renewals
+}
+
+// The notice needs a font of this plugin's own: the game drops strings in any other.
+__declspec(dllexport) int DrawInit(int* numSprites, char** spriteName, int* numFonts, char** fontName) {
+    if (numSprites) *numSprites = 0;
+    if (spriteName) *spriteName = nullptr;
+    if (numFonts) *numFonts = 0;
+    if (fontName) *fontName = nullptr;
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&DrawInit, &self);
+    HRSRC res = FindResourceA(self, MAKEINTRESOURCEA(200), MAKEINTRESOURCEA(10));
+    HGLOBAL data = res ? LoadResource(self, res) : nullptr;
+    const void* p = data ? LockResource(data) : nullptr;
+    char dir[MAX_PATH] = {0};
+    if (!p || !numFonts || !fontName || !GetModuleFileNameA(self, dir, MAX_PATH)) return -1;
+    *strrchr(dir, '\\') = 0;
+    strcpy_s(g_fontName, "mybikeswap.fnt");
+    if (!WriteText(std::string(dir) + "\\" + g_fontName, std::string((const char*)p, SizeofResource(self, res)))) return -1;
+    *numFonts = 1, *fontName = g_fontName;
+    return 0;
+}
+__declspec(dllexport) void Draw(int, int* numQuads, void** quads, int* numStrings, void** strings) {
+    if (numQuads) *numQuads = 0;
+    if (quads) *quads = nullptr;
+    int n = 0;
+    if (g_viewOpen) ViewTick();
+    if (!g_notice.empty() && !g_noticeUntil) g_noticeUntil = GetTickCount64() + 8000;
+    if (!g_notice.empty() && GetTickCount64() < g_noticeUntil) {
+        const std::pair<const std::string*, float> lines[] = {{&g_notice, 0.032f}, {&g_noticeSub, 0.058f}};
+        for (const auto& l : lines) {
+            for (const float shadow : {0.0015f, 0.0f}) {
+                PluginString& t = g_strings[n++];
+                strncpy_s(t.text, l.first->c_str(), _TRUNCATE);
+                t.pos[0] = 0.021f + shadow, t.pos[1] = l.second + shadow * 1.6f;
+                t.font = 1, t.size = l.first == &g_notice ? 0.024f : 0.019f, t.justify = 0;
+                t.abgr = shadow ? 0xC0000000ul : l.first == &g_notice ? 0xFFFFFFFFul : 0xFFD4D8D8ul;
+            }
+        }
+    }
+    if (numStrings) *numStrings = n;
+    if (strings) *strings = n ? g_strings : nullptr;
+}
 __declspec(dllexport) void RunInit(void*, int) {}
 __declspec(dllexport) void RunDeinit() {}
 __declspec(dllexport) void RunStart() {}
@@ -912,4 +1317,9 @@ __declspec(dllexport) void RunStop() {}
 __declspec(dllexport) void RunLap(void*, int) {}
 __declspec(dllexport) void RunSplit(void*, int) {}
 __declspec(dllexport) void RunTelemetry(void*, int, float, float) {}
+// Called through a session in the pits too, where Draw is not: the game builds riders only while you aren't riding, so
+// that is where a swap goes on or comes off.
+__declspec(dllexport) void RaceTrackPosition(int, void*, int) {
+    if (g_viewOpen) ViewTick();
+}
 }

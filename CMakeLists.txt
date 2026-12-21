@@ -26,7 +26,7 @@ list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
 # animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
 set(ANIMATE_VERSION "1.1.0")
 # mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
-set(MYBIKESWAP_VERSION "1.1.0")
+set(MYBIKESWAP_VERSION "1.2.0")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on
@@ -301,7 +301,8 @@ FetchContent_Populate(monocypher)
 set(MONOCYPHER_SRC "${monocypher_SOURCE_DIR}/src/monocypher.c" "${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c")
 set(MONOCYPHER_INC "${monocypher_SOURCE_DIR}/src" "${monocypher_SOURCE_DIR}/src/optional")
 enable_language(C)   # miniz.c is C (tentative definitions)
-frostmod_version_rc(MYBIKESWAP_DLL_RC VFT_DLL "mybikeswap.dlo" "My Bike Swap - your modelswap on your bike only, for MX Bikes")
+frostmod_version_rc(MYBIKESWAP_DLL_RC VFT_DLL "mybikeswap.dlo" "My Bike Swap - your modelswap on your bike only, for MX Bikes"
+                    "200 RCDATA \"${CMAKE_SOURCE_DIR}/src/font/coach.fnt\"\n")
 add_library(mybikeswap SHARED src/mybikeswap.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
@@ -323,6 +324,8 @@ target_include_directories(mybikeswap_licence_test PRIVATE ${MONOCYPHER_INC})
 add_test(NAME mybikeswap_licence COMMAND mybikeswap_licence_test)
 add_executable(mybikeswap_riders_test tests/mybikeswap_riders_test.cpp)
 add_test(NAME mybikeswap_riders COMMAND mybikeswap_riders_test)
+add_executable(mybikeswap_view_test tests/mybikeswap_view_test.cpp)
+add_test(NAME mybikeswap_view COMMAND mybikeswap_view_test)
 add_executable(offsets_test tests/offsets_test.cpp)
 add_test(NAME offsets COMMAND offsets_test)
 add_executable(aob_test tests/aob_test.cpp)

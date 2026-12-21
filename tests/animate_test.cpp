@@ -40,19 +40,6 @@ static double Mean(const Image& im, int y0, int y1) {
 }
 
 int main() {
-    // Saved by Notepad as "UTF-8 with BOM": three bytes before the first line, which is still the first section.
-    {
-        const std::string bom = "\xEF\xBB\xBF";
-        std::string bad;
-        const Config c = Parse(bom + "[channel6]\npreset = dash\n", &bad);
-        CHECK(c.on[6] && c.spec[6].preset == P_DASH && bad.empty(), "the first section of an animate.ini with a BOM is read: %s", bad.c_str());
-        const Pack p = ParsePack(bom + "[pack]\nname = Mine\nchannel = 6\n", &bad);
-        CHECK(p.name == "Mine" && p.channel[6] && bad.empty(), "and of a pack.ini: %s", bad.c_str());
-        Screen s;
-        s.name = "watch", s.texture = "watch";
-        const std::string saved = WithScreen(bom + "[watch]\ntexture = watch\naccent1 = 00ff00\n", s);
-        CHECK(Parse(saved).screens.size() == 1 && saved.compare(0, 7, "[watch]") == 0, "the menu saves over that section, not beside it:\n%s", saved.c_str());
-    }
     // The ini: sections per channel, case and comments ignored, colours as hex.
     {
         std::string bad;
@@ -413,6 +400,19 @@ int main() {
               "saving over a section keeps its colours and every other section:\n%s", now.c_str());
         CHECK(now.find("; mine") == 0 && WithScreen(now, s) == now, "comments stay, and saving twice changes nothing");
         CHECK(Parse(WithScreen("", s)).screens.size() == 1, "a new file");
+    }
+    // Saved by Notepad as "UTF-8 with BOM": three bytes before the first line, which is still the first section.
+    {
+        const std::string bom = "\xEF\xBB\xBF";
+        std::string bad;
+        const Config c = Parse(bom + "[channel6]\npreset = dash\n", &bad);
+        CHECK(c.on[6] && c.spec[6].preset == P_DASH && bad.empty(), "the first section of an animate.ini with a BOM is read: %s", bad.c_str());
+        const Pack p = ParsePack(bom + "[pack]\nname = Mine\nchannel = 6\n", &bad);
+        CHECK(p.name == "Mine" && p.channel[6] && bad.empty(), "and of a pack.ini: %s", bad.c_str());
+        Screen s;
+        s.name = "watch", s.texture = "watch";
+        const std::string saved = WithScreen(bom + "[watch]\ntexture = watch\naccent1 = 00ff00\n", s);
+        CHECK(Parse(saved).screens.size() == 1 && saved.compare(0, 7, "[watch]") == 0, "the menu saves over that section, not beside it:\n%s", saved.c_str());
     }
     // Turn and Mirror: three more quarter turns undo one.
     {

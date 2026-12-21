@@ -394,6 +394,10 @@ add_test(NAME animate COMMAND animate_test)
 if(WIN32)
     add_executable(animate_update_test tests/animate_update_test.cpp)
     add_test(NAME animate_update COMMAND animate_update_test)
+    # The Lottie paints' player on ThorVG itself: a broken file is skipped, the next one plays.
+    add_executable(animate_lottie_test tests/animate_lottie_test.cpp src/animate_lottie.cpp)
+    target_link_libraries(animate_lottie_test PRIVATE thorvg)
+    add_test(NAME animate_lottie COMMAND animate_lottie_test)
 endif()
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)

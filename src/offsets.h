@@ -658,6 +658,7 @@ constexpr uintptr_t RVA_BIKE_PAINT_LOOKUP = 0x454B0; // stand clone: (block, bik
 constexpr uintptr_t RVA_BIKE_TEMPLATE_COPY = 0x4C910; // (void* gfxBlock, int bikeIdx, int tyre, ...)
 constexpr uintptr_t RVA_BIKE_GFX_LOAD = 0x48060; // int(bikeIdx, mode), skipped if entry+0x5D0 != 0
 constexpr int       BIKE_GFX_STATE = 0x5D0; // int in bike entry: 0 = gfx not loaded
+constexpr int       BIKE_COCKPIT_STATE = 0xF70; // same, for its cockpit (the loader's second half)
 // The main menu's bike: one gfx block of its own, outside the vehicle records. Its page (21e 0xE8790,
 // ID_PLACEHOLDER) frees and rebuilds it through the deferred builder on every bike or paint pick.
 constexpr uintptr_t RVA_MENU_GFX = 0x4CACC0;
@@ -684,6 +685,15 @@ constexpr uintptr_t RVA_BIKE_PAINTS_ARG  = 0x109DE94; // the int bus 0xCF takes 
 constexpr uintptr_t RVA_LOAD_REQUESTS    = 0xE5A6A0;  // 100 x 0x40: +0 live, +4 conn id, +0x30 vehicle+1
 constexpr int       LOAD_REQUEST_MAX     = 100;
 constexpr int       LOAD_REQUEST_STRIDE  = 0x40;
+// The riders in the session: 50 slots filled by CLIENTS_LIST (0x2A5394), +0 state (0 = free), +4 the conn id a load
+// request names, +0x14 the 684-byte block the rider's own client built (0x5FF60): name, bike, gear and at +0x288 its GUID,
+// 9 bytes, low byte first (FF + SteamID64). The server relays the block as it came.
+constexpr uintptr_t RVA_ROSTER           = 0x599044;
+constexpr int       ROSTER_MAX = 50, ROSTER_STRIDE = 0x2E0, ROSTER_ID = 0x04, ROSTER_NAME = 0x14, ROSTER_GUID = 0x29C;
+// A replay's riders (copied out by 0x117D60): +0 live, +4 name, +0x24 bike, +0x264 race number. No GUID in there.
+constexpr uintptr_t RVA_REPLAY_RIDERS    = 0xE4BA88;
+constexpr int       REPLAY_RIDER_MAX = 50, REPLAY_RIDER_STRIDE = 0x2A0, REPLAY_RIDER_NAME = 0x04;
+constexpr int       VEH_REPLAY_SLOT  = 0x5B18;     // a replay vehicle's row in RVA_REPLAY_RIDERS, set before it is built
 constexpr int VEH_KEY = 0x0C, VEH_ID = 0x04, VEH_KIND = 0x270, VEH_50A8 = 0x50A8, VEH_LIVE2 = 0x50AC,
               VEH_ENTITY_ON = 0x50B0, VEH_ENTITY = 0x50B8, VEH_50BC = 0x50BC, VEH_SUB = 0x4EEC,
               VEH_5838 = 0x5838, VEH_TEAM = 0x5B20;

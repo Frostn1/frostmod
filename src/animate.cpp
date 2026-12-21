@@ -691,6 +691,8 @@ void FillPrints(const Names& n) {
         g_live = lives, ++g_liveGen;
     }
     for (const auto& s : save) {
+        const std::string ini = ReadFile(s.first), text = animate::NoBom(ini);
+        if (text != ini) animate_update::Install(s.first, text);   // Windows wouldn't find the first section either
         WritePrivateProfileStringA(s.second.name.c_str(), "print", animate::PrintText(s.second.print).c_str(), s.first.c_str());
         Log("screen %s: the picture of %s is read from the model and kept in %s", s.second.name.c_str(), s.second.texture.c_str(), s.first.c_str());
     }

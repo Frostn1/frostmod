@@ -769,7 +769,7 @@ struct Face {
     int    screen = -1;           // an index into g_lives, or kDraft; -1: a frost_custom channel or a paint
     laptimer::Orient o = laptimer::TOP_FIRST;
     std::vector<uint8_t> shown;   // the canvas last uploaded, so an unchanged screen costs no upload
-    uint64_t nextAt = 0;          // next update due (ms): screens 30 a second, paints ~80
+    uint64_t nextAt = 0;          // next update due (ms): screens 30 or 60 a second (animate::Due), paints ~80
     bool glow = false, glowSeen = false;
     int paint = -1, frame = -1;   // an animated paint: its g_paints index and the frame shown
     bool cpu = false;             // the GPU can't draw into it: whole frames are uploaded instead
@@ -1757,10 +1757,7 @@ void Frame() {
             f.frame = i, ++g_screenUploads;
             continue;
         }
-        if (spec.animated()) {
-            if (now < f.nextAt) continue;
-            f.nextAt = (std::max)(f.nextAt + (f.bulbs ? 16 : 33), now);   // due times step from the last one: lateness doesn't add up; bulbs step at 60 a second, clear of 30
-        }
+        if (!animate::Due(spec, now, &f.nextAt)) continue;
         Content(slot, chosen, cfg, v, now, canvas);
         if (slot.l && (slot.l->s.turn || slot.l->s.mirror)) {
             static Image turned;

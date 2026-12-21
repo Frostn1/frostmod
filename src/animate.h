@@ -46,6 +46,16 @@ struct Spec {
     int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : 128; }
 };
 
+/// Is a screen to be drawn again at `now` (ms)? `nextAt` is kept per screen. Telemetry comes 50 times a second and a
+/// face of pictures costs milliseconds to draw, so none is drawn on every frame of the game: 60 times a second, the
+/// slow glow of rims and plates 30. Due times step from the last one: lateness doesn't add up.
+inline bool Due(const Spec& s, uint64_t now, uint64_t* nextAt) {
+    if (now < *nextAt) return false;
+    const uint64_t next = *nextAt + (s.preset == P_RIMS || s.preset == P_NUMBER ? 33 : 16);
+    *nextAt = next > now ? next : now;
+    return true;
+}
+
 /// A screen on any texture: a section with a name of the creator's choosing.
 struct Screen {
     std::string name;      // the section's

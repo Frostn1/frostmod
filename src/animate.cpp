@@ -1652,20 +1652,21 @@ void Frame() {
     static Image canvas;
     bool bound = false;
     auto begin = [&] {
-        if (bound) return true;
-        GLint pbo = 0;   // the game has an unpack buffer bound: try next frame
-        glGetIntegerv(0x88EF /*GL_PIXEL_UNPACK_BUFFER_BINDING*/, &pbo);
-        if (pbo) return false;
+        if (bound) return;
+        using BindBuffer_t = void(APIENTRY*)(GLenum, GLuint);
+        static const auto bindBuffer = (BindBuffer_t)wglGetProcAddress("glBindBuffer");
         bound = true;
         glPushAttrib(GL_TEXTURE_BIT);
+        // The unpack buffer binding is pixel-store state (ARB_pixel_buffer_object), so the pop puts
+        // the game's back: no glGet, which would drain NVIDIA's threaded queue every frame.
         glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+        bindBuffer(0x88EC /*GL_PIXEL_UNPACK_BUFFER*/, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
         glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
         glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
-        return true;
     };
     if (g_restore && begin()) {
         for (const Original& o : g_originals)
@@ -1694,7 +1695,8 @@ void Frame() {
             if (f.frame == kStill) f.frame = -1;
             if (a.lottie) {
                 const uint8_t* px = a.fresh;
-                if (!px || !begin()) continue;
+                if (!px) continue;
+                begin();
                 LARGE_INTEGER t0, t1;
                 QueryPerformanceCounter(&t0);
                 // Into the paint's own texture once (same layout as the still), then drawn into each face
@@ -1722,7 +1724,7 @@ void Frame() {
             const uint64_t ms = uint64_t(qpc.QuadPart * 1000 / qfq.QuadPart);
             if (!f.cpu && ms < f.nextAt) continue;
             f.nextAt = ms + 12;
-            if (!begin()) return;
+            begin();
             LARGE_INTEGER t0, t1;
             QueryPerformanceCounter(&t0);
             if (!f.cpu && !Crossfade(f, a, i, a.phase - std::floor(a.phase)))
@@ -1766,7 +1768,7 @@ void Frame() {
             std::swap(canvas, turned);
         }
         if (canvas.px == f.shown) continue;
-        if (!begin()) return;
+        begin();
         Upload(f, canvas);
         ++g_screenUploads;
         f.shown = canvas.px;

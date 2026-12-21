@@ -40,6 +40,16 @@ static double Mean(const Image& im, int y0, int y1) {
 }
 
 int main() {
+    // How often a screen is drawn, in a game at 240 frames a second: never on every frame.
+    for (const Preset preset : {P_WATCH, P_DASH, P_SINGLE, P_LIGHTS, P_RIMS, P_NUMBER}) {
+        Spec s;
+        s.preset = preset;
+        const bool slow = preset == P_RIMS || preset == P_NUMBER;
+        uint64_t nextAt = 0;
+        int drawn = 0;
+        for (int frame = 0; frame < 2400; ++frame) drawn += Due(s, 1000000 + frame * 1000 / 240, &nextAt);
+        CHECK(slow ? drawn >= 290 && drawn <= 310 : drawn >= 580 && drawn <= 630, "preset %d: %d draws in 10 seconds", int(preset), drawn);
+    }
     // The ini: sections per channel, case and comments ignored, colours as hex.
     {
         std::string bad;

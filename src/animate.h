@@ -191,11 +191,15 @@ inline bool IsPicture(const std::string& show) {
     return (end == ".png" || end == ".gif") && show.find_first_of("\\/:") == std::string::npos;
 }
 
+/// Without the three bytes Notepad's "UTF-8 with BOM" puts before the first line: with them that line is no [section].
+inline std::string NoBom(const std::string& text) { return text.compare(0, 3, "\xEF\xBB\xBF") ? text : text.substr(3); }
+
 /// Calls `section(name, raw)` for each [name] (lower case, inside the brackets) and `key(k, v, raw)` for each
 /// k = v under it; `;` starts a comment. Either returns false for a line it can't use, and that
 /// line goes into `bad`, so a typo shows in the log instead of silently.
 template <class S, class K>
-inline void Lines(const std::string& text, std::string* bad, S section, K key) {
+inline void Lines(const std::string& file, std::string* bad, S section, K key) {
+    const std::string text = NoBom(file);
     size_t at = 0;
     while (at <= text.size()) {
         size_t nl = text.find('\n', at);
@@ -285,7 +289,8 @@ inline std::string SectionText(const Screen& s) {
 
 /// The ini with `s` in it: in place of the section of that name (keeping the keys the menu doesn't
 /// set, such as colours), or after everything else. Other sections stay as they were written.
-inline std::string WithScreen(const std::string& text, const Screen& s) {
+inline std::string WithScreen(const std::string& file, const Screen& s) {
+    const std::string text = NoBom(file);
     std::string before, after, kept;
     int at = 0;   // 0 before the section, 1 in it, 2 past it
     for (size_t i = 0; i < text.size();) {

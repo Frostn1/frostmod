@@ -86,7 +86,7 @@ struct Player {
         }
         cv.notify_one();
         if (worker.joinable()) worker.join();
-        canvas->remove();   // the picture belongs to the animation: off the canvas before it goes
+        if (canvas) canvas->remove();   // the picture belongs to the animation: off the canvas before it goes. None for a file that didn't load
         canvas.reset();
         delete anim;
         std::lock_guard<std::mutex> l(g_initMx);

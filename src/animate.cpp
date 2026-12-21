@@ -1660,7 +1660,7 @@ void Frame() {
         // The unpack buffer binding is pixel-store state (ARB_pixel_buffer_object), so the pop puts
         // the game's back: no glGet, which would drain NVIDIA's threaded queue every frame.
         glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-        bindBuffer(0x88EC /*GL_PIXEL_UNPACK_BUFFER*/, 0);
+        if (bindBuffer) bindBuffer(0x88EC /*GL_PIXEL_UNPACK_BUFFER*/, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
@@ -1668,7 +1668,8 @@ void Frame() {
         glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
         glPixelStorei(GL_UNPACK_LSB_FIRST, GL_FALSE);
     };
-    if (g_restore && begin()) {
+    if (g_restore) {
+        begin();
         for (const Original& o : g_originals)
             if (g_tex.count(o.id)) Put(o.id, o.im.w, o.im.h, o.levels, o.im.px);
         g_originals.clear(), g_restore = false;
@@ -1681,7 +1682,7 @@ void Frame() {
             constexpr int kStill = -2;   // f.frame: animated paints are off and the first frame is in the texture
             if (!paintsOn) {
                 if (f.frame == kStill) continue;
-                if (!begin()) return;
+                begin();
                 if (a.lottie && !a.tex.empty()) {   // the Lottie's last frame is in tex[0]: the still goes back in
                     glBindTexture(GL_TEXTURE_2D, a.tex[0]);
                     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, a.frames[0].w, a.frames[0].h, GL_RGBA, GL_UNSIGNED_BYTE, a.frames[0].px.data());
@@ -1751,7 +1752,7 @@ void Frame() {
         if (slot.l && !chosen && !slot.l->frames.empty()) {   // a picture: drawn when its next frame is due
             const int i = FrameAt(*slot.l, now);
             if (i == f.frame) continue;
-            if (!begin()) return;
+            begin();
             animate::Turned(slot.l->frames[size_t(i)], slot.l->s.turn, slot.l->s.mirror, canvas);
             Upload(f, canvas);
             f.frame = i, ++g_screenUploads;

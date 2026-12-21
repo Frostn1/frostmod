@@ -11,7 +11,8 @@
 //   - while the game builds the own rider's bike gfx, on track or in the main menu, the hooks hand it that
 //     entry's index instead of the real bike's. Files read during that build that name the real bike's folder
 //     (a stock .hrc names bikes\<bike>\model.edf) come from the swap when it has them (OwnScope). The vehicle record's bike folder (+0x30), which physics
-//     and the server read, is never written.
+//     and the server read, is never written. A shadow mesh the game asks for by a name the swap lacks is the
+//     swap's own low model, not the real bike's (Stands).
 // A locked file opens through the mxbsecure plugin's own hook; when it doesn't open (another account's
 // file) the bike stays stock (Opens).
 // 1.0.2 and older read swaps from <save>\My Bike Swap\ (the model may sit one or two folders down), named for the bike or mapped in mybikeswap.ini
@@ -29,11 +30,13 @@
 #include <cstring>
 #include <share.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "MinHook.h"
 #include "miniz.h"
 #include "mybikeswap_licence.h"
+#include "mybikeswap_shadow.h"
 #include "offsets.h"
 
 namespace {
@@ -48,7 +51,13 @@ constexpr const char* kMarker = "mybikeswap.txt";
 constexpr const char* kBase = "bikes/250xf/";   // stock base files: every install has bikes.pkz
 
 // src: the swap's own folder. installed: it is in mods\bikes. hide: mods\bikes\<bike> has loose files to hide.
-struct Swap { std::string bike, folder, entry, src; bool installed, hide; std::vector<std::string> paints, locked; };
+// stands: shadow meshes the game asks for that the swap doesn't ship, and its own file read in their place (Stands).
+struct Swap {
+    std::string bike, folder, entry, src;
+    bool installed, hide;
+    std::vector<std::string> paints, locked;
+    std::vector<std::pair<std::string, std::string>> stands;
+};
 
 uintptr_t g_base;
 FILE* g_log;
@@ -140,6 +149,19 @@ std::vector<std::string> Locked(const std::string& dir) {
 bool HasModel(const std::string& dir) {
     for (const std::string& f : List(dir, false)) if (EndsWith(f, ".edf") || EndsWith(f, ".edf.mxbsecure")) return true;
     return false;
+}
+
+// The swap's own shadow meshes, for the files the game's shadow blocks name and the swap lacks (ShadowStands in
+// src/mybikeswap_shadow.h). Without this the lacking name is read from the real bike's .pkz and the swap casts the
+// stock bike's shadow.
+std::vector<std::pair<std::string, std::string>> Stands(const std::string& dir) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, (dir + "\\gfx.cfg").c_str(), "rb") || !f) return mybikeswap::ShadowStands(List(dir, false), nullptr);
+    std::string gfx;
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) gfx.append(buf, n);
+    fclose(f);
+    return mybikeswap::ShadowStands(List(dir, false), &gfx);
 }
 
 // The folder of a swap that holds its model: the folder itself, or the one folder inside it that does, two levels
@@ -274,7 +296,7 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         const std::string src = in ? dir : ModelDir(dir);
         if (BikeIndexOf(bike.c_str()) < 0) Log("%s: no bike has that folder name, that line does nothing", bike.c_str());
         else if (src.empty()) Log("%s: no model.edf in %s", bike.c_str(), dir.c_str());   // mods\bikes may have one
-        else want.push_back({bike, folder, "", src, in, in || installed(bike), {}, Locked(src)});
+        else want.push_back({bike, folder, "", src, in, in || installed(bike), {}, Locked(src), {}});
     };
     for (const char* line = section; *line; line += strlen(line) + 1) {
         const std::string text = Trim(line);
@@ -313,6 +335,7 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         sprintf_s(name, "%s%08x", kPrefix, h);
         const std::string dir = bikes + "\\" + name;
         if (Ours(name)) Remove(dir);
+        w.stands = Stands(w.src);
         if (IsDir(dir)) {
             Log("%s: %s exists and is not ours, that bike stays stock", bike.c_str(), dir.c_str());
             continue;
@@ -325,6 +348,7 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         w.entry = name;
         g_swaps.push_back(w);
         Log("%s: swap found in %s%s, ready as %s", bike.c_str(), w.src.c_str(), w.locked.empty() ? "" : " (locked file)", name);
+        for (const auto& st : w.stands) Log("%s: its shadow %s is the swap's %s", bike.c_str(), st.first.c_str(), st.second.c_str());
     }
     if (open) mz_zip_reader_end(&pkz);
 }
@@ -445,6 +469,18 @@ const Swap* SwapOfEntry(int idx) {
     return nullptr;
 }
 
+// The swap's own file read in place of a shadow mesh it lacks, or null.
+const char* Stand(const Swap& s, const char* rel) {
+    for (const auto& st : s.stands) if (!_stricmp(rel, st.first.c_str())) return st.second.c_str();
+    return nullptr;
+}
+
+// Where a file of the swap's entry really is: beside its model, its own shadow standing in for one it lacks.
+std::string Source(const Swap& s, const char* rel) {
+    const char* stand = Stand(s, rel);
+    return s.src + "\\" + (stand ? stand : rel);
+}
+
 // The game's only way to a loose file: every reader ends at this jump to the CRT's fopen, the mxbsecure
 // plugin's hook being behind it.
 void* __cdecl HkFopen(const char* path, const char* mode) {
@@ -453,10 +489,10 @@ void* __cdecl HkFopen(const char* path, const char* mode) {
         const char* rel = Under(path, s.bike);
         const char* name = rel ? (std::max)(strrchr(rel, '\\'), strrchr(rel, '/')) : nullptr;
         if (rel && _strnicmp(rel, "paints", 6) && Hidden(name ? name + 1 : rel)) {   // a swap's subfolders too
-            if (s.installed) return g_fopen(path, mode);   // the folder is the swap: not hidden from its owner
-            const std::string own = s.src + "\\" + rel;
+            if (s.installed && !Stand(s, rel)) return g_fopen(path, mode);   // the folder is the swap: not hidden from its owner
+            const std::string own = Source(s, rel);
             if (Exists(own) || Exists(own + ".mxbsecure")) {
-                if (InterlockedIncrement(&g_ownLogs) < 40) Log("your bike: read %s\\%s (named as the real bike's)", s.folder.c_str(), rel);
+                if (InterlockedIncrement(&g_ownLogs) < 40) Log("your bike: read %s (named as the real bike's)", own.c_str());
                 return g_fopen(own.c_str(), mode);
             }
         }
@@ -470,8 +506,9 @@ void* __cdecl HkFopen(const char* path, const char* mode) {
             }
             if (const char* rel = Under(path, s.entry)) {
                 if (void* f = g_fopen(path, mode)) return f;
-                void* f = g_fopen((s.src + "\\" + rel).c_str(), mode);
-                if (f && EndsWith(rel, ".edf") && InterlockedIncrement(&g_fileLogs) < 80) Log("your bike: read %s\\%s", s.folder.c_str(), rel);
+                const std::string own = Source(s, rel);
+                void* f = g_fopen(own.c_str(), mode);
+                if (f && EndsWith(rel, ".edf") && InterlockedIncrement(&g_fileLogs) < 80) Log("your bike: read %s", own.c_str());
                 return f;
             }
         }
@@ -484,7 +521,7 @@ int __fastcall HkOpen(int* out, const char* path) {
     if (path)
         for (const Swap& s : g_swaps)
             if (const char* rel = Under(path, s.entry)) {
-                const std::string own = s.src + "\\" + rel;
+                const std::string own = Source(s, rel);
                 if (Exists(path) || Exists(own) || Exists(own + ".mxbsecure")) break;
                 return g_open(out, (g_bikes + "\\" + s.bike + "\\" + rel).c_str());
             }

@@ -396,6 +396,14 @@ add_test(NAME animate COMMAND animate_test)
 if(WIN32)
     add_executable(animate_update_test tests/animate_update_test.cpp)
     add_test(NAME animate_update COMMAND animate_update_test)
+    # My Bike Swap's entries on disk: the plugin's own source on a stand-in for the game's memory.
+    add_executable(mybikeswap_files_test tests/mybikeswap_files_test.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
+        "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+        "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c")
+    target_include_directories(mybikeswap_files_test PRIVATE "${minhook_SOURCE_DIR}/include" "${miniz_SOURCE_DIR}" ${MONOCYPHER_INC})
+    target_compile_definitions(mybikeswap_files_test PRIVATE MYBIKESWAP_VERSION="${MYBIKESWAP_VERSION}"
+        MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+    add_test(NAME mybikeswap_files COMMAND mybikeswap_files_test)
 endif()
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)

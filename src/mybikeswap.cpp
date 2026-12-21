@@ -101,15 +101,27 @@ std::vector<std::string> List(const std::string& dir, bool dirs) {
     return out;
 }
 
+bool ReadOnly(const std::string& f) {
+    const DWORD a = GetFileAttributesA(f.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY);
+}
+
+// Windows deletes no read-only file, and 1.0.5 and older linked read-only paints in as they were.
+void Delete(const std::string& f) {
+    if (!DeleteFileA(f.c_str()) && ReadOnly(f) && SetFileAttributesA(f.c_str(), FILE_ATTRIBUTE_NORMAL)) DeleteFileA(f.c_str());
+}
+
 // Only the shallow shape Build makes, so a folder of ours never takes anything else with it.
 void Remove(const std::string& dir) {
-    for (const std::string& f : List(dir + "\\paints", false)) DeleteFileA((dir + "\\paints\\" + f).c_str());
+    for (const std::string& f : List(dir + "\\paints", false)) Delete(dir + "\\paints\\" + f);
     RemoveDirectoryA((dir + "\\paints").c_str());
-    for (const std::string& f : List(dir, false)) DeleteFileA((dir + "\\" + f).c_str());
+    for (const std::string& f : List(dir, false)) Delete(dir + "\\" + f);
     RemoveDirectoryA(dir.c_str());
 }
 
+// A read-only file is copied, not linked: a link shares the flag, and the copy can lose it.
 bool LinkOrCopy(const std::string& from, const std::string& to) {
+    if (ReadOnly(from)) return CopyFileA(from.c_str(), to.c_str(), FALSE) && SetFileAttributesA(to.c_str(), FILE_ATTRIBUTE_NORMAL);
     return CreateHardLinkA(to.c_str(), from.c_str(), nullptr) || CopyFileA(from.c_str(), to.c_str(), FALSE);
 }
 
@@ -213,9 +225,17 @@ bool Build(mz_zip_archive& pkz, const std::string& dir, const std::string& name,
     return WriteText(dir + "\\" + name + ".ini", out) && WriteText(dir + "\\" + kMarker, s.bike + "\n" + s.folder + "\n");
 }
 
+// An entry of ours has the marker. One left without it (the game closed while it was being made, or a paint in it
+// that could not be deleted) is still ours when it holds nothing Build doesn't write.
 bool Ours(const std::string& d) {
-    return !_strnicmp(d.c_str(), kPrefix, strlen(kPrefix)) &&
-           GetFileAttributesA((g_bikes + "\\" + d + "\\" + kMarker).c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (_strnicmp(d.c_str(), kPrefix, strlen(kPrefix))) return false;
+    const std::string dir = g_bikes + "\\" + d, own = d + ".";
+    if (Exists(dir + "\\" + kMarker)) return true;
+    if (!IsDir(dir)) return false;
+    for (const std::string& f : List(dir, true)) if (_stricmp(f.c_str(), "paints")) return false;
+    for (const std::string& f : List(dir, false))
+        if (_strnicmp(f.c_str(), "250xf.", 6) && _strnicmp(f.c_str(), own.c_str(), own.size())) return false;
+    return true;
 }
 
 uintptr_t BikeEntry(int i) {

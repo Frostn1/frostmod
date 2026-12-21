@@ -36,6 +36,7 @@
 #include "MinHook.h"
 #include "miniz.h"
 #include "mybikeswap_licence.h"
+#include "mybikeswap_shadow.h"
 #include "offsets.h"
 
 namespace {
@@ -138,46 +139,17 @@ bool HasModel(const std::string& dir) {
     return false;
 }
 
-// The swap's own shadow meshes, for the files the game's shadow blocks name and the swap lacks. A bike's gfx.cfg
-// casts the shadow from a low model (shadow { file = model_shadow.edf }, 250xf_s.edf) and its ground shadow from
-// another (ambientshadow); a swap often ships its own under another name (<name>_s.edf, <name>_as.edf). Without
-// this the lacking name is read from the real bike's .pkz and the swap casts the stock bike's shadow. The names
-// are its gfx.cfg's, or the stock bikes' model_shadow.edf when it has none and the .pkz's gfx.cfg is used.
+// The swap's own shadow meshes, for the files the game's shadow blocks name and the swap lacks (ShadowStands in
+// src/mybikeswap_shadow.h). Without this the lacking name is read from the real bike's .pkz and the swap casts the
+// stock bike's shadow.
 std::vector<std::pair<std::string, std::string>> Stands(const std::string& dir) {
-    const auto has = [&](const std::string& f) { return Exists(dir + "\\" + f) || Exists(dir + "\\" + f + ".mxbsecure"); };
-    std::string low, ground;   // the swap's own: shadow, ambient shadow
-    for (const std::string& f : List(dir, false)) {
-        const std::string n = EndsWith(f, ".mxbsecure") ? f.substr(0, f.size() - 10) : f;
-        if (low.empty() && (EndsWith(n, "_s.edf") || EndsWith(n, "_shadow.edf"))) low = n;
-        if (ground.empty() && EndsWith(n, "_as.edf")) ground = n;
-    }
-    std::vector<std::pair<std::string, std::string>> out;
-    const auto stand = [&](const std::string& name, const std::string& own) {
-        if (own.empty() || name.empty() || name.find_first_of("\\/:") != std::string::npos || has(name)) return;
-        for (const auto& o : out) if (!_stricmp(o.first.c_str(), name.c_str())) return;
-        out.push_back({name, own});
-    };
     FILE* f = nullptr;
-    if (fopen_s(&f, (dir + "\\gfx.cfg").c_str(), "rb") || !f) {
-        stand("model_shadow.edf", low);
-        return out;
-    }
-    std::string prev, block;
-    char buf[512];
-    while (fgets(buf, sizeof(buf), f)) {
-        std::string line = Trim(buf);
-        if (line.size() > 1 && line.back() == '{') prev = Trim(line.substr(0, line.size() - 1)), line = "{";
-        if (line == "{") block = prev;
-        else if (line == "}") block.clear();
-        else if (const size_t eq = line.find('='); eq != std::string::npos && !_stricmp(Trim(line.substr(0, eq)).c_str(), "file")) {
-            const std::string v = Trim(line.substr(eq + 1));
-            if (!_stricmp(block.c_str(), "shadow")) stand(v, low);
-            else if (!_stricmp(block.c_str(), "ambientshadow")) stand(v, ground);
-        }
-        if (!line.empty()) prev = line;
-    }
+    if (fopen_s(&f, (dir + "\\gfx.cfg").c_str(), "rb") || !f) return mybikeswap::ShadowStands(List(dir, false), nullptr);
+    std::string gfx;
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) gfx.append(buf, n);
     fclose(f);
-    return out;
+    return mybikeswap::ShadowStands(List(dir, false), &gfx);
 }
 
 // The folder of a swap that holds its model: the folder itself, or the one folder inside it that does, two levels

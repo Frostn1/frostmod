@@ -40,6 +40,19 @@ static double Mean(const Image& im, int y0, int y1) {
 }
 
 int main() {
+    // preset = number for a rider whose profile has no race number: the plates stay plain.
+    {
+        Spec s;
+        s.preset = P_NUMBER;
+        Values v;
+        v.rpm = 9000, v.redline = 13000;
+        Image im;
+        Draw(im, s, v);
+        CHECK(Count(im, s.bg) == im.w * im.h, "no number, nothing drawn: %d of %d pixels are background", Count(im, s.bg), im.w * im.h);
+        v.number = "7";
+        Draw(im, s, v);
+        CHECK(Count(im, s.bg) < im.w * im.h, "a number is");
+    }
     // The ini: sections per channel, case and comments ignored, colours as hex.
     {
         std::string bad;

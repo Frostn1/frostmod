@@ -326,8 +326,7 @@ bool DecodePicture(const std::string& bytes, Live& l) {
             animate::Blit(canvas, cell, 0, 0, cell.w, cell.h, left, top, cell.w, cell.h);
             l.frames.push_back(Shrunk(canvas));
             l.until.push_back(at += delay < 2 ? 0.1 : delay / 100.0);   // as browsers play a GIF with no delay
-            if (disposal == 2)
-                for (int y = top; y < (std::min)(top + cell.h, H); ++y) std::memset(&canvas.px[(size_t(y) * W + left) * 4], 0, size_t((std::min)(cell.w, W - left)) * 4);
+            if (disposal == 2) canvas.fill(left, top, left + cell.w, top + cell.h, laptimer::Rgba{0, 0, 0, 0});   // cut at the canvas: a frame may lie outside it
             if (disposal == 3) canvas = under;
         }
         if (cv) cv->Release();

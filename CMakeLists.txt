@@ -353,6 +353,11 @@ if(WIN32)
     add_executable(animate_lockable_test tests/animate_lockable_test.cpp)
     add_dependencies(animate_lockable_test animate)
     add_test(NAME animate_lockable COMMAND animate_lockable_test "$<TARGET_FILE:animate>")
+    # The Lottie paints' player on ThorVG itself: a broken file is skipped, the next one plays.
+    add_executable(animate_lottie_test tests/animate_lottie_test.cpp src/animate_lottie.cpp)
+    set_property(TARGET animate_lottie_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")   # ThorVG's
+    target_link_libraries(animate_lottie_test PRIVATE thorvg)
+    add_test(NAME animate_lottie COMMAND animate_lottie_test)
 endif()
 
 # --- command channel test ------------------------------------------------------

@@ -394,18 +394,6 @@ add_test(NAME animate COMMAND animate_test)
 if(WIN32)
     add_executable(animate_update_test tests/animate_update_test.cpp)
     add_test(NAME animate_update COMMAND animate_update_test)
-    # A creator's PNG or GIF, read by the plugin's own source.
-    add_executable(animate_picture_test tests/animate_picture_test.cpp src/animate_lottie.cpp src/animate_menu.cpp
-        "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
-        "${imgui_SOURCE_DIR}/imgui_widgets.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
-        "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
-        "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
-        "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c")
-    set_property(TARGET animate_picture_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-    target_link_libraries(animate_picture_test PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32 comdlg32 shell32)
-    target_include_directories(animate_picture_test PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
-    target_compile_definitions(animate_picture_test PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
-    add_test(NAME animate_picture COMMAND animate_picture_test)
 endif()
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)
@@ -496,6 +484,18 @@ if(WIN32)
     # animate.dlo and frostmod.exe --update swapping a new file in over a running one.
     add_executable(selfupdate_test tests/selfupdate_test.cpp)
     add_test(NAME selfupdate COMMAND selfupdate_test)
+    # A creator's PNG or GIF, read by the plugin's own source.
+    add_executable(animate_picture_test tests/animate_picture_test.cpp src/animate_lottie.cpp src/animate_menu.cpp
+        "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${imgui_SOURCE_DIR}/imgui_widgets.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
+        "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+        "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c")
+    set_property(TARGET animate_picture_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_link_libraries(animate_picture_test PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32 comdlg32 shell32)
+    target_include_directories(animate_picture_test PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
+    target_compile_definitions(animate_picture_test PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
+    add_test(NAME animate_picture COMMAND animate_picture_test)
     add_executable(nantrap_harness tests/nantrap_harness.cpp src/nantrap.cpp src/crashreport.cpp)
     add_test(NAME nantrap_harness COMMAND nantrap_harness)
 endif()

@@ -525,6 +525,7 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
 /// soft outline breathes round them, and a gear change lifts them toward white. Low-key on purpose:
 /// the accents are muted and dimmed, the motion slow.
 inline void Number(Image& im, const Spec& s, const Values& v) {
+    if (v.number.empty()) return;   // none in the profile: DigitField's sizes come out negative and fill the plate
     const int W = im.w, H = im.h, cw = W / 3;
     const double kPi = 3.14159265358979, kStroke = 0.12;
     const double rev = Clamp01(v.redline > 0 ? double(v.rpm) / v.redline : 0), level = 0.12 + 0.88 * rev;

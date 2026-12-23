@@ -124,6 +124,9 @@ the same light for a model.
    ```
 
    `pattern` (`steady`, `pulse`, `chase`), `accent1` (`00FF40`, SMX green) and `when` work here too.
+   A band taller than 64 px of texture takes its size in `canvas` (for example `canvas = 256x128`).
+   With `glow = on` a leader light gets a soft light round it, wider than the fork leg, out to 30 m,
+   growing with the distance up to 4 times its size at 10 m.
 3. **In a race** (race 1 and race 2), the band lights on the bike in P1 and shows its own texture on
    every other bike, whoever's bike it is: yours when you lead, the rider ahead when they do. It is off in
    practice, qualifying and testing, where nobody leads. `when = always` lights it on every bike, which is

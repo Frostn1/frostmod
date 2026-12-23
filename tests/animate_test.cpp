@@ -474,6 +474,23 @@ int main() {
         who = MatchLights(eye, r);
         CHECK(who[1] == -1, "two riders the same distance away: neither is guessed (%d)", who[1]);
     }
+    // On the gate, onboard: #7 is on the next gate 1.1 m away. Our own band is drawn 0.7 m from the camera
+    // in some frames and left out (out of the view) in others; the light 1.3 m out is #7's either way.
+    {
+        Race r;
+        r.session = 6, r.me = 41, r.order = {7, 41};
+        r.where = {{7, {1.1f, 0, 0}}, {41, {0, 0, 0}}};
+        std::vector<V3> eye = {{1.2f, -0.4f, -0.3f}};
+        std::vector<int> who = MatchLights(eye, r);
+        CHECK(who[0] == 7, "only #7's band drawn, 1.3 m out: #7's, not ours (%d)", who[0]);
+        eye = {{0.0f, -0.6f, -0.35f}, {1.2f, -0.4f, -0.3f}};
+        who = MatchLights(eye, r);
+        CHECK(who[0] == 41 && who[1] == 7, "ours 0.7 m out and #7's 1.3 m out (%d %d)", who[0], who[1]);
+        r.where.push_back({9, {-1.2f, 0, 0}});   // #9 on the other side, as far: can't tell which
+        eye = {{1.2f, -0.4f, -0.3f}};
+        who = MatchLights(eye, r);
+        CHECK(who[0] == -1, "two riders 1.1 and 1.2 m away, one band 1.3 m out: nobody is guessed (%d)", who[0]);
+    }
     // Spectating a bot race (we are in the pits, not drawn): the camera follows #3 from behind.
     {
         Race r;

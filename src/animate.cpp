@@ -1622,6 +1622,8 @@ void Frame() {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         race = g_race;
+        // our own rider left out of the game's position list (seen on mxbserver): we know where we are
+        if (race.me >= 0 && !race.at(race.me) && g_mePosOk) race.where.push_back({race.me, g_mePos, -1});
     }
     {   // the leader lights drawn this frame: whose bike each is on, and so whether the next frame lights it
         // only the draws into the main view (the largest viewport): a shadow map's matrices are not the camera's

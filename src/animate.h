@@ -1088,6 +1088,20 @@ inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, f
     if (Dist(eye[a], V3{}) > nearMax) return who;
     float err;
     const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
+    // From the onboard camera our own band is under 1 m away (and often not drawn at all: out of the
+    // view); from a chase or follow camera it is over 2 m. A nearest light 1 to 2 m out is another
+    // rider's: the one rider that far from us.
+    const float first = Dist(eye[a], V3{});
+    if (me && first >= 1.0f && first < 2.0f) {
+        int pick = -1, n = 0;
+        for (const Race::Pos& p : r.where)
+            if (p.num != r.me && std::fabs(Dist(p.at, *me) - first) < 0.7f) pick = p.num, ++n;
+        if (n != 1) return who;
+        MatchAround(eye, a, r, pick, who, &err);
+        for (size_t k = 0; k < eye.size(); ++k)
+            if (who[k] == r.me) who[k] = -1;   // our own band is never this far from the onboard camera
+        return who;
+    }
     if (me) {   // riding: is the anchor light ours? It is, unless another rider fits the other lights better
         MatchAround(eye, a, r, r.me, who, &err);
         bool others = false;

@@ -491,6 +491,30 @@ int main() {
         who = MatchLights(eye, r);
         CHECK(who[0] == -1, "two riders 1.1 and 1.2 m away, one band 1.3 m out: nobody is guessed (%d)", who[0]);
     }
+    // Onboard, looking back (seen in game, 2026-12-23): we (#41) stopped 4.8 m, then 9.7 m, ahead of #7.
+    // Our own band is out of the view, so the only light drawn is #7's, 4.5 m / 9.3 m from our head.
+    // Taken for ours, #7's light stayed dark while #7 led.
+    {
+        Race r;
+        r.session = 6, r.me = 41, r.order = {7, 41};
+        r.where = {{41, {0, 0, 0}}, {7, {-0.1f, 0, -4.8f}}};
+        std::vector<V3> eye = {{0.1f, -0.9f, -4.4f}};
+        std::vector<int> who = MatchLights(eye, r, 7.0f, true);
+        CHECK(who[0] == 7, "onboard look-back, one light 4.5 m out: #7's, not ours (%d)", who[0]);
+        who = MatchLights(eye, r);
+        CHECK(who[0] == 41, "the same light from a chase camera: ours (%d)", who[0]);
+        r.where[1].at = {-0.1f, 0, -9.7f};
+        eye = {{0.1f, -1.0f, -9.2f}};
+        who = MatchLights(eye, r, 7.0f, true);
+        CHECK(who[0] == 7, "onboard look-back, one light 9.3 m out: #7's (%d)", who[0]);
+        r.where.push_back({9, {9.6f, 0, 0}});   // #9 as far away on the other side: can't tell which
+        who = MatchLights(eye, r, 7.0f, true);
+        CHECK(who[0] == -1, "two riders 9.7 and 9.6 m away, one light 9.3 m out: nobody is guessed (%d)", who[0]);
+        eye = {{0.0f, -0.6f, -0.35f}, {0.1f, -1.0f, -9.2f}};
+        r.where.pop_back();
+        who = MatchLights(eye, r, 7.0f, true);
+        CHECK(who[0] == 41 && who[1] == 7, "onboard looking ahead: ours 0.7 m out, #7's 9.3 m out (%d %d)", who[0], who[1]);
+    }
     // Spectating a bot race (we are in the pits, not drawn): the camera follows #3 from behind.
     {
         Race r;

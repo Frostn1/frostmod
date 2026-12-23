@@ -1644,7 +1644,10 @@ void Frame() {
         std::vector<size_t> at;
         for (size_t k = 0; k < g_sights.size(); ++k)
             if (g_sights[k].area == area) eye.push_back(g_sights[k].eye), at.push_back(k);
-        const std::vector<int> who = animate::MatchLights(eye, race);
+        static uint64_t onboardAt = 0;   // our own band last seen under 1 m: the onboard camera
+        const std::vector<int> who = animate::MatchLights(eye, race, 7.0f, onboardAt && now - onboardAt < 10000);
+        for (size_t j = 0; j < eye.size(); ++j)
+            if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboardAt = now;
         const int lead = race.leader();
         for (size_t j = 0; j < at.size(); ++j) g_sights[at[j]].num = who[j], g_sights[at[j]].lit = lead >= 0 && who[j] == lead;
         static uint64_t nextLog = 0;

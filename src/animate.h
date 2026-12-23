@@ -1079,29 +1079,32 @@ inline int MatchAround(const std::vector<V3>& eye, size_t a, const Race& r, int 
 ///  - spectating (our bike not there), every rider is tried as the anchor, and the anchor is the one
 ///    rider under whom more of the other lights find a rider than under any other; a tie names no one.
 /// A light no rider matches, or several do, gets -1.
-inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f) {
+/// `onboard`: our own band was seen under 1 m from the camera a moment ago, so the camera is the
+/// onboard one (a chase camera never comes that close to our fork).
+inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false) {
     std::vector<int> who(eye.size(), -1);
     if (eye.empty()) return who;
     size_t a = 0;
     for (size_t k = 1; k < eye.size(); ++k)
         if (Dist(eye[k], V3{}) < Dist(eye[a], V3{})) a = k;
-    if (Dist(eye[a], V3{}) > nearMax) return who;
     float err;
     const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
-    // From the onboard camera our own band is under 1 m away (and often not drawn at all: out of the
-    // view); from a chase or follow camera it is over 2 m. A nearest light 1 to 2 m out is another
-    // rider's: the one rider that far from us.
+    // From the onboard camera our own band is under 1 m away, and not drawn at all when we look back
+    // or aside; from a chase or follow camera it is over 2 m. A nearest light 1 to 2 m out, or any light
+    // past 1 m while we ride onboard, is another rider's: the one rider that far from us.
     const float first = Dist(eye[a], V3{});
-    if (me && first >= 1.0f && first < 2.0f) {
+    if (me && first >= 1.0f && (first < 2.0f || onboard)) {
+        const float tol = 0.7f + 0.05f * first;   // the camera sits on our head, not on our position
         int pick = -1, n = 0;
         for (const Race::Pos& p : r.where)
-            if (p.num != r.me && std::fabs(Dist(p.at, *me) - first) < 0.7f) pick = p.num, ++n;
+            if (p.num != r.me && std::fabs(Dist(p.at, *me) - first) < tol) pick = p.num, ++n;
         if (n != 1) return who;
         MatchAround(eye, a, r, pick, who, &err);
         for (size_t k = 0; k < eye.size(); ++k)
             if (who[k] == r.me) who[k] = -1;   // our own band is never this far from the onboard camera
         return who;
     }
+    if (first > nearMax) return who;
     if (me) {   // riding: is the anchor light ours? It is, unless another rider fits the other lights better
         MatchAround(eye, a, r, r.me, who, &err);
         bool others = false;

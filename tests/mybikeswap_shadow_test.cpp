@@ -42,8 +42,20 @@ int main() {
     CHECK(ShadowStands({"model.edf", "250XF_S.edf", "250xf_as.edf.mxbsecure", "ktm_s.edf"}, &stock).empty(),
           "names the swap has are read as they are");
 
-    // No shadow mesh of its own: the stock one stays (the documented follow-up).
-    CHECK(ShadowStands({"model.edf", "gfx.cfg"}, &stock).empty(), "no own shadow, no stand-in");
+    // No shadow mesh of its own (Tierra's KTM swap: model.edf + a gfx.cfg asking for model_shadow.edf): the swap's
+    // model casts the shadow, not the stock bike's model_shadow.edf from the .pkz. The ground shadow stays stock.
+    const std::string ktm = "chassis\n{\n\tmodel\n\t{\n\t\tfile = chassis.hrc\n\t}\n\tshadow\n\t{\n\t\tfile = "
+                            "model_shadow.edf\n\t}\n}\nsteer\n{\n\tshadow\n\t{\n\t\tfile = model_shadow.edf\n\t\tname = "
+                            "steer\n\t}\n}\n";
+    CHECK(Is(ShadowStands({"model.edf", "gfx.cfg"}, &ktm), {{"model_shadow.edf", "model.edf"}}),
+          "no own shadow mesh: the swap's model.edf casts it");
+    CHECK(Is(ShadowStands({"model.edf", "gfx.cfg"}, &stock), {{"250xf_s.edf", "model.edf"}}),
+          "no own shadow mesh, stock names: model.edf for the shadow, the ground shadow stays");
+    CHECK(Is(ShadowStands({"MODEL.EDF.mxbsecure", "gfx.cfg"}, &ktm), {{"model_shadow.edf", "MODEL.EDF"}}),
+          "a locked model.edf casts it too");
+    CHECK(Is(ShadowStands({"model.edf"}, nullptr), {{"model_shadow.edf", "model.edf"}}),
+          "no gfx.cfg, no shadow mesh: model.edf for the .pkz's model_shadow.edf");
+    CHECK(ShadowStands({"bike.edf", "gfx.cfg"}, &ktm).empty(), "no model.edf: nothing to stand in");
 
     // No gfx.cfg: the .pkz's names the stock bikes' model_shadow.edf.
     CHECK(Is(ShadowStands({"model.edf", "bike_shadow.edf"}, nullptr), {{"model_shadow.edf", "bike_shadow.edf"}}),

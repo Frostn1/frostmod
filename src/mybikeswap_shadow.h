@@ -40,12 +40,18 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
             if (SameName(f, name) || SameName(f, name + ".mxbsecure")) return true;
         return false;
     };
-    std::string low, ground;   // the swap's own: shadow, ambient shadow
+    std::string low, ground, model;   // the swap's own: shadow, ambient shadow, main model
     for (const std::string& f : files) {
         const std::string n = EndsWithName(f, ".mxbsecure") ? f.substr(0, f.size() - 10) : f;
         if (low.empty() && (EndsWithName(n, "_s.edf") || EndsWithName(n, "_shadow.edf"))) low = n;
         if (ground.empty() && EndsWithName(n, "_as.edf")) ground = n;
+        if (SameName(n, "model.edf")) model = n;
     }
+    // No shadow mesh at all (many KTM swaps: model.edf + gfx.cfg only): the swap's own model casts the shadow. It
+    // has the same objects the shadow blocks name (main, steer, fsusp, rsusp), so the shadow has the swap's outline
+    // instead of the stock bike's. The ground shadow (ambientshadow) is a soft patch under the wheels: a missing one
+    // stays the stock bike's.
+    if (low.empty()) low = model;
     std::vector<std::pair<std::string, std::string>> out;
     const auto stand = [&](const std::string& name, const std::string& own) {
         if (own.empty() || name.empty() || name.find_first_of("\\/:") != std::string::npos || has(name)) return;

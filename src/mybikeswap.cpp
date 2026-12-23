@@ -12,7 +12,7 @@
 //     entry's index instead of the real bike's. Files read during that build that name the real bike's folder
 //     (a stock .hrc names bikes\<bike>\model.edf) come from the swap when it has them (OwnScope). The vehicle record's bike folder (+0x30), which physics
 //     and the server read, is never written. A shadow mesh the game asks for by a name the swap lacks is the
-//     swap's own low model, not the real bike's (Stands).
+//     swap's own low model (its model.edf when it ships none), not the real bike's (Stands).
 // A locked file opens through the mxbsecure plugin's own hook; when it doesn't open (another account's
 // file) the bike stays stock (Opens).
 // 1.0.2 and older read swaps from <save>\My Bike Swap\ (the model may sit one or two folders down), named for the bike or mapped in mybikeswap.ini

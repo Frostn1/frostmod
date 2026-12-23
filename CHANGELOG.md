@@ -50,6 +50,8 @@ FrostServer on any stock dedicated server.
   from the real bike's `.pkz`. That name now reads the swap's own file, on your bike only; other riders
   and the real bike are unchanged. The shadow-name rules are covered by a host test
   (`mybikeswap_shadow_test`).
+  A swap that ships no shadow mesh at all (`model.edf` and a `gfx.cfg` only, like many KTM swaps) now
+  casts its shadow from its own `model.edf` instead of the stock bike's `model_shadow.edf`.
 - `frostserver.yaml` saved with a BOM (Notepad) or with an edited first line was replaced with
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.

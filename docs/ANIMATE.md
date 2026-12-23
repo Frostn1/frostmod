@@ -135,6 +135,10 @@ it: it matches each drawn band to a rider by its distance from the bike nearest 
 when you ride, the rider you follow when you watch), and by who is ahead on the track. That works from
 the onboard, chase and follow cameras, which ride with one bike. From a TV camera far from every bike,
 or when two riders can't be told apart, the bands stay dark rather than light the wrong bike.
+Your own race number comes from the game's entry list: the entry with your rider's name. If no
+single entry has it, Animate takes the rider listed right under you (within 0.4 m, nobody else close)
+once that has held over 15 m of riding, and until then keeps the last number it was sure of; another
+rider is never taken for you because they stand next to you.
 `plugins\animate.log` writes a `leader:` line every 2 s in a race: who leads, your race number, and each
 band drawn with whose it is and whether it is lit.
 

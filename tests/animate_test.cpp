@@ -415,6 +415,45 @@ int main() {
         Standing(r, v);
         CHECK(!v.leader && r.leader() < 0, "practice: no leader light, whatever the order");
     }
+    // Who we are. The round-1 race: our own rider (#41) missing from RaceTrackPosition, #7 on the next
+    // gate 1.1 m away: #7 must never be taken for us.
+    {
+        WhoAmI w;
+        std::vector<Race::Pos> gate = {{7, {1.1f, 0, 0}}};
+        for (int i = 0; i < 200; ++i) w.sample(gate, V3{0, 0, 0});
+        CHECK(w.me == -1, "parked, only another rider 1.1 m away: not us (got #%d)", w.me);
+        // riding side by side with #7 0.9 m off (100 samples a second at 25 m/s: 0.25 m a pass)
+        w = WhoAmI{};
+        for (int i = 0; i < 400; ++i) w.sample({{7, {0.9f, 0, 0.25f * i}}}, V3{0, 0, 0.25f * i});
+        CHECK(w.me == -1, "riding beside #7 0.9 m off: not us (got #%d)", w.me);
+        // our entry under us while we ride 20 m, #7 1.1 m off: that is us
+        w = WhoAmI{};
+        for (int i = 0; i <= 80; ++i) w.sample({{41, {0.05f, 0, 0.25f * i}}, {7, {1.1f, 0, 0.25f * i}}}, V3{0, 0, 0.25f * i});
+        CHECK(w.me == 41 && w.how == WhoAmI::PLACE, "our entry held under us over 20 m: #41 (got #%d)", w.me);
+        // then our entry drops out of the list with #7 beside us: the last sure one stays
+        for (int i = 81; i <= 400; ++i) w.sample({{7, {0.9f, 0, 0.25f * i}}}, V3{0, 0, 0.25f * i});
+        CHECK(w.me == 41, "our entry gone, #7 beside us: still #41 (got #%d)", w.me);
+        // parked with our entry under us: not riding, nothing is settled yet
+        w = WhoAmI{};
+        for (int i = 0; i < 200; ++i) w.sample({{41, {0.02f, 0, 0}}, {7, {1.1f, 0, 0}}}, V3{0, 0, 0});
+        CHECK(w.me == -1, "parked: no number by place until we ride (got #%d)", w.me);
+    }
+    {   // by name: the game's entry list names our rider; positions can't override it
+        WhoAmI w;
+        w.add(7, "Rider 2"), w.add(41, "Frost");
+        w.event("Frost");
+        CHECK(w.me == 41 && w.how == WhoAmI::NAME, "our name in the entries: #41 (got #%d)", w.me);
+        for (int i = 0; i <= 40; ++i) w.sample({{7, {0.1f, 0, float(i)}}}, V3{0, 0, float(i)});
+        CHECK(w.me == 41, "#7 right on top of us for 40 m: still #41 by name (got #%d)", w.me);
+        WhoAmI d;   // two entries of our name: not sure, position decides
+        d.event("frost "), d.add(7, "Frost"), d.add(41, "FROST");
+        CHECK(d.me == -1, "our name twice: no number by name (got #%d)", d.me);
+        WhoAmI late;   // entries arrive after EventInit
+        late.event("Rider 2"), late.add(41, "Frost");
+        CHECK(late.me == -1, "not in the entries yet");
+        late.add(7, "Rider 2");
+        CHECK(late.me == 7, "our entry arrives: #7 (got #%d)", late.me);
+    }
     // Which drawn light is whose. We are #41 at the origin, #12 25 m ahead, #7 60 m back.
     {
         Race r;

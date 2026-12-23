@@ -88,6 +88,7 @@ std::atomic<bool>   g_inEvent{false};    // between EventInit and EventDeinit
 animate::Race       g_race;              // RaceSession / RaceClassification / RaceTrackPosition
 animate::V3         g_mePos;             // our telemetry position, to find our own race number
 bool                g_mePosOk = false;
+animate::WhoAmI     g_who;               // our race number: by our name in the entries, else a held position match
 
 /// A screen on any texture, ready to draw, and the folder it came from.
 struct Live {
@@ -1644,7 +1645,13 @@ void Frame() {
                           animate::Dist(s.eye, animate::V3{}));
                 seen += b;
             }
-            Log("leader: session %d, P1 #%d, me #%d of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
+            int how;
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                how = g_who.how;
+            }
+            Log("leader: session %d, P1 #%d, me #%d (%s) of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
+                how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
                 race.where.size(), g_sights.size(), seen.c_str());
         }
         g_lastSights.swap(g_sights);
@@ -2611,6 +2618,10 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     g_tele.number = number;
     g_race = animate::Race{};
     g_mePosOk = false;
+    const std::string rider(e->m_szRiderName, strnlen(e->m_szRiderName, 100));
+    g_who.event(rider);
+    g_race.me = g_who.me;
+    Log("leader: our rider \"%s\": %s", rider.c_str(), g_who.how == animate::WhoAmI::NAME ? ("#" + std::to_string(g_who.me) + " by name").c_str() : "not in the entries yet");
 }
 
 __declspec(dllexport) void EventDeinit() {
@@ -2623,10 +2634,31 @@ __declspec(dllexport) void EventDeinit() {
 __declspec(dllexport) void RaceEvent(void*, int) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_race = animate::Race{};
+    g_who.clear();
 }
 __declspec(dllexport) void RaceDeinit() {
     std::lock_guard<std::mutex> lk(g_mu);
     g_race = animate::Race{};
+    g_who.clear();
+}
+__declspec(dllexport) void RaceAddEntry(void* data, int size) {
+    if (!data || size < (int)sizeof(sdk::RaceAddEntry)) return;
+    sdk::RaceAddEntry e;
+    std::memcpy(&e, data, sizeof(e));
+    const std::string name(e.m_szName, strnlen(e.m_szName, 100));
+    std::lock_guard<std::mutex> lk(g_mu);
+    const int was = g_who.me;
+    g_who.add(e.m_iRaceNum, name);
+    g_race.me = g_who.me;
+    Log("leader: entry #%d \"%s\"%s", e.m_iRaceNum, name.c_str(), g_who.me != was ? (", we are #" + std::to_string(g_who.me) + " by name").c_str() : "");
+}
+__declspec(dllexport) void RaceRemoveEntry(void* data, int size) {
+    if (!data || size < 4) return;
+    int num;
+    std::memcpy(&num, data, sizeof(num));
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_who.remove(num);
+    g_race.me = g_who.me;
 }
 __declspec(dllexport) void RaceSession(void* data, int size) {
     if (!data || size < 8) return;
@@ -2667,17 +2699,16 @@ __declspec(dllexport) void RaceTrackPosition(int count, void* array, int elemSiz
     std::unique_lock<std::mutex> lk(g_mu, std::try_to_lock);   // the game's thread, many times a second: never waits
     if (!lk.owns_lock()) return;
     g_race.where.clear();
-    float best = 3.0f;
-    int me = -1;
     for (int i = 0; i < count; ++i) {
         sdk::TrackPositionPrefix t;
         std::memcpy(&t, (const char*)array + size_t(i) * elemSize, sizeof(t));
-        const animate::V3 at{t.m_fPosX, t.m_fPosY, t.m_fPosZ};
-        g_race.where.push_back({t.m_iRaceNum, at, t.m_fTrackPos});
-        if (g_mePosOk && animate::Dist(at, g_mePos) < best) best = animate::Dist(at, g_mePos), me = t.m_iRaceNum;
+        g_race.where.push_back({t.m_iRaceNum, animate::V3{t.m_fPosX, t.m_fPosY, t.m_fPosZ}, t.m_fTrackPos});
     }
-    if (me >= 0 && me != g_race.me) Log("leader: we are #%d", me);
-    if (me >= 0) g_race.me = me;
+    if (g_mePosOk && g_who.sample(g_race.where, g_mePos)) {
+        const animate::V3* at = g_race.at(g_who.me);
+        Log("leader: we are #%d (held %.0f m within %.2f m of our position)", g_who.me, g_who.held, at ? animate::Dist(*at, g_mePos) : -1.0f);
+    }
+    g_race.me = g_who.me;
 }
 
 __declspec(dllexport) void RunInit(void*, int) {

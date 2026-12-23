@@ -945,6 +945,76 @@ struct Race {
     }
 };
 
+/// Which race number is ours. Another rider must never be taken for us: a client whose own rider
+/// is missing from RaceTrackPosition, with another rider 1.1 m away on the gate, took that rider's
+/// number when "us" was the nearest listed rider within 3 m.
+///  1. The game names our rider (EventInit) and every entry (RaceAddEntry): exactly one entry of
+///     our name is sure, and nothing overrides it.
+///  2. Else a position match: one RaceTrackPosition entry within kNear of our telemetry position
+///     (plus what we rode since the last pass: the two can be a sample apart), every other entry at
+///     least kApart further (two bikes' centres are never that close side by side), the same entry all the way through kHold metres
+///     of our own riding. A break starts the count again.
+///  3. Unsure: the last sure number stays (-1 if there never was one).
+/// The profile's race_number is not used: the server renumbers a rider whose number is taken.
+struct WhoAmI {
+    static constexpr float kNear = 0.4f, kApart = 0.6f, kHold = 15.0f;
+    enum How { NONE, NAME, PLACE };
+    std::string name;                                 // our rider's name, as EventInit gives it
+    std::vector<std::pair<int, std::string>> entries; // RaceAddEntry: number, name
+    int me = -1;
+    How how = NONE;
+    int cand = -1;                                    // the position match being held
+    float held = 0;                                   // metres we rode with it holding
+    V3 last;
+    bool lastOk = false;
+
+    static std::string Key(const std::string& s) {    // names compared trimmed, case-blind
+        size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t");
+        std::string k = a == std::string::npos ? "" : s.substr(a, b - a + 1);
+        for (char& c : k) c = char(std::tolower((unsigned char)c));
+        return k;
+    }
+    void byName() {
+        if (Key(name).empty()) return;
+        int found = -1, n = 0;
+        for (const auto& e : entries)
+            if (Key(e.second) == Key(name)) found = e.first, ++n;
+        if (n == 1) me = found, how = NAME;
+        else if (how == NAME) me = -1, how = NONE;   // our name gone or doubled: that number may be someone else's
+    }
+    void event(const std::string& riderName) { name = riderName, cand = -1, held = 0, lastOk = false; byName(); }
+    void clear() { entries.clear(), me = -1, how = NONE, cand = -1, held = 0, lastOk = false; }
+    void add(int num, const std::string& who) {
+        for (auto& e : entries)
+            if (e.first == num) { e.second = who; byName(); return; }
+        entries.push_back({num, who});
+        byName();
+    }
+    void remove(int num) {
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const std::pair<int, std::string>& e) { return e.first == num; }), entries.end());
+        byName();
+    }
+    /// One RaceTrackPosition pass with our telemetry position. Returns true when `me` changed.
+    bool sample(const std::vector<Race::Pos>& where, V3 ours) {
+        const int was = me;
+        if (how == NAME) return false;
+        float d1 = 1e9f, d2 = 1e9f;
+        int n1 = -1;
+        for (const Race::Pos& p : where) {
+            const float d = Dist(p.at, ours);
+            if (d < d1) d2 = d1, d1 = d, n1 = p.num;
+            else if (d < d2) d2 = d;
+        }
+        const float step = lastOk ? Dist(ours, last) : 0;
+        last = ours, lastOk = true;
+        const int c = d1 <= kNear + (std::min)(step, 1.0f) && d2 - d1 >= kApart ? n1 : -1;
+        if (c < 0 || c != cand) { cand = c, held = 0; return false; }
+        if (step < 5.0f) held += step;   // a jump (a reset to the pit) is not riding
+        if (held >= kHold && me != cand) me = cand, how = PLACE;
+        return me != was;
+    }
+};
+
 /// Our place, the gap, and whether we lead, into `v`.
 inline void Standing(const Race& r, Values& v) {
     v.pos = v.of = 0, v.gap = -1, v.gapLaps = 0, v.leader = false;

@@ -29,6 +29,7 @@ extern std::atomic<bool> riderinfoguard_on;
 extern std::atomic<bool> setupguard_on;
 extern std::atomic<bool> mipmapguard_on;
 extern std::atomic<bool> eventcfgguard_on;
+extern std::atomic<bool> pathguard_on;      // +0x157080: refuse paths too long for the pkz lookup
 extern std::atomic<bool> lookupguard_on;
 extern std::atomic<bool> animguard_on;
 extern std::atomic<bool> nanrecover_on;

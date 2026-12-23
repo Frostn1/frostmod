@@ -5,6 +5,8 @@
 FrostServer on any stock dedicated server.
 
 ### Added
+- **Animate 1.0.1 can be locked to one rider.** mxbsecure's plugin opens a copy of `animate.dlo`
+  locked to a GUID, for that rider only. A locked copy doesn't update itself.
 - **Animate 1.0.0: its own version and an in-game menu.** `animate.dlo` now has a version of its
   own (file properties: Animate 1.0.0), released as `animate-vX.Y.Z` on Frostn1/animate and no
   longer with every FrostMod tag. `Home` opens its menu, in the Spectra menu's look: the watch
@@ -42,10 +44,24 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **My Bike Swap 1.0.5: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
+  swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
+  bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read
+  from the real bike's `.pkz`. That name now reads the swap's own file, on your bike only; other riders
+  and the real bike are unchanged. The shadow-name rules are covered by a host test
+  (`mybikeswap_shadow_test`).
 - `frostserver.yaml` saved with a BOM (Notepad) or with an edited first line was replaced with
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.
 - The plugin no longer waits for the game's code on the game's thread.
+- **Crash on servers loading a setup (`msvcr90.dll+0x36EDE` under `mxbikes.exe+0x5DD91`).**
+  Loading a bike setup in some modes, the game builds the path of the series' setup file
+  with the series index taken from the bike index's slot, never set on that path. When the
+  bike's number is past the end of the series list the path is built from whatever follows the
+  list, and the string read runs off the end of memory. That index is now "no series" (-1,
+  the game's own value for it) when it is not a series, so no series setup is loaded instead.
+  An index that is a series is left alone. 53 reports from 36 riders, 50 of them on a server. Off
+  with `lookupguard=0`.
 
 ## 2026-12-07 - v0.66.0
 

@@ -653,13 +653,25 @@ constexpr uintptr_t RVA_PAINT_APPLY   = 0x4DB40;   // (int bike_idx, char* name,
 constexpr uintptr_t RVA_BIKE_BUILD = 0x4D7B0; // (void* gfxBlock, int bikeIdx, ...), 19 args
 constexpr uintptr_t RVA_BIKE_BUILD_DEFERRED = 0x44F10; // (void* block, int bikeIdx, ...), 21 args
 constexpr uintptr_t RVA_BIKE_PAINT_LOOKUP = 0x454B0; // stand clone: (block, bikeIdx, paint, out)
+// beta21e 0x4CA20: memset the block, then 0x4A700 clones the bike objects from bikeIdx's
+// templates. The mesh comes from here, not from 0x4D7B0 (which only paints).
+constexpr uintptr_t RVA_BIKE_TEMPLATE_COPY = 0x4C910; // (void* gfxBlock, int bikeIdx, int tyre, ...)
 constexpr uintptr_t RVA_BIKE_GFX_LOAD = 0x48060; // int(bikeIdx, mode), skipped if entry+0x5D0 != 0
 constexpr int       BIKE_GFX_STATE = 0x5D0; // int in bike entry: 0 = gfx not loaded
+// The main menu's bike: one gfx block of its own, outside the vehicle records. Its page (21e 0xE8790,
+// ID_PLACEHOLDER) frees and rebuilds it through the deferred builder on every bike or paint pick.
+constexpr uintptr_t RVA_MENU_GFX = 0x4CACC0;
+// vfs_open(int* handle, const char* path): the loose file, else the folder's .pkz. At the two offsets it calls
+// the jumps to the CRT's fopen and fclose, the only ones any reader uses.
+constexpr uintptr_t RVA_VFS_OPEN = RVA_VFS_LOOKUP;
+constexpr int VFS_OPEN_FOPEN = 0x1D4, VFS_OPEN_FCLOSE = 0x37A;
 constexpr uintptr_t RVA_PAINT_TABLE   = 0xF4EDF8;  // qword: pointer to the paints table
 constexpr uintptr_t RVA_PAINT_COUNT   = 0x109DE88; // int32 paints count
 constexpr int       PAINT_STRIDE      = 0x18C;     // +0x00 bike index, +0x04 name
 constexpr int       PAINT_BIKE        = 0x00;
 constexpr int       PAINT_NAME        = 0x04;
+constexpr int       PAINT_LABEL       = 0x24, PAINT_LABEL_LEN = 100;   // what the paint picker shows
+constexpr uintptr_t RVA_PAINT_CAP     = 0xF3DC40;  // int32 rows allocated; the loader doubles it
 // Vehicle records: one per remote rider, filled by vehicle create 0x5CAE0.
 constexpr uintptr_t RVA_VEHICLES      = 0xF4EE20;
 constexpr int       VEHICLE_MAX       = 50;

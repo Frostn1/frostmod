@@ -1,51 +1,79 @@
 # Animate: live screens on your model
 
-`animate.dlo` is one small plugin you ship with your model. It draws live data on the model's
-screen parts (a watch, a dash, a tach) straight from the game: lap time, personal best, average
-lap, rpm, speed, gear and the clock. The rider needs nothing else: no MXB App, no game integration.
+Animate draws live data on any part of a model (a watch, a dash, a tach) straight from the game:
+lap time, personal best, average lap, rpm, speed, gear and the clock, or your own PNG or GIF. The
+rider needs a copy of Animate and the `animate.ini` you send with the model: no MXB App, no game
+integration.
 
-The rider puts `animate.dlo` into `<MX Bikes>\plugins\` and picks your bike. That's all.
+## 1. Build it your way
 
-## 1. Make the screen part in Blender
+Give the screen its own texture. Call it anything, use any picture, and export your bike as usual.
+The texture must be the screen's alone: whatever else uses it shows the screen too. Scale the UVs
+over the whole picture, since the screen fills the whole texture.
 
-The screen is found by its texture: one of eight templates, `frost_custom1.png` to
-`frost_custom8.png` (in [`laptimer/`](laptimer/)). Each template is a channel, so one model can have
-up to eight screens, each with its own layout.
+## 2. Make the screen in the game
 
-1. **Its own faces.** Model the screen as a flat part (or faces of a part) that nothing else shares.
-2. **Its own material**, named after the template: `frost_custom6`. Nothing else may use it.
-3. **The template as the colour map.** Image Texture node with `frost_custom6.png`, straight into
-   the Principled BSDF's Base Color. No node in between, and leave the image as it comes: the
-   checkered bands at the top and bottom are how the plugin finds the screen.
-4. **UVs fill the whole image.** Unwrap the screen faces and scale them corner to corner over the
-   image. The band that starts **black** on the left goes at the **top** of the screen as the rider
-   sees it. If it reads mirrored or upside down, flip the UVs, not the image.
-5. **Check it** in Material Preview: bands top and bottom, the top one black-first.
+1. Press `Home` and choose **Make a screen**.
+2. Point at a texture and its part lights up on the bike. Click the one you want.
+3. Choose what it shows: lap times, gear, rpm, speed, or your own PNG or GIF. It changes on the bike
+   as you click. **Turn** and **Mirror** put it the right way up.
+4. **Save**. Animate writes `animate.ini` next to the model.
 
-[LAPTIMER.md](LAPTIMER.md) has the same steps with pictures, and a list of why a screen doesn't
-show (compressed DDS, a texture atlas, edited bands).
+## 3. Send it
 
-The screen can be any shape. The plugin draws on a canvas you size in step 3 below and stretches
-it over the whole texture, so set the canvas to the screen's real shape and nothing looks squashed.
+Send the model with its `animate.ini` (and your PNG or GIF, which Save puts beside it):
 
-## 2. Export to EDF
+| The model is | `animate.ini` goes |
+| --- | --- |
+| a bike in a folder | `mods\bikes\<bike>\animate.ini` |
+| a bike in a `.pkz` | `mods\bikes\<bike>.animate.ini`, beside the `.pkz` |
+| gear in a folder | `mods\rider\<kind>\<gear>\animate.ini` |
+| gear in a `.pkz` | `mods\rider\<kind>\<gear>.animate.ini` |
 
-Convert with `fbx2edf`, as with any model. The template goes into the EDF like any other texture.
+`plugins\animate.ini` still works for all of them.
 
+## Edit the file by hand
+
+```ini
+[my watch]
+texture = my_watch
+show = tach
+units = kmh
+glow = on
 ```
-fbx2edf watch.fbx watch.edf
-fbx2edf bike_steer.fbx model.edf --parts      a bike: each top-level node becomes a part
-```
 
-Keep the template PNG or TGA beside the FBX (or in a texture folder you give it). Don't convert it
-to DDS.
+The name in brackets is yours to pick. One section per screen, as many as you want.
 
-## 3. The config file
+| Key | Values |
+| --- | --- |
+| `texture` | your texture's own name |
+| `show` | `lap`, `dash`, `tach`, `gear`, `speed`, `number`, `leader`, a face's folder in `packs\`, or the file name of a PNG or GIF beside the ini |
+| `units` | `kmh`, `mph` |
+| `turn` | `90`, `180`, `270`: clockwise |
+| `mirror` | `on`, `off` |
+| `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it |
+| `canvas`, `background`, `text`, `accent1`, `accent2` | as in the table further down, for `lap`, `dash` and `number` |
+| `print`, `triangles` | written by Animate: how it finds the texture in a rider's game. Leave them as they are |
 
-`animate.ini` says which channel shows which layout. Put it next to the bike's files
-(`mods\bikes\<your bike>\animate.ini`). For a bike shipped as a `.pkz`, or for gear, put it next
-to the plugin (`plugins\animate.ini`). Animate draws only the channels named here (and those a pack
-is made for): a screen on another model, such as a helmet or a tablet, is left alone.
+The game never tells a plugin a texture's name, so Animate finds it by its picture: `print` is the
+picture's colours on an 8 x 8 grid. Write a section without one and Animate reads the picture from
+your `.edf` the next time you load the bike, and adds the line itself. Do that before you pack the
+bike into a `.pkz`. When you change the picture and export again, the line is renewed the same way.
+
+The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
+written to `plugins\animate.log`.
+
+**The values.** The running lap counts from the line (from going on track until the first crossing).
+PB is the rider's best valid lap ever on this track with this bike, kept in
+`plugins\animate_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
+bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
+
+## Screens made with a frost_custom texture
+
+They keep working as they are: one of eight templates, `frost_custom1.png` to `frost_custom8.png`
+(in [`laptimer/`](laptimer/)), as the part's texture, and a `[channel<n>]` section. Rims, number
+plates and strings of bulbs (`rims`, `number`, `lights`) are made this way, since they need the
+template's own layout. [LAPTIMER.md](LAPTIMER.md) has the steps with pictures.
 
 ```ini
 ; the watch on the bar pad
@@ -57,12 +85,6 @@ canvas = 232x256          ; the screen's shape in pixels (30 x 37 mm here)
 [channel1]
 preset = dash
 units = mph
-
-; a big gear indicator
-[channel2]
-preset = single
-widget = gear
-text = FF3030
 ```
 
 | Key | Values | Default |
@@ -80,51 +102,47 @@ text = FF3030
 | `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
 | `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it. `\` turns every glow off and on in game. With Graphics Overhaul the halo is its bloom | `off` |
 
-The ini is read each time an event opens. A line the plugin doesn't understand is skipped and
-written to `plugins\animate.log`.
-
-**The values.** The running lap counts from the line (from going on track until the first crossing).
-PB is the rider's best valid lap ever on this track with this bike, kept in
-`plugins\animate_pb.ini`. The average is over this event's valid laps. The rev bar fills to the
-bike's limiter and turns `accent2` at its shift rpm. Times show tenths, cut like the game's own HUD.
-
 ## Leader lights
 
 Real SuperMotocross bikes carry a green LED band on each fork tube, just under the front number plate,
-and only the race leader's is lit: the timing loops switch it as the lead changes. `preset = leader` is
+and only the race leader's is lit: the timing loops switch it as the lead changes. `show = leader` is
 the same light for a model.
 
-1. **The part.** Model the band as its own faces on the steer part (so it turns with the fork) and give
-   the lens faces a `frost_custom` template, UV'd over the whole image: u along the band, v up it. The
-   housing is a separate material. Add the band to every level of detail (`steer`, `steerb`, `steerc`):
-   a leader is mostly seen from 10 to 30 m away, where the game draws the lower levels.
-2. **The config.**
+1. **The part.** Model the band as its own faces on the steer part (so it turns with the fork), with a
+   texture of its own, painted to look like the fork round it: that is how the band looks when it is
+   dark, and how riders without Animate see it. UV the band over the whole picture, u along it. Put it in
+   every level of detail (`steer`, `steerb`, `steerc`): a leader is mostly seen from 10 to 30 m away,
+   where the game draws the lower levels.
+2. **The screen.** In the game, `Home` > **Make a screen**, click the band, choose **the leader light**,
+   **Save**. Or by hand:
 
    ```ini
-   [channel5]
-   preset = leader
-   glow = on            ; lights itself, bright at night
-   pattern = steady     ; or pulse, chase
-   accent1 = 00FF40     ; SMX green
+   [leader light]
+   texture = leader_band
+   show = leader
+   glow = on
    ```
 
-3. **In a race** (race 1 and race 2), the band lights on the bike in P1 and is dark lens on every other
-   bike, whoever's bike it is: yours when you lead, the rider ahead when they do. It is off in practice,
-   qualifying and testing, where nobody leads. `when = always` lights it on every bike, which is how to
-   check the part.
+   `pattern` (`steady`, `pulse`, `chase`), `accent1` (`00FF40`, SMX green) and `when` work here too.
+3. **In a race** (race 1 and race 2), the band lights on the bike in P1 and shows its own texture on
+   every other bike, whoever's bike it is: yours when you lead, the rider ahead when they do. It is off in
+   practice, qualifying and testing, where nobody leads. `when = always` lights it on every bike, which is
+   how to check the part. With a `frost_custom` template and `[channel<n>] preset = leader`, the dark band
+   is drawn as a dark lens instead.
 
 All bikes of one model share one texture, so the plugin switches each bike's light as the game draws
 it: it matches each drawn band to a rider by its distance from the bike nearest the camera (your own
 when you ride, the rider you follow when you watch), and by who is ahead on the track. That works from
 the onboard, chase and follow cameras, which ride with one bike. From a TV camera far from every bike,
-or when two riders can't be told apart, the bands stay dark rather than light the wrong bike. `plugins\animate.log` writes a `leader:` line every 2 s in a race: who
-leads, your race number, and each band drawn with whose it is and whether it is lit.
+or when two riders can't be told apart, the bands stay dark rather than light the wrong bike.
+`plugins\animate.log` writes a `leader:` line every 2 s in a race: who leads, your race number, and each
+band drawn with whose it is and whether it is lit.
 
 ## 4. Animation packs
 
-A pack is your own screen design for a channel: pictures, a sprite sheet that moves with the
+A pack is your own watch face, one riders can swap to: pictures, a sprite sheet that moves with the
 rpm or speed, live values and bars. A pack holds no code, so riders can share packs safely.
-Several packs can target the same screen; the rider switches between them in game.
+Every pack can go on every screen made in the game.
 
 Each pack is a folder in `<MX Bikes>\plugins\animate\packs\`, with a `pack.ini` and its PNGs:
 
@@ -138,13 +156,14 @@ plugins\
 ```
 
 **Switching.** In game, `]` shows the next pack and `[` the previous one, on every screen that has
-more than one. The model's own screen from `animate.ini` always comes first. The rider's pick
+more than one. The model's own screen from `animate.ini` always comes first, and a screen that shows
+your own picture has no others. The rider's pick
 is kept per bike and screen in `plugins\animate\choice.ini`. Packs added or edited while the game
 runs are picked up within two seconds.
 
 **The menu.** `Home` opens Animate's menu in game, and closes it. It shows each screen's faces as live
-previews (click one to pick it, the same pick `]` and `[` make), and switches for animated paints, screen
-glow and updates. While it is open the game takes no keyboard or mouse input.
+previews (click one to pick it, the same pick `]` and `[` make), Make a screen, and switches for animated
+paints, screen glow and updates. While it is open the game takes no keyboard or mouse input.
 
 ### pack.ini
 
@@ -157,7 +176,7 @@ canvas, from the top left, and default to the whole canvas.
 | --- | --- | --- |
 | `name`, `author` | text, shown in the log | the folder's name |
 | `bike` | the bike's folder name, or `*` for any bike | `*` |
-| `channel` | the `frost_custom` screen(s) it is for: `6`, or `1, 6` | required |
+| `channel` | the `frost_custom` screen(s) it is for: `6`, or `1, 6`. Screens on other textures take any pack | required |
 | `canvas`, `background`, `units`, `glow` | as in `animate.ini` | |
 | `preset`, `widget`, `text`, `accent1`, `accent2` | as in `animate.ini`: used when the pack has no layers | |
 
@@ -201,40 +220,12 @@ color = FFFFFF
 
 Video isn't played. For a moving picture, put its frames in a sprite sheet with `drive = time`.
 
-## 5. Example: the watch on a bike's bar pad
-
-The example square watch has its face on `frost_custom6` and ships as `watch_LOD0.fbx`.
-To put it on a bike's bar pad:
-
-1. **Open the bike's source blend** and find the steer part (the collection that becomes `steer`,
-   with its root, e.g. `steer_root`).
-2. **Append the watch.** File > Append > `watch.blend` > Collection > `LOD0`. Move its objects into
-   the steer collection and parent them to the steer root, so the watch turns with the bars.
-3. **Place it on the pad.** Centre it on the crossbar pad, the case back pressed a few millimetres
-   into the foam and the face tilted back toward the rider (25 degrees reads well from the onboard
-   camera). Bend the strap round the pad so it doesn't float. Take out anything that hides it from
-   the onboard view, such as a tach on a stalk.
-4. **Export the steer part** to FBX and convert it with `fbx2edf --parts`, like the rest of the bike.
-   Check the part comes back facing forward: an exporter that turns it 180 degrees about the
-   vertical needs the root turned the other way before export.
-5. **Point the bike at it.** `steer.hrc` names the steer object (`name = wsteer`, or `steera`,
-   `steerb`, `steerc` for LODs). Keep the name the converted part has.
-6. **Add `animate.ini`** next to the bike with `[channel6]` and `preset = watch`.
-7. **Ship** the bike folder with `animate.dlo` beside it, and tell riders to copy the `.dlo`
-   into `<MX Bikes>\plugins\`.
-
-In game, ride a lap: the watch shows the running lap on top, PB in green and the average lap in
-amber. `plugins\animate.log` says `texture ... is a frost_custom6 screen` when it finds it.
-
 ## Updates
 
-Animate has its own version, apart from the game integration's: 1.0.0 is the first, and the
-plugin's file properties say `Animate` and the version. It keeps itself up to date, so riders never need to download it again. Each time the game
-starts, it checks the releases at [Frostn1/animate](https://github.com/Frostn1/animate/releases) in the background (tagged
-`animate-v1.0.0`, `animate-v1.0.1` and so on). If a newer `animate.dlo` is there,
-it downloads it next to itself. The new file goes in only if Windows confirms it is signed by
-Creste LLC, and it loads the next time the game starts. `plugins\animate.log` records each step,
-in lines that start with `update:`.
+Animate updates itself. Each time the game starts it asks for a newer version in the background, and
+the new one is used the next time the game starts: the main menu says so. A copy locked to one rider's
+GUID gets the new version locked to the same GUID, signed by mxbsecure; a file that isn't signed for
+that rider never goes in. `plugins\animate.log` records each step, in lines that start with `update:`.
 
 A rider who wants to keep the version they have turns updates off in the menu, which writes this
 to `plugins\animate.ini` (by hand works too):
@@ -252,3 +243,7 @@ Animate keeps drawing its screens when the rider also has the game integration a
 A screen MXB App is drawing on (the same `frost_custom` number) is left to the app while it draws,
 so the two never fight over one screen. When the app stops, Animate takes it back within
 two seconds. Every other screen on the model stays Animate's.
+
+## Need help?
+
+Ask us on Discord: https://discord.gg/nNdq2jfuBa. Send `animate.log` from the plugins folder.

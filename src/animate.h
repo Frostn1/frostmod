@@ -2,9 +2,10 @@
 // file, the values a screen shows, and the screens themselves. docs/ANIMATE.md is the
 // creator's side. Pure C++, runs anywhere; tests/animate_test.cpp.
 //
-// A frost_custom<n> face (src/laptimer.h finds it among the game's texture uploads) is drawn on a
-// canvas the screen's own shape (`canvas = 232x256`), then stretched over the whole texture, so a
-// model whose screen UVs cover the full texture shows it unstretched whatever the texture's size.
+// A screen is any texture a section of animate.ini names by its picture (animate_print.h), or a
+// frost_custom<n> template (src/laptimer.h). It is drawn on a canvas the screen's own shape
+// (`canvas = 232x256`), then stretched over the whole texture, so a model whose screen UVs cover the
+// full texture shows it unstretched whatever the texture's size.
 #pragma once
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "animate_print.h"
 #include "laptimer.h"
 
 namespace animate {
@@ -46,7 +48,32 @@ struct Spec {
     int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : preset == P_LEADER ? 64 : 128; }
 };
 
+/// Is a screen to be drawn again at `now` (ms)? `nextAt` is kept per screen. Telemetry comes 50 times a second and a
+/// face of pictures costs milliseconds to draw, so none is drawn on every frame of the game: 60 times a second, the
+/// slow glow of rims and plates 30. Due times step from the last one: lateness doesn't add up.
+inline bool Due(const Spec& s, uint64_t now, uint64_t* nextAt) {
+    if (now < *nextAt) return false;
+    const uint64_t next = *nextAt + (s.preset == P_RIMS || s.preset == P_NUMBER ? 33 : 16);
+    *nextAt = next > now ? next : now;
+    return true;
+}
+
+/// A screen on any texture: a section with a name of the creator's choosing.
+struct Screen {
+    std::string name;      // the section's
+    std::string texture;   // the texture's own name in the model, if known
+    Print print;           // its picture; worked out from `texture` when a hand-written section has none
+    int triangles = 0;     // the part's, which tells flat textures apart
+    std::string show = "lap";
+    int  turn = 0;         // quarter turns clockwise
+    bool mirror = false;
+    bool units = false;    // has its own units, over a face's
+    int  glow = -1;        // -1 unset: the face's own
+    Spec spec;             // for what `show` draws itself, with the section's colours
+};
+
 struct Config {
+    std::vector<Screen> screens;
     Spec spec[laptimer::kChannels + 1];   // index = channel
     bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
     bool update = true;   // [plugin] update = off: the rider keeps this animate.dlo as it is
@@ -148,11 +175,40 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
     return false;
 }
 
-/// Calls `section(name)` for each [name] (lower case, inside the brackets) and `key(k, v, raw)` for each
+/// What `show` draws itself, into `s`; false when it names a face or a picture instead. tach, gear and
+/// speed are faces in the download: this is what shows when the rider has deleted them.
+inline bool Builtin(const std::string& show, Spec& s) {
+    if (show == "lap") s.preset = P_WATCH;
+    else if (show == "dash") s.preset = P_DASH;
+    else if (show == "number") s.preset = P_NUMBER;
+    else if (show == "tach") s.preset = P_SINGLE, s.widget = W_RPM;
+    else if (show == "gear") s.preset = P_SINGLE, s.widget = W_GEAR;
+    else if (show == "speed") s.preset = P_SINGLE, s.widget = W_SPEED;
+    else if (show == "leader") s.preset = P_LEADER;
+    else return false;
+    return true;
+}
+/// The folder under packs\ of a face `show` names: the three with a word of their own, or the folder itself.
+inline std::string FaceFolder(const std::string& show) {
+    return show == "tach" ? "redline-tach" : show == "gear" ? "ignition-gear" : show == "speed" ? "hex-speed" : show;
+}
+inline std::string ShowWord(const std::string& folder) {
+    return folder == "redline-tach" ? "tach" : folder == "ignition-gear" ? "gear" : folder == "hex-speed" ? "speed" : folder;
+}
+inline bool IsPicture(const std::string& show) {
+    const std::string s = Lower(show), end = s.size() > 4 ? s.substr(s.size() - 4) : "";
+    return (end == ".png" || end == ".gif") && show.find_first_of("\\/:") == std::string::npos;
+}
+
+/// Without the three bytes Notepad's "UTF-8 with BOM" puts before the first line: with them that line is no [section].
+inline std::string NoBom(const std::string& text) { return text.compare(0, 3, "\xEF\xBB\xBF") ? text : text.substr(3); }
+
+/// Calls `section(name, raw)` for each [name] (lower case, inside the brackets) and `key(k, v, raw)` for each
 /// k = v under it; `;` starts a comment. Either returns false for a line it can't use, and that
 /// line goes into `bad`, so a typo shows in the log instead of silently.
 template <class S, class K>
-inline void Lines(const std::string& text, std::string* bad, S section, K key) {
+inline void Lines(const std::string& file, std::string* bad, S section, K key) {
+    const std::string text = NoBom(file);
     size_t at = 0;
     while (at <= text.size()) {
         size_t nl = text.find('\n', at);
@@ -165,28 +221,52 @@ inline void Lines(const std::string& text, std::string* bad, S section, K key) {
         if (line.empty()) continue;
         bool ok;
         const size_t eq = line.find('=');
-        if (line[0] == '[' && line.back() == ']') ok = section(Lower(Trim(line.substr(1, line.size() - 2))));
+        if (line[0] == '[' && line.back() == ']') ok = section(Lower(Trim(line.substr(1, line.size() - 2))), Trim(line.substr(1, line.size() - 2)));
         else ok = eq != std::string::npos &&
                   key(Lower(Trim(line.substr(0, eq))), Lower(Trim(line.substr(eq + 1))), Trim(line.substr(eq + 1)));
         if (!ok && bad) *bad += line + "\n";
     }
 }
 
-/// The ini text: [channel1]..[channel8], each with preset/widget/canvas/units and colours, and
-/// [plugin], the rider's own settings.
+/// A screen's own keys; the rest are a Spec's.
+inline bool ScreenKey(Screen& s, const std::string& k, const std::string& v, const std::string& raw) {
+    if (k == "texture") return s.texture = raw, !raw.empty();
+    if (k == "print") return ParsePrint(v, &s.print);
+    if (k == "triangles") return (s.triangles = std::atoi(v.c_str())) > 0;
+    if (k == "show") {
+        s.show = IsPicture(raw) ? raw : v;
+        Builtin(s.show, s.spec);
+        return !v.empty() && v.find("..") == std::string::npos && v.find_first_of("\\/:") == std::string::npos;
+    }
+    if (k == "turn") {
+        const int d = std::atoi(v.c_str());
+        s.turn = (d / 90 % 4 + 4) % 4;
+        return d % 90 == 0;
+    }
+    if (k == "mirror") return s.mirror = v == "on", v == "on" || v == "off";
+    const bool ok = SpecKey(s.spec, k, v);
+    if (ok && k == "units") s.units = true;
+    if (ok && k == "glow") s.glow = v == "on";
+    return ok;
+}
+
+/// The ini text: a section per screen, [channel1]..[channel8] for frost_custom templates, each with
+/// preset/widget/canvas/units and colours, and [plugin], the rider's own settings.
 inline Config Parse(const std::string& text, std::string* bad = nullptr) {
     Config c;
-    int chn = 0;   // -1: an unknown section, kPlugin: [plugin]
-    constexpr int kPlugin = laptimer::kChannels + 1;
+    int chn = 0;   // -1: an unknown section, kPlugin: [plugin], kScreen: the last of c.screens
+    constexpr int kPlugin = laptimer::kChannels + 1, kScreen = kPlugin + 1;
     Lines(text, bad,
-          [&](const std::string& s) {
+          [&](const std::string& s, const std::string& raw) {
               int n = 0;
-              chn = s == "plugin" ? kPlugin
-                  : std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
-              if (chn > 0 && chn != kPlugin) c.on[chn] = true;
+              const bool channel = std::sscanf(s.c_str(), "channel%d", &n) == 1;
+              chn = s == "plugin" ? kPlugin : !channel && !s.empty() ? kScreen : n >= 1 && n <= laptimer::kChannels ? n : -1;
+              if (chn == kScreen) c.screens.emplace_back(), c.screens.back().name = raw;
+              else if (chn > 0 && chn != kPlugin) c.on[chn] = true;
               return chn > 0;
           },
-          [&](const std::string& k, const std::string& v, const std::string&) {
+          [&](const std::string& k, const std::string& v, const std::string& raw) {
+              if (chn == kScreen) return ScreenKey(c.screens.back(), k, v, raw);
               if (chn == kPlugin) {
                   if ((k != "update" && k != "paints") || (v != "on" && v != "off")) return false;
                   (k == "update" ? c.update : c.paints) = v == "on";
@@ -194,7 +274,71 @@ inline Config Parse(const std::string& text, std::string* bad = nullptr) {
               }
               return chn > 0 && SpecKey(c.spec[chn], k, v);
           });
+    for (size_t i = 0; i < c.screens.size();) {
+        if (!c.screens[i].texture.empty() || c.screens[i].print.valid()) { ++i; continue; }
+        if (bad) *bad += "[" + c.screens[i].name + "] has no texture\n";
+        c.screens.erase(c.screens.begin() + i);
+    }
     return c;
+}
+
+/// `s` as a section of animate.ini.
+inline std::string SectionText(const Screen& s) {
+    std::string t = "[" + s.name + "]\n";
+    if (!s.texture.empty()) t += "texture = " + s.texture + "\n";
+    t += "show = " + s.show + "\n";
+    if (s.units) t += std::string("units = ") + (s.spec.mph ? "mph" : "kmh") + "\n";
+    if (s.turn) t += "turn = " + std::to_string(s.turn * 90) + "\n";
+    if (s.mirror) t += "mirror = on\n";
+    if (s.glow >= 0) t += std::string("glow = ") + (s.glow ? "on" : "off") + "\n";
+    if (s.print.valid()) t += "print = " + PrintText(s.print) + "\n";
+    if (s.triangles) t += "triangles = " + std::to_string(s.triangles) + "\n";
+    return t;
+}
+
+/// The ini with `s` in it: in place of the section of that name (keeping the keys the menu doesn't
+/// set, such as colours), or after everything else. Other sections stay as they were written.
+inline std::string WithScreen(const std::string& file, const Screen& s) {
+    const std::string text = NoBom(file);
+    std::string before, after, kept;
+    int at = 0;   // 0 before the section, 1 in it, 2 past it
+    for (size_t i = 0; i < text.size();) {
+        size_t nl = text.find('\n', i);
+        if (nl == std::string::npos) nl = text.size();
+        std::string line = text.substr(i, nl - i);
+        i = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string t = Trim(line.substr(0, line.find(';')));
+        if (!t.empty() && t[0] == '[' && t.back() == ']') {
+            const bool own = Lower(Trim(t.substr(1, t.size() - 2))) == Lower(s.name);
+            at = own && at == 0 ? 1 : at == 0 ? 0 : 2;
+            if (own) continue;
+        }
+        if (at == 1) {
+            const std::string k = Lower(Trim(t.substr(0, t.find('='))));
+            static const char* ours[] = {"texture", "show", "units", "turn", "mirror", "glow", "print", "triangles", ""};
+            bool set = false;
+            for (const char* o : ours) set |= k == o;
+            if (!set) kept += line + "\n";
+            continue;
+        }
+        (at == 0 ? before : after) += line + "\n";
+    }
+    while (before.size() > 1 && before[before.size() - 1] == '\n' && before[before.size() - 2] == '\n') before.pop_back();
+    return before + (before.empty() ? "" : "\n") + SectionText(s) + kept + (after.empty() ? "" : "\n") + after;
+}
+
+/// `src` as the screen's UVs need it: mirrored left to right first, then turned clockwise.
+inline void Turned(const Image& src, int quarters, bool mirror, Image& dst) {
+    const int W = src.w, H = src.h;
+    dst.init(quarters & 1 ? H : W, quarters & 1 ? W : H);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int mx = mirror ? W - 1 - x : x;
+            const int dx = quarters == 0 ? mx : quarters == 1 ? H - 1 - y : quarters == 2 ? W - 1 - mx : y;
+            const int dy = quarters == 0 ? y : quarters == 1 ? mx : quarters == 2 ? H - 1 - y : W - 1 - mx;
+            std::memcpy(&dst.px[(size_t(dy) * dst.w + dx) * 4], &src.px[(size_t(y) * W + x) * 4], 4);
+        }
 }
 
 /// Everything a screen can show; -1 / 0 where the game has not said yet.
@@ -408,6 +552,7 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
 /// soft outline breathes round them, and a gear change lifts them toward white. Low-key on purpose:
 /// the accents are muted and dimmed, the motion slow.
 inline void Number(Image& im, const Spec& s, const Values& v) {
+    if (v.number.empty()) return;   // none in the profile: DigitField's sizes come out negative and fill the plate
     const int W = im.w, H = im.h, cw = W / 3;
     const double kPi = 3.14159265358979, kStroke = 0.12;
     const double rev = Clamp01(v.redline > 0 ? double(v.rpm) / v.redline : 0), level = 0.12 + 0.88 * rev;
@@ -618,7 +763,7 @@ inline Pack ParsePack(const std::string& text, std::string* bad = nullptr) {
         return *out = int(d + 0.5), true;
     };
     Lines(text, bad,
-          [&](const std::string& s) {
+          [&](const std::string& s, const std::string&) {
               inPack = s == "pack", l = nullptr;
               if (inPack) return true;
               const std::string kind = s.substr(0, s.find(' '));
@@ -729,8 +874,14 @@ inline int FrameIndex(const Layer& l, const Values& v, bool mph, double t) {
 }
 
 /// A pack's screen at its canvas size, row 0 = top. Without layers it is the built-in `preset`.
-inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
-    if (p.layers.empty()) return Draw(im, p.spec, v);
+/// `units`: 0 km/h, 1 mph, -1 the pack's own.
+inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int units = -1) {
+    const bool mph = units < 0 ? p.spec.mph : units == 1;
+    if (p.layers.empty()) {
+        Spec s = p.spec;
+        s.mph = mph;
+        return Draw(im, s, v);
+    }
     const int W = p.spec.width(), H = p.spec.height();
     im.init(W, H);
     im.fill(0, 0, W, H, p.spec.bg);
@@ -741,18 +892,18 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
                 Blit(im, l.pic, 0, 0, l.pic.w, l.pic.h, x, y, w, h);
                 break;
             case L_FRAMES: {
-                const int i = FrameIndex(l, v, p.spec.mph, t), cw = l.pic.w / l.cols, chh = l.pic.h / l.rows;
+                const int i = FrameIndex(l, v, mph, t), cw = l.pic.w / l.cols, chh = l.pic.h / l.rows;
                 Blit(im, l.pic, (i % l.cols) * cw, (i / l.cols) * chh, cw, chh, x, y, w, h);
                 break;
             }
             case L_TEXT: {
-                const std::string s = l.shows ? Value(l.show, v, p.spec.mph) : l.label;
+                const std::string s = l.shows ? Value(l.show, v, mph) : l.label;
                 const int k = laptimer::FitScale(s, w, h), tw = laptimer::TextCols(s) * k;
                 laptimer::Text(im, s, l.align < 0 ? x : l.align > 0 ? x + w - tw : x + (w - tw) / 2, y + (h - 7 * k) / 2, k, l.color);
                 break;
             }
             case L_BAR: {   // fills along its long side: left to right, or bottom up when taller than wide
-                const double val = l.show == W_RPM ? v.rpm : v.speed < 0 ? 0 : v.speed * (p.spec.mph ? 2.23694 : 3.6);
+                const double val = l.show == W_RPM ? v.rpm : v.speed < 0 ? 0 : v.speed * (mph ? 2.23694 : 3.6);
                 const double hi = l.max > 0 ? l.max : l.show == W_RPM ? (v.redline > 0 ? v.redline : 15000) : 150;
                 double f = val / hi;
                 f = f < 0 ? 0 : f > 1 ? 1 : f;

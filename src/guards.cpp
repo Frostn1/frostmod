@@ -48,6 +48,7 @@ std::atomic<bool> riderinfoguard_on{true};
 std::atomic<bool> setupguard_on{true};
 std::atomic<bool> mipmapguard_on{true};
 std::atomic<bool> eventcfgguard_on{true};
+std::atomic<bool> pathguard_on{true};
 std::atomic<bool> lookupguard_on{true};
 std::atomic<bool> animguard_on{true};
 std::atomic<bool> nanrecover_on{true};
@@ -1476,7 +1477,7 @@ static void SessionGuardsTick() {
 // ===========================================================================
 // LOOKUP GUARD  -  empty lookups, a NaN animation phase and two NULL objects (lookupguard.h)
 //
-// 45 "nothing found" exits whose index is clamped to the list (lookupguard=0), the animation
+// 46 "nothing found" exits whose index is clamped to the list (lookupguard=0), the animation
 // sampler behind +0x2686C0 (animguard=0), and two NULL reads given the game's own skip and
 // failure paths (lookupguard=0). Each site's bytes are checked before anything is written; a
 // site that does not match is left alone and the rest still go in. Hand-written patches like
@@ -1601,7 +1602,13 @@ static void LookupGuardTick() {
     for (size_t i = 0; i < kSlots; ++i) {
         uint32_t n = 0;
         if (!SsgDue(g_lgPage, kCountBase + 4 * i, &g_lgLogged[i], &n)) continue;
-        if (i < kClampCount) {
+        if (i < kClampCount && kClamps[i].none == -1) {
+            ProtCatch(protection::Kind::BadText);
+            Log("[lookup] the online setup load at +0x%X had a bike index where its series index "
+                "should be, past the end of the series list: loaded no series setup instead of "
+                "the crash at msvcr90.dll+0x36EDE. %u so far.", kClamps[i].rva, n);
+            frostmod::crash::Note("online setup load with no series (%u so far)", n);
+        } else if (i < kClampCount) {
             ProtCatch(protection::Kind::BadText);
             Log("[lookup] a %s lookup at +0x%X found no match and its index was never set: used "
                 "the first %s instead. %u so far.", ListName(kClamps[i].stride), kClamps[i].rva,
@@ -1724,6 +1731,51 @@ static void InstallSetupBanGuard() {
         "client the game's own answer stands.", (unsigned long long)kRvaValidator);
 }
 
+// ---- +0x157080: a path too long for the pkz lookup (sessionguards.h, pathwalk) ----------
+using FileOpenFn = int (*)(void* out, const char* path, void* r8, void* r9);
+static FileOpenFn             g_origFileOpen = nullptr;
+static std::atomic<uint32_t>  g_pwRefused{0};
+
+static int hkFileOpen(void* out, const char* path, void* r8, void* r9) {
+    if (!sessionguards::pathwalk::Refuse(path)) return g_origFileOpen(out, path, r8, r9);
+    // What the game does for a file it cannot find: out's first dword is 0, the answer is 1.
+    if (out) *(volatile int32_t*)out = 0;
+    const uint32_t n = g_pwRefused.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        char head[96] = {}, tail[96] = {};
+        memcpy(head, path, 80);
+        const size_t len = sessionguards::pathwalk::BoundedLen(path, 4096);
+        memcpy(tail, path + (len > 80 ? len - 80 : 0), len > 80 ? 80 : len);
+        Log("[pathguard] refused a %s%zu-character path: the game's pkz lookup (+0x157080) loops "
+            "forever on anything over %zu and the game freezes. It now gets 'file not found'. %u so "
+            "far. Starts '%s' ... ends '%s'", len >= 4096 ? ">=" : "", len,
+            sessionguards::pathwalk::kWalkSafe, n, head, tail);
+        frostmod::crash::Note("refused a %zu-character file path (pkz lookup loop, %u so far)", len, n);
+    }
+    return sessionguards::pathwalk::kNotFound;
+}
+
+static void InstallPathGuard() {
+    using namespace sessionguards::pathwalk;
+    if (!SsgMxbOnly("pathguard")) return;
+    if (!pathguard_on.load()) { Log("[pathguard] guard off by config (pathguard=0)"); return; }
+    if (g_origFileOpen || g_unloading.load()) return;
+    if (!CodeMatches(kRvaOpen, kOpen, kOpenLen) || !CodeMatches(kRvaWalk, kWalk, kWalkLen) ||
+        !CodeMatches(kRvaCall, kCall, kCallLen)) {
+        Log("[pathguard] guard not applied: the bytes at +0x%llX are not the file open we expect "
+            "(game updated?). Nothing patched.", (unsigned long long)kRvaOpen);
+        return;
+    }
+    if (!InstallHook((void*)Code(kRvaOpen), (void*)&hkFileOpen, (void**)&g_origFileOpen,
+                     "fileOpen(0x1572b0)")) {
+        g_origFileOpen = nullptr;
+        return;
+    }
+    Log("[pathguard] on: a file path of %zu characters or more gets 'file not found' instead of the "
+        "pkz lookup that never returns on one (fn +0x%llX, the loop in +0x%llX).",
+        kMaxPath, (unsigned long long)kRvaOpen, (unsigned long long)kRvaWalk);
+}
+
 static void InstallSessionGuardsImpl() {
     InstallBikeListGuard();
     InstallWakeGuard();
@@ -1734,6 +1786,7 @@ static void InstallSessionGuardsImpl() {
     InstallEventCfgGuard();
     InstallLookupGuard();
     InstallSetupBanGuard();
+    InstallPathGuard();
 }
 
 // ===========================================================================

@@ -40,6 +40,16 @@ static double Mean(const Image& im, int y0, int y1) {
 }
 
 int main() {
+    // How often a screen is drawn, in a game at 240 frames a second: never on every frame.
+    for (const Preset preset : {P_WATCH, P_DASH, P_SINGLE, P_LIGHTS, P_RIMS, P_NUMBER}) {
+        Spec s;
+        s.preset = preset;
+        const bool slow = preset == P_RIMS || preset == P_NUMBER;
+        uint64_t nextAt = 0;
+        int drawn = 0;
+        for (int frame = 0; frame < 2400; ++frame) drawn += Due(s, 1000000 + frame * 1000 / 240, &nextAt);
+        CHECK(slow ? drawn >= 290 && drawn <= 310 : drawn >= 580 && drawn <= 630, "preset %d: %d draws in 10 seconds", int(preset), drawn);
+    }
     // The ini: sections per channel, case and comments ignored, colours as hex.
     {
         std::string bad;
@@ -151,6 +161,19 @@ int main() {
         CHECK(after > before * 21 / 20, "a gear change lifts the digits toward white: %ld vs %ld", after, before);
     }
 
+    // preset = number for a rider whose profile has no race number: the plates stay plain.
+    {
+        Spec s;
+        s.preset = P_NUMBER;
+        Values v;
+        v.rpm = 9000, v.redline = 13000;
+        Image im;
+        Draw(im, s, v);
+        CHECK(Count(im, s.bg) == im.w * im.h, "no number, nothing drawn: %d of %d pixels are background", Count(im, s.bg), im.w * im.h);
+        v.number = "7";
+        Draw(im, s, v);
+        CHECK(Count(im, s.bg) < im.w * im.h, "a number is");
+    }
     // Lights: the ini, then 16 x 16 cells under the 16-pixel band, one string straight after another.
     {
         std::string bad;
@@ -427,6 +450,110 @@ int main() {
         r.where[2].tp = 0.38f;                    // were #5 behind #3, the light ahead of the camera can't be #5
         who = MatchLights(eye, r);
         CHECK(who[1] != 5, "ahead in view but behind on track: not that rider (%d)", who[1]);
+    }
+
+    // Leader light on a screen made in the game: `show = leader` on the model's own texture, with its keys.
+    {
+        std::string bad;
+        Config c = Parse("[leader light]\ntexture = leader_band\nshow = leader\nglow = on\nwhen = always\n", &bad);
+        CHECK(bad.empty() && c.screens.size() == 1, "a leader screen section parses (%s)", bad.c_str());
+        CHECK(c.screens[0].spec.preset == P_LEADER && c.screens[0].spec.always && c.screens[0].glow == 1,
+              "show = leader is the leader preset, with when and glow kept");
+        const std::string again = WithScreen("[leader light]\ntexture = leader_band\nshow = leader\nwhen = always\n", c.screens[0]);
+        CHECK(again.find("when = always") != std::string::npos && again.find("show = leader") != std::string::npos,
+              "saving it from the menu keeps when = always");
+    }
+
+    // A texture's print: the same at any size and either way up, and not another picture's.
+    {
+        auto pic = [](int w, int h, bool bottomFirst, int seed) {
+            std::vector<uint8_t> px(size_t(w) * h * 4, 255);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const int cx = x * 8 / w, cy = (bottomFirst ? h - 1 - y : y) * 8 / h;
+                    for (int k = 0; k < 3; ++k) px[(size_t(y) * w + x) * 4 + k] = uint8_t((cx * 31 + cy * 57 + k * 83 + seed) * 7);
+                }
+            return px;
+        };
+        const auto big = pic(512, 256, true, 1), small = pic(128, 64, false, 1), other = pic(512, 256, true, 9);
+        const Print a = MakePrint(big.data(), 512, 256, 4, 2048, false, true), b = MakePrint(small.data(), 128, 64, 4, 512, false, false);
+        CHECK(Diff(a, b) < 0.01, "half the size twice over is the same picture (%.2f)", Diff(a, b));
+        CHECK(Diff(a, b, true) > kSamePicture, "upside down is told apart");
+        CHECK(Diff(a, MakePrint(other.data(), 512, 256, 4, 2048, false, true)) > kSamePicture, "another picture");
+        CHECK(Diff(a, MakePrint(small.data(), 64, 128, 4, 256, false, false)) == 255, "another shape");
+        Print back;
+        CHECK(ParsePrint(PrintText(a), &back) && Diff(a, back) == 0 && back.w == 512 && !ParsePrint("512x256 12", &back), "a print through the ini");
+        const std::vector<uint8_t> plain(64 * 64 * 4, 90);
+        CHECK(Flat(MakePrint(plain.data(), 64, 64, 4, 256, false, false)) && !Flat(a), "a plain colour");
+    }
+    // A model's textures: a stored DEFLATE block and a fixed one, with a normal map and noise between.
+    {
+        auto record = [](const char* name, uint32_t type, uint32_t w, uint32_t h, const std::string& z) {
+            std::string r(144, '\0');
+            std::memcpy(&r[0], name, std::strlen(name));
+            const uint32_t size = uint32_t(z.size()) + 8;
+            std::memcpy(&r[100], &type, 4), std::memcpy(&r[104], &w, 4), std::memcpy(&r[108], &h, 4), std::memcpy(&r[132], &size, 4);
+            return r + z;
+        };
+        std::string px;
+        for (int i = 0; i < 8 * 8; ++i) px += i < 32 ? std::string("\x10\x20\x30\xff", 4) : std::string("\xC0\xA0\x80\xff", 4);   // bottom row first
+        const uint16_t n = uint16_t(px.size()), inv = uint16_t(~n);
+        const std::string stored = std::string(1, '\1') + std::string((const char*)&n, 2) + std::string((const char*)&inv, 2) + px;
+        const std::string edf = std::string(333, 'x') + record("my watch", 0, 8, 8, stored) + record("my watch_n", 1, 8, 8, stored) + std::string(77, '\0') + record("second", 0, 8, 8, stored);
+        std::vector<Named> all;
+        EdfTextures((const uint8_t*)edf.data(), edf.size(), [&](const Named& t) { all.push_back(t); });
+        CHECK(all.size() == 2 && all[0].name == "my watch" && all[1].name == "second", "both colour textures, by name (%zu)", all.size());
+        CHECK(all.size() && all[0].print.c[0] == 0xC0 && all[0].print.c[Print::kBytes - 3] == 0x10, "its picture's top first");
+        const uint8_t fixed[] = {0x4B, 0x4C, 0x84, 0x01, 0x00};   // zlib: raw DEFLATE, fixed codes, "a" * 10
+        std::vector<uint8_t> out;
+        CHECK(Inflate(fixed, sizeof(fixed), out, 10) && out == std::vector<uint8_t>(10, 'a'), "a fixed block with a back reference");
+        CHECK(!Inflate(fixed, sizeof(fixed), out, 11) && !Inflate(fixed, 2, out, 10), "cut short or the wrong size");
+    }
+    // Screens on any texture: the section's name and the texture's are the creator's.
+    {
+        std::string bad;
+        const Config c = Parse("[my watch]\ntexture = My_Watch\nshow = tach\nunits = mph\nglow = on\nturn = 90\nmirror = on\n"
+                               "[channel6]\npreset = dash\n[logo]\ntexture = x\nshow = Logo.GIF\n[nothing]\nshow = lap\n[channel9]\npreset = dash\n[plugin]\nupdate = off\n", &bad);
+        CHECK(c.screens.size() == 2 && c.on[6] && c.spec[6].preset == P_DASH && !c.update, "screens, a channel and [plugin] in one file");
+        CHECK(c.screens.size() == 2 && c.screens[0].name == "my watch" && c.screens[0].texture == "My_Watch" && c.screens[0].show == "tach" && c.screens[0].units &&
+              c.screens[0].spec.mph && c.screens[0].glow == 1 && c.screens[0].turn == 1 && c.screens[0].mirror, "every key of a screen");
+        CHECK(c.screens.size() == 2 && c.screens[1].show == "Logo.GIF" && IsPicture("Logo.GIF") && !IsPicture("..\\a.png"), "a picture keeps its case");
+        CHECK(bad.find("[nothing] has no texture") != std::string::npos && bad.find("[channel9]") != std::string::npos, "what can't be used is named: %s", bad.c_str());
+
+        Screen s = c.screens[0];
+        s.show = "lap", s.turn = 0, s.mirror = false, s.units = false;
+        const std::string was = "; mine\r\n[channel6]\r\npreset = dash\r\n\r\n[My Watch]\r\ntexture = old\r\nshow = tach\r\naccent1 = FF0000\r\n\r\n[logo]\r\ntexture = x\r\n";
+        const std::string now = WithScreen(was, s);
+        const Config d = Parse(now);
+        CHECK(d.screens.size() == 2 && d.on[6] && d.screens[0].texture == "My_Watch" && d.screens[0].show == "lap" && d.screens[0].spec.accent1.r == 255 && d.screens[0].spec.accent1.g == 0,
+              "saving over a section keeps its colours and every other section:\n%s", now.c_str());
+        CHECK(now.find("; mine") == 0 && WithScreen(now, s) == now, "comments stay, and saving twice changes nothing");
+        CHECK(Parse(WithScreen("", s)).screens.size() == 1, "a new file");
+    }
+    // Saved by Notepad as "UTF-8 with BOM": three bytes before the first line, which is still the first section.
+    {
+        const std::string bom = "\xEF\xBB\xBF";
+        std::string bad;
+        const Config c = Parse(bom + "[channel6]\npreset = dash\n", &bad);
+        CHECK(c.on[6] && c.spec[6].preset == P_DASH && bad.empty(), "the first section of an animate.ini with a BOM is read: %s", bad.c_str());
+        const Pack p = ParsePack(bom + "[pack]\nname = Mine\nchannel = 6\n", &bad);
+        CHECK(p.name == "Mine" && p.channel[6] && bad.empty(), "and of a pack.ini: %s", bad.c_str());
+        Screen s;
+        s.name = "watch", s.texture = "watch";
+        const std::string saved = WithScreen(bom + "[watch]\ntexture = watch\naccent1 = 00ff00\n", s);
+        CHECK(Parse(saved).screens.size() == 1 && saved.compare(0, 7, "[watch]") == 0, "the menu saves over that section, not beside it:\n%s", saved.c_str());
+    }
+    // Turn and Mirror: three more quarter turns undo one.
+    {
+        Image a, b, back;
+        a.init(3, 2);
+        for (size_t i = 0; i < a.px.size(); ++i) a.px[i] = uint8_t(i);
+        Turned(a, 1, false, b);
+        CHECK(b.w == 2 && b.h == 3 && b.px[4] == a.px[0], "the top left corner goes to the top right");
+        Turned(b, 3, false, back);
+        CHECK(back.px == a.px, "round again");
+        Turned(a, 0, true, b);
+        CHECK(b.px[0] == a.px[8], "mirrored");
     }
 
     if (g_failures) std::printf("%d failure(s)\n", g_failures);

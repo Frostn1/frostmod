@@ -1,5 +1,6 @@
-// Which shadow meshes a swap stands in for (Stands in src/mybikeswap.cpp). Pure: no Win32, no files, so the
-// host tests run it (tests/mybikeswap_shadow_test.cpp).
+// Which shadow meshes a swap stands in for (Stands in src/mybikeswap.cpp), and the shadow mesh made from a swap's
+// model.edf when it ships none (ShadowMesh). Pure: no Win32, no files, so the host tests run it
+// (tests/mybikeswap_shadow_test.cpp).
 //
 // A bike's gfx.cfg casts the shadow from a low model it names (shadow { file = model_shadow.edf }, 250xf_s.edf)
 // and its ground shadow from another (ambientshadow). A swap often ships its own under another name
@@ -7,6 +8,7 @@
 // own file, so the read doesn't fall through to the real bike's .pkz and cast the stock bike's shadow.
 #pragma once
 #include <cctype>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -31,6 +33,9 @@ inline std::string TrimLine(const std::string& s) {
     return b == std::string::npos ? "" : s.substr(b, e - b + 1);
 }
 
+// A stand naming this is made from the swap's model.edf (ShadowMesh), not read from a file of the swap's.
+constexpr const char* kMadeShadow = "model.edf (made into a shadow mesh)";
+
 // files: the swap folder's file names, locked ones with their .mxbsecure. gfx: its gfx.cfg, or null when it has
 // none and the .pkz's is used, whose shadow is the stock bikes' model_shadow.edf.
 inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::vector<std::string>& files,
@@ -40,18 +45,19 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
             if (SameName(f, name) || SameName(f, name + ".mxbsecure")) return true;
         return false;
     };
-    std::string low, ground, model;   // the swap's own: shadow, ambient shadow, main model
+    std::string low, ground, model;   // the swap's own: shadow, ambient shadow, plain main model
     for (const std::string& f : files) {
         const std::string n = EndsWithName(f, ".mxbsecure") ? f.substr(0, f.size() - 10) : f;
         if (low.empty() && (EndsWithName(n, "_s.edf") || EndsWithName(n, "_shadow.edf"))) low = n;
         if (ground.empty() && EndsWithName(n, "_as.edf")) ground = n;
-        if (SameName(n, "model.edf")) model = n;
+        if (SameName(f, "model.edf")) model = f;
     }
-    // No shadow mesh at all (many KTM swaps: model.edf + gfx.cfg only): the swap's own model casts the shadow. It
-    // has the same objects the shadow blocks name (main, steer, fsusp, rsusp), so the shadow has the swap's outline
-    // instead of the stock bike's. The ground shadow (ambientshadow) is a soft patch under the wheels: a missing one
-    // stays the stock bike's.
-    if (low.empty()) low = model;
+    // No shadow mesh at all (many KTM swaps: model.edf + gfx.cfg only): the shadow is made from the swap's own
+    // model (kMadeShadow: ShadowMesh, written into its entry), so it has the swap's outline and every part on it.
+    // model.edf itself can't be read as one: its textured materials draw a smear on the ground and no shadow. A
+    // locked model stays locked: no shadow mesh is made from it, it casts the stock bike's. The ground shadow
+    // (ambientshadow) is a soft patch under the wheels: a missing one stays the stock bike's.
+    if (low.empty() && !model.empty()) low = kMadeShadow;
     std::vector<std::pair<std::string, std::string>> out;
     const auto stand = [&](const std::string& name, const std::string& own) {
         if (own.empty() || name.empty() || name.find_first_of("\\/:") != std::string::npos || has(name)) return;
@@ -80,6 +86,73 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
         if (!line.empty()) prev = line;
     }
     return out;
+}
+
+// A shadow mesh made from a model.edf: what a bike's own *_s.edf is. The main object and the objects the shadow
+// blocks name (steer, fsusp, rsusp, any other), with no textures and every material untextured; the lower-detail
+// copies (chassisb, steerc: chassis or a kept name, plus one letter) are left out. Geometry, nodes and bounds are the model's
+// bytes as they are. Empty when the file isn't a model.edf laid out as the game writes them (an EXT table).
+inline std::string ShadowMesh(const std::string& edf) {
+    const auto u32 = [&](size_t at) {
+        uint32_t v;
+        std::memcpy(&v, edf.data() + at, 4);
+        return v;
+    };
+    const auto put = [](std::string& out, uint32_t v) { out.append((const char*)&v, 4); };
+    const size_t n = edf.size();
+    if (n < 16 || edf.compare(0, 4, std::string("EDF\0", 4)) || edf.compare(n - 8, 4, std::string("EXT\0", 4))) return "";
+    const uint32_t tabSize = u32(n - 4);
+    if (tabSize < 16 || tabSize > n - 4) return "";
+    const size_t tab = n - tabSize;
+    const uint32_t texAt = u32(tab), count = u32(tab + 4);
+    if (8 + (uint64_t)count * 104 + 8 != tabSize || texAt < 4 || texAt > tab) return "";
+    struct Obj { std::string name; size_t at, end; };
+    std::vector<Obj> objs{{"", 4, texAt}};
+    for (uint32_t i = 0; i < count; i++) {
+        const char* p = edf.data() + tab + 8 + i * 104;
+        objs.push_back({std::string(p, strnlen(p, 100)), u32(tab + 8 + i * 104 + 100), 0});
+    }
+    for (size_t i = 1; i < objs.size(); i++) {
+        objs[i].end = i + 1 < objs.size() ? objs[i + 1].at : tab;
+        if (objs[i].at < (size_t)texAt + 4 || objs[i].end < objs[i].at || objs[i].end > tab) return "";
+    }
+    const auto lod = [&](const std::string& name) {
+        if (name.size() < 2 || !std::strchr("bcdefgBCDEFG", name.back())) return false;
+        const std::string stem = name.substr(0, name.size() - 1);
+        if (SameName(stem, "chassis")) return true;   // the main object's
+        for (const Obj& o : objs)
+            if (!o.name.empty() && SameName(o.name, stem)) return true;
+        return false;
+    };
+    std::string out("EDF\0", 4);
+    std::vector<std::pair<std::string, uint32_t>> ext;
+    for (const Obj& o : objs) {
+        if (!o.name.empty() && lod(o.name)) continue;
+        if (o.end - o.at < 28) return "";
+        const uint32_t mats = u32(o.at + 24);
+        if (28 + (uint64_t)mats * 56 > o.end - o.at) return "";
+        if (!o.name.empty()) ext.push_back({o.name, (uint32_t)out.size()});
+        const size_t start = out.size();
+        out.append(edf, o.at, o.end - o.at);
+        for (uint32_t m = 0; m < mats; m++) {   // flags, ambient, diffuse, reserved, tex, overlay, companion
+            char* w = &out[start + 28 + m * 56];
+            std::memset(w, 0, 4);
+            std::memset(w + 44, 0, 12);
+        }
+        if (o.name.empty()) put(out, 0);   // no textures
+    }
+    std::string table;
+    put(table, 4 + (uint32_t)(objs[0].end - objs[0].at));
+    put(table, (uint32_t)ext.size());
+    for (const auto& e : ext) {
+        std::string name = e.first.substr(0, 99);
+        name.resize(100, '\0');
+        table += name;
+        put(table, e.second);
+    }
+    table.append("EXT\0", 4);
+    put(table, (uint32_t)table.size() + 4);
+    return out + table;
 }
 
 }  // namespace mybikeswap

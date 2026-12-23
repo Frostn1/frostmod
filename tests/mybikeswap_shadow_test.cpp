@@ -3,6 +3,7 @@
 #include "../src/mybikeswap_shadow.h"
 
 #include <cstdio>
+#include <cstring>
 
 static int g_failures = 0;
 #define CHECK(cond, ...)                                                        \
@@ -25,6 +26,91 @@ static bool Is(const Stands& s, const Stands& want) {
     return true;
 }
 
+// A model.edf as the game writes them: main object, textures, EXT objects, EXT table.
+static void Put(std::string& b, uint32_t v) { b.append((const char*)&v, 4); }
+static std::string Object(uint32_t mats, uint32_t tag) {
+    std::string o(24, '\x01');                     // bounds
+    Put(o, mats);
+    for (uint32_t m = 0; m < mats; m++) {
+        Put(o, 0x20u);                             // flags (alpha)
+        for (int i = 0; i < 10; i++) Put(o, 0x3f000000u);
+        Put(o, m + 1);                             // tex
+        Put(o, 7u);                                // overlay
+        Put(o, 9u);                                // companion
+    }
+    Put(o, 1u);                                    // one vertex: 18 floats
+    for (int i = 0; i < 18; i++) Put(o, tag);
+    Put(o, 0u);                                    // no triangles
+    Put(o, 0u);                                    // no nodes
+    return o;
+}
+static std::string Name(const std::string& n) { std::string s = n; s.resize(100, '\0'); return s; }
+static std::string Model(const std::vector<std::string>& names, std::string* mainObj = nullptr) {
+    std::string b("EDF\0", 4);
+    const std::string main = Object(3, 0xAA);
+    if (mainObj) *mainObj = main;
+    b += main;
+    const uint32_t texAt = (uint32_t)b.size();
+    Put(b, 2u);
+    b += std::string(5000, 'T');                   // texture data
+    std::string tab;
+    Put(tab, texAt);
+    Put(tab, (uint32_t)names.size());
+    for (size_t i = 0; i < names.size(); i++) {
+        tab += Name(names[i]);
+        Put(tab, (uint32_t)b.size());
+        b += Object(2, 0xB0 + (uint32_t)i);
+    }
+    tab.append("EXT\0", 4);
+    Put(tab, (uint32_t)tab.size() + 4);
+    return b + tab;
+}
+static uint32_t U32(const std::string& b, size_t at) { uint32_t v; std::memcpy(&v, b.data() + at, 4); return v; }
+
+static void ShadowMeshChecks() {
+    using mybikeswap::ShadowMesh;
+    std::string mainObj;
+    const std::string edf = Model({"steer", "fsusp", "rsusp", "rsuspb", "chassisb", "steerc", "addon"}, &mainObj);
+    const std::string s = ShadowMesh(edf);
+    CHECK(!s.empty(), "a model.edf makes a shadow mesh");
+    if (s.empty()) return;
+    CHECK(s.compare(0, 4, std::string("EDF\0", 4)) == 0 && s.compare(s.size() - 8, 4, std::string("EXT\0", 4)) == 0,
+          "EDF magic and EXT footer");
+    const uint32_t tab = (uint32_t)s.size() - U32(s, s.size() - 4);
+    const uint32_t texAt = U32(s, tab), count = U32(s, tab + 4);
+    CHECK(texAt == 4 + mainObj.size(), "textures right after the main object");
+    CHECK(U32(s, texAt) == 0, "no textures");
+    CHECK(s.find(std::string(100, 'T')) == std::string::npos, "texture bytes gone");
+    CHECK(count == 4, "main + steer, fsusp, rsusp, addon: lower-detail copies left out (got %u)", count);
+    const char* want[] = {"steer", "fsusp", "rsusp", "addon"};
+    size_t at = texAt + 4;
+    for (uint32_t i = 0; i < count && i < 4; i++) {
+        const char* name = s.data() + tab + 8 + i * 104;
+        CHECK(std::string(name) == want[i], "EXT %u is %s (got %s)", i, want[i], name);
+        CHECK(U32(s, tab + 8 + i * 104 + 100) == at, "EXT %u offset", i);
+        at += Object(2, 0).size();
+    }
+    CHECK(at == tab, "objects end where the EXT table starts");
+    // Every material untextured, flags/overlay/companion cleared, colours and geometry kept.
+    for (size_t m = 0; m < 3; m++) {
+        const size_t w = 4 + 28 + m * 56;
+        CHECK(U32(s, w) == 0 && U32(s, w + 44) == 0 && U32(s, w + 48) == 0 && U32(s, w + 52) == 0,
+              "main material %zu untextured", m);
+        CHECK(U32(s, w + 4) == 0x3f000000u, "main material %zu colour kept", m);
+    }
+    CHECK(s.compare(4 + 28 + 3 * 56, mainObj.size() - 28 - 3 * 56, mainObj, 28 + 3 * 56, std::string::npos) == 0,
+          "main geometry byte for byte");
+    // Not a model.edf as the game writes them: nothing made.
+    CHECK(ShadowMesh("").empty() && ShadowMesh("EDF\0junk").empty(), "junk makes nothing");
+    std::string noExt("EDF\0", 4);
+    noExt += Object(1, 1);
+    Put(noExt, 0u);
+    CHECK(ShadowMesh(noExt).empty(), "no EXT table: nothing made");
+    std::string bad = edf;
+    bad[bad.size() - 4] = 0x7f;
+    CHECK(ShadowMesh(bad).empty(), "broken EXT size: nothing made");
+}
+
 int main() {
     const std::string stock =
         "model\n{\n\tfile = model.edf\n}\nshadow\n{\n\tfile = 250xf_s.edf\n}\nambientshadow\n{\n\tfile = 250xf_as.edf\n}\n";
@@ -42,19 +128,21 @@ int main() {
     CHECK(ShadowStands({"model.edf", "250XF_S.edf", "250xf_as.edf.mxbsecure", "ktm_s.edf"}, &stock).empty(),
           "names the swap has are read as they are");
 
-    // No shadow mesh of its own (Tierra's KTM swap: model.edf + a gfx.cfg asking for model_shadow.edf): the swap's
-    // model casts the shadow, not the stock bike's model_shadow.edf from the .pkz. The ground shadow stays stock.
+    // No shadow mesh of its own (Tierra's KTM swap: model.edf + a gfx.cfg asking for model_shadow.edf): one is made
+    // from the swap's model (kMadeShadow), not the stock bike's model_shadow.edf from the .pkz, and not model.edf
+    // itself (its textured materials draw no shadow). The ground shadow stays stock.
+    const std::string made = mybikeswap::kMadeShadow;
     const std::string ktm = "chassis\n{\n\tmodel\n\t{\n\t\tfile = chassis.hrc\n\t}\n\tshadow\n\t{\n\t\tfile = "
                             "model_shadow.edf\n\t}\n}\nsteer\n{\n\tshadow\n\t{\n\t\tfile = model_shadow.edf\n\t\tname = "
                             "steer\n\t}\n}\n";
-    CHECK(Is(ShadowStands({"model.edf", "gfx.cfg"}, &ktm), {{"model_shadow.edf", "model.edf"}}),
-          "no own shadow mesh: the swap's model.edf casts it");
-    CHECK(Is(ShadowStands({"model.edf", "gfx.cfg"}, &stock), {{"250xf_s.edf", "model.edf"}}),
-          "no own shadow mesh, stock names: model.edf for the shadow, the ground shadow stays");
-    CHECK(Is(ShadowStands({"MODEL.EDF.mxbsecure", "gfx.cfg"}, &ktm), {{"model_shadow.edf", "MODEL.EDF"}}),
-          "a locked model.edf casts it too");
-    CHECK(Is(ShadowStands({"model.edf"}, nullptr), {{"model_shadow.edf", "model.edf"}}),
-          "no gfx.cfg, no shadow mesh: model.edf for the .pkz's model_shadow.edf");
+    CHECK(Is(ShadowStands({"model.edf", "gfx.cfg"}, &ktm), {{"model_shadow.edf", made}}),
+          "no own shadow mesh: one is made from the swap's model.edf");
+    CHECK(Is(ShadowStands({"model.edf", "gfx.cfg"}, &stock), {{"250xf_s.edf", made}}),
+          "no own shadow mesh, stock names: made for the shadow, the ground shadow stays");
+    CHECK(ShadowStands({"MODEL.EDF.mxbsecure", "gfx.cfg"}, &ktm).empty(),
+          "a locked model.edf is not made into a shadow mesh: stock shadow");
+    CHECK(Is(ShadowStands({"model.edf"}, nullptr), {{"model_shadow.edf", made}}),
+          "no gfx.cfg, no shadow mesh: made for the .pkz's model_shadow.edf");
     CHECK(ShadowStands({"bike.edf", "gfx.cfg"}, &ktm).empty(), "no model.edf: nothing to stand in");
 
     // No gfx.cfg: the .pkz's names the stock bikes' model_shadow.edf.
@@ -70,6 +158,8 @@ int main() {
     // Each name once.
     const std::string twice = "shadow\n{\nfile = a.edf\n}\nshadow\n{\nfile = A.edf\n}\n";
     CHECK(Is(ShadowStands({"x_s.edf"}, &twice), {{"a.edf", "x_s.edf"}}), "a name twice stands in once");
+
+    ShadowMeshChecks();
 
     std::printf(g_failures ? "%d failure(s)\n" : "all passed\n", g_failures);
     return g_failures ? 1 : 0;

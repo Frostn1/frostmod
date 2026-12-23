@@ -51,7 +51,10 @@ FrostServer on any stock dedicated server.
   and the real bike are unchanged. The shadow-name rules are covered by a host test
   (`mybikeswap_shadow_test`).
   A swap that ships no shadow mesh at all (`model.edf` and a `gfx.cfg` only, like many KTM swaps) now
-  casts its shadow from its own `model.edf` instead of the stock bike's `model_shadow.edf`.
+  gets one made from its own `model.edf` (no textures, untextured materials, no lower-detail copies) and
+  written into its bike-list entry, so the shadow has the swap's outline and every part on it instead of
+  the stock bike's `model_shadow.edf`. A locked `model.edf` is never made into one: that swap keeps the
+  stock shadow.
 - `frostserver.yaml` saved with a BOM (Notepad) or with an edited first line was replaced with
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.

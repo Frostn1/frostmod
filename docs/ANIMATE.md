@@ -138,6 +138,16 @@ or when two riders can't be told apart, the bands stay dark rather than light th
 `plugins\animate.log` writes a `leader:` line every 2 s in a race: who leads, your race number, and each
 band drawn with whose it is and whether it is lit.
 
+What riders see, from a two-client race on Scherer CT (WP 7448 fork with the band):
+
+- The game moves P1 only when a rider crosses a timing line (finish or split). Riding ahead between
+  lines, or the leader going to the pit, leaves the light where it is.
+- Your own band is lit when you lead, but the number plate hides it from your onboard camera; the
+  riders beside and behind you see it.
+- Each screen lights the bike its own game puts in P1. After a rider rejoined during the race
+  countdown on mxbserver, one client moved P1 and the other kept the old order.
+- Riders without Animate see the band's own texture on every bike.
+
 ## 4. Animation packs
 
 A pack is your own watch face, one riders can swap to: pictures, a sprite sheet that moves with the

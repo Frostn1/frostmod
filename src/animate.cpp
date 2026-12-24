@@ -85,6 +85,11 @@ std::string         g_pbKey;         // track|bike, once EventInit has named the
 LARGE_INTEGER       g_sampleAt = {};  // QPC of the last telemetry sample
 std::atomic<bool>   g_running{false};
 std::atomic<bool>   g_inEvent{false};    // between EventInit and EventDeinit
+animate::Race       g_race;              // RaceSession / RaceClassification / RaceTrackPosition
+animate::V3         g_mePos;             // our telemetry position, to find our own race number
+float g_meYaw = animate::Race::kNoYaw;   // our heading from the telemetry, degrees from north
+bool                g_mePosOk = false;
+animate::WhoAmI     g_who;               // our race number: by our name in the entries, else a held position match
 
 /// A screen on any texture, ready to draw, and the folder it came from.
 struct Live {
@@ -776,8 +781,15 @@ struct Face {
     int paint = -1, frame = -1;   // an animated paint: its g_paints index and the frame shown
     bool cpu = false;             // the GPU can't draw into it: whole frames are uploaded instead
     bool bulbs = false;           // preset = lights: small parts, haloed by shells round each bulb
+    bool leader = false;          // preset = leader: lit on the race leader's bike only, switched per bike as it is drawn
+    bool always = false;          // leader with `when = always`: lit on every bike
 };
 std::vector<Face> g_faces;
+
+/// A leader light's unlit copy, per texture: bound instead of the texture for every bike that doesn't lead.
+/// Kept apart from Face, which FindFaces rebuilds whenever the screens change.
+struct Off { GLuint id = 0; std::vector<uint8_t> shown; };
+std::unordered_map<GLuint, Off> g_offs;
 
 /// Every texture the game has up, with the print of its rows as they came.
 struct Tex {
@@ -788,6 +800,7 @@ struct Tex {
     std::vector<GLsizei> counts;                    // the index counts of the parts seen drawn with it
     uint64_t nearAt = 0;                            // when one was last drawn near the eye (ms)
     int named = -1;                                 // its place in the menu's g_menuNames->all, as of namesFor
+    bool drawn = false;                             // Animate has drawn into it since the game filled it
     const Names* namesFor = nullptr;
 };
 std::unordered_map<GLuint, Tex> g_tex;
@@ -837,6 +850,18 @@ TexImage2D_t g_oTexImage2D = nullptr;
 DeleteTex_t  g_oDeleteTex = nullptr;
 Swap_t       g_oSwap = nullptr;
 
+/// A texture gone or refilled: its leader light's unlit copy goes with it.
+void DropOff(GLuint id) {
+    const auto o = g_offs.find(id);
+    if (o == g_offs.end()) return;
+    if (o->second.id) (g_oDeleteTex ? g_oDeleteTex : glDeleteTextures)(1, &o->second.id);
+    g_offs.erase(o);
+}
+void DropFace(size_t i) {
+    DropOff(g_faces[i].id);
+    g_faces.erase(g_faces.begin() + ptrdiff_t(i));
+}
+
 void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* px) {
     if (target != GL_TEXTURE_2D) return;
     const bool candidate = level == 0 && px && type == GL_UNSIGNED_BYTE && w >= 8 && h >= 8;
@@ -855,7 +880,7 @@ void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, G
     }
     g_tex.erase((GLuint)bound);
     for (size_t i = 0; i < g_faces.size(); ++i)
-        if (g_faces[i].id == (GLuint)bound) { g_faces.erase(g_faces.begin() + i); break; }   // refilled
+        if (g_faces[i].id == (GLuint)bound) { DropFace(i); break; }   // refilled
     const int bpp = format == GL_RGBA || format == 0x80E1 /*BGRA*/ ? 4 : format == GL_RGB || format == 0x80E0 ? 3 : 0;
     if (!candidate || !bpp) return;
     GLint pbo = 0, rowLen = 0, align = 4, skipR = 0, skipP = 0;
@@ -903,6 +928,7 @@ void APIENTRY hkDeleteTex(GLsizei n, const GLuint* ids) {
         g_tex.erase(ids[i]);
         for (size_t k = 0; k < g_faces.size(); ++k)
             if (g_faces[k].id == ids[i]) { g_faces.erase(g_faces.begin() + k); break; }
+        DropOff(ids[i]);
     }
     g_oDeleteTex(n, ids);
 }
@@ -935,6 +961,8 @@ void Upload(const Face& f, const Image& canvas) {
     laptimer::Scale(canvas.px.data(), canvas.w, canvas.h, im, f.w, f.h);
     laptimer::ToUpload(im.px, f.w, f.h, f.o);
     Put(f.id, f.w, f.h, f.levels, im.px);
+    const auto t = g_tex.find(f.id);
+    if (t != g_tex.end()) t->second.drawn = true;
 }
 
 /// What a texture holds now, rows as GL has them: its first mip level no bigger than `side`.
@@ -1145,7 +1173,8 @@ bool GlowInit() {
         "    vec3 n = normalize(gl_NormalMatrix * gl_Normal);\n"
         "    eye.xyz += n * shell - normalize(eye.xyz) * shell * 2.0;\n"
         "    gl_Position = shell > 0.0 ? gl_ProjectionMatrix * eye : ftransform();\n"
-        "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
+        "    gl_Position.xy += halo.z >= 0.0 ? halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1])\n"
+        "                                    : halo.xy * -halo.z * vec2(1.0, gl_ProjectionMatrix[1][1] / gl_ProjectionMatrix[0][0]) * gl_Position.w;\n"
         "    rim = shell > 0.0 ? abs(dot(n, normalize(eye.xyz))) : 1.0;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
@@ -1201,18 +1230,20 @@ void NotePart(GLuint tex, GLsizei count) {
     if (c.size() < 64 && std::find(c.begin(), c.end(), count) == c.end()) c.push_back(count), g_newParts = true;
 }
 
-struct Bound { Face* glow = nullptr; bool lit = false; };
+struct Bound { Face* glow = nullptr; Face* leader = nullptr; bool lit = false; };
 Bound BoundNow(GLsizei count) {
     if (!g_glow.prog) return {};
-    bool glows = false;
-    if (!g_glowOff && (g_glowSurvey || std::find(g_glowCounts.begin(), g_glowCounts.end(), count) != g_glowCounts.end()))
-        for (const Face& f : g_faces) glows |= f.glow;
+    // only the index counts seen drawn with a hooked face since the last survey cost a glGet
+    const bool known = g_glowSurvey || std::find(g_glowCounts.begin(), g_glowCounts.end(), count) != g_glowCounts.end();
+    bool glows = false, leaders = false;
+    if (known)
+        for (const Face& f : g_faces) glows |= f.glow && !g_glowOff, leaders |= f.leader && !f.always;
     bool lit = false;
     if (g_lit) {
         const auto t = g_tex.find(g_lit);
         lit = t != g_tex.end() && std::find(t->second.counts.begin(), t->second.counts.end(), count) != t->second.counts.end();
     }
-    if (!glows && !lit && !g_partSurvey) return {};
+    if (!glows && !leaders && !lit && !g_partSurvey) return {};
     GLint unit = 0, tex = 0;
     glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &unit);
     if (unit != 0x84C0) g_glow.activeTexture(0x84C0 /*GL_TEXTURE0*/);
@@ -1221,13 +1252,16 @@ Bound BoundNow(GLsizei count) {
     if (g_partSurvey) NotePart(GLuint(tex), count);
     Bound b;
     b.lit = lit && GLuint(tex) == g_lit;
-    for (Face& f : g_faces)
-        if (glows && f.glow && f.id == (GLuint)tex) {
-            if (g_glowSurvey && std::find(g_glowCounts.begin(), g_glowCounts.end(), count) == g_glowCounts.end())
-                g_glowCounts.push_back(count);
-            b.glow = &f;
-            break;
-        }
+    for (Face& f : g_faces) {
+        if (f.id != (GLuint)tex) continue;
+        const bool glow = glows && f.glow, leader = leaders && f.leader && !f.always;
+        if (!glow && !leader) continue;
+        if (g_glowSurvey && std::find(g_glowCounts.begin(), g_glowCounts.end(), count) == g_glowCounts.end())
+            g_glowCounts.push_back(count);
+        if (glow) b.glow = &f;
+        if (leader) b.leader = &f;
+        break;
+    }
     return b;
 }
 
@@ -1260,12 +1294,6 @@ template <class Draw> void Light(Draw draw) {
     wash(true);
     draw();
     wash(false);
-}
-
-template <class Draw> void After(GLsizei n, Draw draw) {
-    const Bound b = BoundNow(n);
-    if (b.glow) Glow(*b.glow, draw);
-    if (b.lit) Light(draw);
 }
 
 template <class Draw> void Glow(Face& f, Draw draw) {
@@ -1303,7 +1331,9 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     draw();
     // A halo costs 16 draws: only parts within 8 m get one, and only the first 8 of a frame
     // (about two bikes), which keeps a full gate of glowing bikes under 0.5 ms
-    const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < 8.0f * 8.0f && g_halos < 8;
+    // A leader light is there to be seen from the riders around: its halo reaches 30 m and keeps its size on screen.
+    const float reachHalo = f.leader ? 30.0f : 8.0f;
+    const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < reachHalo * reachHalo && g_halos < 8;
     g_halos += nearby;
     // A bulb is ~2 cm across: shifted copies of it read as stamps, shells round it as a soft glow,
     // kept tight so the glass's shape and colour still show through.
@@ -1315,12 +1345,37 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         g_glow.uniform1f(g_glow.shell, shell[r] * away);
         draw();
     }
+    // A leader band is a thin ring on a fork leg: swollen shells round it and a halo of copies a few screen
+    // pixels apart make a soft light wider than the leg (animate::LeaderGlow). Not the shifted copies below:
+    // a fixed few cm apart, they tore the thin band into loose pieces.
+    const animate::LegGlow leg = animate::LeaderGlow(std::sqrt(mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14]));
+    for (int r = 0; r < 3 && nearby && !g_overhaul && f.leader; ++r) {
+        g_glow.uniform1f(g_glow.gain, leg.gain[r]);
+        g_glow.uniform1f(g_glow.shell, leg.shell[r]);
+        draw();
+    }
     g_glow.uniform1f(g_glow.shell, 0);
+    if (nearby && !g_overhaul && f.leader) {
+        GLint vp[4] = {};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        const float px = vp[2] > 0 ? 2.0f / vp[2] * (vp[3] / 1080.0f) : 0;   // one pixel at 1080 lines, in clip units across
+        for (int r = 0; r < 4; ++r) {
+            g_glow.uniform1f(g_glow.lod, 2.0f + 0.5f * r);   // blurrier outwards: a soft edge, not blocks
+            g_glow.uniform1f(g_glow.gain, leg.ringGain[r]);
+            for (int k = 0; k < 8; ++k) {
+                const float a = k * 0.785398f + r * 0.392699f;
+                g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), -leg.ring[r] * px);   // negative: screen pixels, not metres
+                draw();
+            }
+        }
+        g_glow.uniform3f(g_glow.halo, 0, 0, 0);
+        g_glow.uniform1f(g_glow.lod, 0);
+    }
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
     const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f};
     const bool picture = f.screen >= 0 && !LiveOf(f).frames.empty();   // a PNG or GIF: one bright shape on black would show as eight
     const float lod[] = {picture ? 4.0f : 2.0f, picture ? 6.0f : 4.0f};
-    for (int r = 0; r < 2 && nearby && !g_overhaul && !f.bulbs; ++r) {
+    for (int r = 0; r < 2 && nearby && !g_overhaul && !f.bulbs && !f.leader; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
         for (int k = 0; k < 8; ++k) {
@@ -1337,19 +1392,100 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     if (alphaTest) glEnable(GL_ALPHA_TEST);
 }
 
+// ---- leader lights: one texture for every bike of the model, so each bike's light is switched as it
+// is drawn. Each draw's place in the camera's space is kept; at the swap they are matched to the
+// riders (animate::MatchLights), and the next frame's draws take the verdict of the light drawn
+// nearest them. A light lit on no bike draws its unlit copy (g_offs) instead.
+struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // area: the viewport's, to tell the main view from shadow maps   // area: the viewport's, to tell the main view from shadow maps
+std::vector<Sight> g_sights, g_lastSights;   // this frame's leader lights as drawn; last frame's, judged
+bool g_leaderGate = false;                    // the draws are hooked: lights are switched bike by bike
+
+bool LeaderLit(const Face& f) {
+    float mv[16], pr[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    glGetFloatv(GL_PROJECTION_MATRIX, pr);
+    // The matcher works in the usual GL eye space: x right, y up, looking down -z. This game's projection
+    // carries a z flip (its eye space looks down +z, see dyncam's WorldProjection): taken raw, ahead read as
+    // behind and every side swapped, so the middle of a gate row lit its other neighbour (run 1224-095703).
+    const float sx = pr[0] < 0 ? -1.0f : 1.0f, sz = pr[11] > 0 ? -1.0f : 1.0f;
+    for (int c = 0; c < 4; ++c) mv[c * 4] *= sx, mv[c * 4 + 2] *= sz;   // rows 0 and 2 of every column
+    const animate::V3 e{mv[12], mv[13], mv[14]};
+    bool lit = false;
+    float best = 1e9f;
+    const float tol = (std::max)(1.0f, 0.1f * animate::Dist(e, animate::V3{}));
+    for (const Sight& s : g_lastSights) {
+        const float d = animate::Dist(s.eye, e);
+        if (s.ch == f.channel && d < tol && d < best) best = d, lit = s.lit;
+    }
+    GLint vp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, vp);
+    if (g_sights.size() < 64) g_sights.push_back({f.channel, e, false, -1, vp[2] * vp[3]});
+    return lit;
+}
+
+void BindUnit0(GLuint tex) {
+    GLint unit = 0;
+    glGetIntegerv(0x84E0 /*GL_ACTIVE_TEXTURE*/, &unit);
+    if (unit != 0x84C0) g_glow.activeTexture(0x84C0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    if (unit != 0x84C0) g_glow.activeTexture(unit);
+}
+
+template <class Draw> void Drawn(GLsizei n, Draw draw) {
+    const Bound b = BoundNow(n);
+    GLuint off = 0;
+    if (b.leader && !LeaderLit(*b.leader)) {
+        const auto o = g_offs.find(b.leader->id);
+        if (o != g_offs.end()) off = o->second.id;
+    }
+    if (off) BindUnit0(off);
+    draw();
+    if (b.glow && !off) Glow(*b.glow, draw);   // an unlit lens: no glow either
+    if (b.lit) Light(draw);
+    if (off) BindUnit0(b.leader->id);
+}
+
 void APIENTRY hkDrawElements(GLenum mode, GLsizei n, GLenum type, const void* idx) {
-    g_oDrawElements(mode, n, type, idx);
-    After(n, [&] { g_oDrawElements(mode, n, type, idx); });
+    Drawn(n, [&] { g_oDrawElements(mode, n, type, idx); });
 }
 
 void APIENTRY hkDrawRange(GLenum mode, GLuint lo, GLuint hi, GLsizei n, GLenum type, const void* idx) {
-    g_oDrawRange(mode, lo, hi, n, type, idx);
-    After(n, [&] { g_oDrawRange(mode, lo, hi, n, type, idx); });
+    Drawn(n, [&] { g_oDrawRange(mode, lo, hi, n, type, idx); });
 }
 
 void APIENTRY hkDrawRangeBV(GLenum mode, GLuint lo, GLuint hi, GLsizei n, GLenum type, const void* idx, GLint base) {
-    g_oDrawRangeBV(mode, lo, hi, n, type, idx, base);
-    After(n, [&] { g_oDrawRangeBV(mode, lo, hi, n, type, idx, base); });
+    Drawn(n, [&] { g_oDrawRangeBV(mode, lo, hi, n, type, idx, base); });
+}
+
+// The leader light's unlit copy, the face's size, with its mips.
+GLuint MakeOff(Off& off, int w, int h, const void* px) {
+    using GenMip_t = void(APIENTRY*)(GLenum);
+    static GenMip_t genMip = [] {
+        auto p = (GenMip_t)wglGetProcAddress("glGenerateMipmap");
+        return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p;
+    }();
+    if (!off.id) {
+        glGenTextures(1, &off.id);
+        glBindTexture(GL_TEXTURE_2D, off.id);
+        g_oTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);   // the original: no face of its own
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, genMip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, off.id);
+        if (px) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    }
+    if (px && genMip) genMip(GL_TEXTURE_2D);
+    return off.id;
+}
+
+// The leader light's unlit copy of a frost_custom template: the lens drawn dark, the face's size, with its mips.
+void UploadOff(const Face& f, const Image& canvas) {
+    static const bool mips = reinterpret_cast<uintptr_t>(wglGetProcAddress("glGenerateMipmap")) > 3;
+    Off& off = g_offs[f.id];
+    MakeOff(off, f.w, f.h, nullptr);
+    Face o = f;
+    o.id = off.id, o.levels = mips ? 2 : 1;   // Put makes the rest of the chain
+    Upload(o, canvas);
 }
 
 // The three draw calls the game imports. The extensions only come from a live context: hooked at the
@@ -1368,6 +1504,7 @@ void HookDraws() {
             Log("glow off: %s could not be hooked", h.n);
             return;
         }
+    g_leaderGate = true;
     Log("glow on: \\ turns it off and on");
 }
 
@@ -1516,6 +1653,64 @@ void Frame() {
         g_topKmh = (std::max)(g_topKmh, double(g_tele.speed) * 3.6);
     }
     const uint64_t now = GetTickCount64();
+    static animate::Race race;   // kept: copying into it reuses its room, no allocation per frame
+    bool onTrack, ownFilled = false;
+    float teleYaw;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        race = g_race;
+        onTrack = g_mePosOk;
+        // our own rider left out of the game's position list (seen on mxbserver): we know where we are
+        ownFilled = race.me >= 0 && !race.at(race.me) && g_mePosOk;
+        if (ownFilled) race.where.push_back({race.me, g_mePos, -1, g_meYaw});
+        teleYaw = g_meYaw;
+    }
+    bool leaders = false;
+    for (const Face& f : g_faces) leaders |= f.leader;
+    {   // the leader lights drawn this frame: whose bike each is on, and so whether the next frame lights it
+        // only the draws into the main view (the largest viewport): a shadow map's matrices are not the camera's
+        int area = 0;
+        for (const Sight& s : g_sights) area = (std::max)(area, s.area);
+        static std::vector<animate::V3> eye;   // kept: no allocation per frame
+        static std::vector<size_t> at;
+        static std::vector<int> who;
+        eye.clear(), at.clear();
+        for (size_t k = 0; k < g_sights.size(); ++k)
+            if (g_sights[k].area == area) eye.push_back(g_sights[k].eye), at.push_back(k);
+        static uint64_t onboardAt = 0;   // our own band last seen under 1 m: the onboard camera
+        // off the track (the pits, spectating) none of the bikes drawn is ours, whatever our entry says
+        const int me = race.me;
+        if (!onTrack) race.me = -1;
+        animate::MatchLights(eye, race, who, 7.0f, onboardAt && now - onboardAt < 10000);
+        race.me = me;
+        for (size_t j = 0; j < eye.size(); ++j)
+            if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboardAt = now;
+        const int lead = race.leader();
+        for (size_t j = 0; j < at.size(); ++j) g_sights[at[j]].num = who[j], g_sights[at[j]].lit = lead >= 0 && who[j] == lead;
+        static uint64_t nextLog = 0;
+        if (now >= nextLog && (!g_sights.empty() || (leaders && animate::IsRace(race.session)))) {
+            nextLog = now + 2000;
+            std::string seen;
+            for (const Sight& s : g_sights) {
+                if (s.area != area) continue;
+                char b[200];
+                sprintf_s(b, " %s%s(%.1f m)[%.2f %.2f %.2f]", s.num >= 0 ? ("#" + std::to_string(s.num)).c_str() : "?", s.lit ? " LIT" : " off",
+                          animate::Dist(s.eye, animate::V3{}), s.eye.x, s.eye.y, s.eye.z);   // where on screen: x right, y up, -z ahead
+                seen += b;
+            }
+            int how;
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                how = g_who.how;
+            }
+            const animate::Race::Pos* mine = race.pos(race.me);
+            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
+                how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
+                mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), g_sights.size(), seen.c_str());
+        }
+        g_lastSights.swap(g_sights);
+        g_sights.clear();
+    }
     // Off an event (the menus, the bike preview) the game names no bike: the profile's bike stands in,
     // so its screens and glow play there too, on idle values. The stand shows the bike [bike] names for
     // the profile's class; bikeid can lag it (naming a 250 while the class's 450 stands there).
@@ -1580,6 +1775,11 @@ void Frame() {
         cfg = g_cfg;
         bike = g_bike;
     }
+    animate::Standing(race, v);
+    {
+        static bool wasLeader = false;
+        if (v.leader != wasLeader) Log((wasLeader = v.leader) ? "leader: we lead (P1 of %d)" : "leader: we no longer lead (P%d of %d)", v.leader ? v.of : v.pos, v.of);
+    }
     SYSTEMTIME t;
     GetLocalTime(&t);
     v.hour = t.wHour, v.minute = t.wMinute;
@@ -1605,6 +1805,7 @@ void Frame() {
     }
     if (bike != g_pickBike) g_pickBike = bike, g_pick.clear();
     g_shown = v, g_shownCfg = cfg;
+    g_shown.lit = true;   // the menu previews show a leader light on
     if (const int step = g_step.exchange(0)) {
         std::vector<Slot> done;
         for (const Face& f : g_faces) {
@@ -1750,6 +1951,10 @@ void Frame() {
             if (p && f.screen != kDraft && p->folder == PickOf(slot)) chosen = p;
         const animate::Spec& spec = SpecOf(slot, chosen, cfg);
         f.glow = slot.l && slot.l->s.glow >= 0 ? slot.l->s.glow > 0 : spec.glow, f.bulbs = spec.preset == animate::P_LIGHTS;
+        f.leader = spec.preset == animate::P_LEADER, f.always = spec.always;
+        // a leader light: on in the texture (each bike that doesn't lead is drawn with its unlit copy),
+        // or, with the draws not hooked, on only while we lead
+        v.lit = f.leader && (g_leaderGate || spec.always || v.leader);
         if (slot.l && !chosen && !slot.l->frames.empty()) {   // a picture: drawn when its next frame is due
             const int i = FrameAt(*slot.l, now);
             if (i == f.frame) continue;
@@ -1760,12 +1965,47 @@ void Frame() {
             continue;
         }
         if (!animate::Due(spec, now, &f.nextAt)) continue;
-        Content(slot, chosen, cfg, v, now, canvas);
-        if (slot.l && (slot.l->s.turn || slot.l->s.mirror)) {
-            static Image turned;
-            animate::Turned(canvas, slot.l->s.turn, slot.l->s.mirror, turned);
-            std::swap(canvas, turned);
+        auto make = [&](const animate::Values& at, Image& im) {
+            Content(slot, chosen, cfg, at, now, im);
+            if (slot.l && (slot.l->s.turn || slot.l->s.mirror)) {
+                static Image turned;
+                animate::Turned(im, slot.l->s.turn, slot.l->s.mirror, turned);
+                std::swap(im, turned);
+            }
+        };
+        if (f.leader && !f.always && g_leaderGate && slot.l) {
+            // a screen on the model's own texture: unlit, the part looks as its maker painted it (the band
+            // the fork's colour), so a bike that doesn't lead shows the texture the game loaded, untouched
+            Off& o = g_offs[f.id];
+            if (!o.id && o.shown.empty()) {
+                Image orig;
+                begin();
+                o.shown.assign(1, 1);   // tried: once per texture upload
+                const auto t = g_tex.find(f.id);
+                bool got = false;
+                for (const Original& g : g_originals)   // the menu kept the game's pixels before its draft drew over them
+                    if (g.id == f.id) orig = g.im, got = true;
+                if (!got && t != g_tex.end() && !t->second.drawn) got = Pixels(f.id, 1 << 20, orig);
+                if (got && orig.w == f.w && orig.h == f.h) {
+                    MakeOff(o, orig.w, orig.h, orig.px.data());
+                    Log("%s is a leader light: lit on the race leader's bike only, its own texture on every other bike", NameOf(slot).c_str());
+                } else Log("%s: its own texture could not be read, the leader light is lit on every bike", NameOf(slot).c_str());
+            }
+        } else if (f.leader && !f.always && g_leaderGate) {
+            static Image dark;
+            animate::Values unlit = v;
+            unlit.lit = false;
+            make(unlit, dark);
+            Off& o = g_offs[f.id];
+            if (dark.px != o.shown) {
+                const bool first = o.shown.empty();
+                begin();
+                UploadOff(f, dark);
+                o.shown = dark.px;
+                if (first) Log("%s is a leader light: lit on the race leader's bike only", NameOf(slot).c_str());
+            }
         }
+        make(v, canvas);
         if (canvas.px == f.shown) continue;
         begin();
         Upload(f, canvas);
@@ -1950,6 +2190,7 @@ std::string Words(const std::string& show) {
     if (show == "tach") return "the rev counter";
     if (show == "gear") return "the gear";
     if (show == "speed") return "the speed";
+    if (show == "leader") return "the leader light";
     const animate::Pack* p = PackIn(show);
     return p ? p->name : show;
 }
@@ -2184,14 +2425,23 @@ void Panel(int, int height, float scale) {
         std::vector<std::string> folders{""};
         for (const animate::Pack& p : *g_packs)
             if (AnyPart(p, g_pickBike)) folders.push_back(p.folder);
+        folders.push_back("leader");
         if (!g_own.frames.empty()) folders.push_back(kOwn);
         static const Live lap;
+        static const Live lead = [] {
+            Live l;
+            l.s.show = "leader";
+            animate::Builtin(l.s.show, l.s.spec);
+            return l;
+        }();
         for (size_t k = 0; k <= folders.size(); ++k) {
             const bool plus = k == folders.size();
             const Box t = tile(k, !plus && folders[k] == g_folder);
             if (!plus) {
                 const bool own = folders[k] == kOwn;
-                face(t, PreviewOf("show " + folders[k], Slot{own ? &g_own : &lap, 0}, own || folders[k].empty() ? nullptr : PackIn(folders[k])));
+                const bool leader = folders[k] == "leader";
+                face(t, PreviewOf("show " + folders[k], Slot{own ? &g_own : leader ? &lead : &lap, 0},
+                                  own || leader || folders[k].empty() ? nullptr : PackIn(folders[k])));
                 if (t.clicked && folders[k] != g_folder) Choose(folders[k]);
                 continue;
             }
@@ -2420,9 +2670,111 @@ __declspec(dllexport) void EventInit(void* data, int size) {
     g_tele.redline = e->m_iLimiter > 0 ? e->m_iLimiter : e->m_iMaxRPM;
     g_tele.shift = e->m_iShiftRPM;
     g_tele.number = number;
+    g_race = animate::Race{};
+    g_mePosOk = false;
+    const std::string rider(e->m_szRiderName, strnlen(e->m_szRiderName, 100));
+    g_who.event(rider);
+    g_race.me = g_who.me;
+    Log("leader: our rider \"%s\": %s", rider.c_str(), g_who.how == animate::WhoAmI::NAME ? ("#" + std::to_string(g_who.me) + " by name").c_str() : "not in the entries yet");
 }
 
-__declspec(dllexport) void EventDeinit() { g_inEvent = false; }
+__declspec(dllexport) void EventDeinit() {
+    g_inEvent = false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_race = animate::Race{};
+}
+
+// ---- the race, for the leader lights and the pos / gap widgets ----
+__declspec(dllexport) void RaceEvent(void*, int) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_race = animate::Race{};
+    g_who.clear();
+}
+__declspec(dllexport) void RaceDeinit() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_race = animate::Race{};
+    g_who.clear();
+}
+__declspec(dllexport) void RaceAddEntry(void* data, int size) {
+    if (!data || size < (int)sizeof(sdk::RaceAddEntry)) return;
+    sdk::RaceAddEntry e;
+    std::memcpy(&e, data, sizeof(e));
+    const std::string name(e.m_szName, strnlen(e.m_szName, 100));
+    std::lock_guard<std::mutex> lk(g_mu);
+    const int was = g_who.me;
+    g_who.add(e.m_iRaceNum, name);
+    g_race.me = g_who.me;
+    Log("leader: entry #%d \"%s\"%s", e.m_iRaceNum, name.c_str(), g_who.me != was ? (", we are #" + std::to_string(g_who.me) + " by name").c_str() : "");
+}
+__declspec(dllexport) void RaceRemoveEntry(void* data, int size) {
+    if (!data || size < 4) return;
+    int num;
+    std::memcpy(&num, data, sizeof(num));
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_who.remove(num);
+    g_race.me = g_who.me;
+}
+__declspec(dllexport) void RaceSession(void* data, int size) {
+    if (!data || size < 8) return;
+    int32_t s[2];
+    std::memcpy(s, data, sizeof(s));
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (s[0] != g_race.session) Log("race session %d%s", s[0], animate::IsRace(s[0]) ? " (a race: leader lights on the leader)" : "");
+    if (s[0] != g_race.session) g_race.order.clear(), g_race.gapMs.clear(), g_race.gapLaps.clear();
+    g_race.session = s[0], g_race.state = s[1];
+}
+__declspec(dllexport) void RaceSessionState(void* data, int size) {
+    if (!data || size < 8) return;
+    int32_t s[2];
+    std::memcpy(s, data, sizeof(s));
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_race.session = s[0], g_race.state = s[1];
+}
+__declspec(dllexport) void RaceClassification(void* data, int size, void* array, int elemSize) {
+    using H = sdk_mxb::SPluginsRaceClassification_t;
+    using E = sdk_mxb::SPluginsRaceClassificationEntry_t;
+    if (!data || size < (int)sizeof(H) || !array || elemSize < (int)sizeof(E)) return;
+    H h;
+    std::memcpy(&h, data, sizeof(h));
+    const int n = h.m_iNumEntries < 0 ? 0 : (std::min)(h.m_iNumEntries, 64);
+    std::lock_guard<std::mutex> lk(g_mu);
+    const int lead = g_race.leader();
+    g_race.session = h.m_iSession, g_race.state = h.m_iSessionState;
+    g_race.order.clear(), g_race.gapMs.clear(), g_race.gapLaps.clear();
+    for (int i = 0; i < n; ++i) {
+        E e;
+        std::memcpy(&e, (const char*)array + size_t(i) * elemSize, sizeof(e));
+        g_race.order.push_back(e.m_iRaceNum), g_race.gapMs.push_back(e.m_iGap), g_race.gapLaps.push_back(e.m_iGapLaps);
+    }
+    if (g_race.leader() != lead && g_race.leader() >= 0) Log("leader: #%d leads (session %d, %d riders)", g_race.leader(), h.m_iSession, n);
+}
+__declspec(dllexport) void RaceTrackPosition(int count, void* array, int elemSize) {
+    if (!array || count <= 0 || count > 64 || elemSize < (int)sizeof(sdk::TrackPositionPrefix)) return;
+    std::unique_lock<std::mutex> lk(g_mu, std::try_to_lock);   // the game's thread, many times a second: never waits
+    if (!lk.owns_lock()) return;
+    g_race.where.clear();
+    for (int i = 0; i < count; ++i) {
+        sdk::TrackPositionPrefix t;
+        std::memcpy(&t, (const char*)array + size_t(i) * elemSize, sizeof(t));
+        g_race.where.push_back({t.m_iRaceNum, animate::V3{t.m_fPosX, t.m_fPosY, t.m_fPosZ}, t.m_fTrackPos, t.m_fYaw});
+    }
+    if (g_mePosOk && g_who.sample(g_race.where, g_mePos)) {
+        const animate::V3* at = g_race.at(g_who.me);
+        Log("leader: we are #%d (held %.0f m within %.2f m of our position)", g_who.me, g_who.held, at ? animate::Dist(*at, g_mePos) : -1.0f);
+    }
+    g_race.me = g_who.me;
+    // the yaw's sense, checked against the way we ride (degrees from north: facing +X is 90)
+    static animate::V3 from;
+    static uint64_t nextYaw = 0;
+    if (const animate::Race::Pos* p = g_race.pos(g_race.me)) {
+        const float dx = p->at.x - from.x, dz = p->at.z - from.z;
+        if (dx * dx + dz * dz > 4.0f) {
+            if (GetTickCount64() >= nextYaw && dx * dx + dz * dz < 400.0f)
+                nextYaw = GetTickCount64() + 10000, Log("leader: our yaw %.0f (telemetry %.0f), riding towards %.0f", p->yaw, g_meYaw, std::atan2(dx, dz) * 57.29578f);
+            from = p->at;
+        }
+    }
+}
 
 __declspec(dllexport) void RunInit(void*, int) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -2431,7 +2783,11 @@ __declspec(dllexport) void RunInit(void*, int) {
 }
 __declspec(dllexport) void RunStart() { g_running.store(true); }
 __declspec(dllexport) void RunStop() { g_running.store(false); }
-__declspec(dllexport) void RunDeinit() { g_running.store(false); }
+__declspec(dllexport) void RunDeinit() {
+    g_running.store(false);
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_mePosOk = false;   // off the track: our last position is no bike's any more
+}
 
 __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float pos) {
     if (!data || size < (int)sizeof(sdk::VehicleDataPrefix)) return;
@@ -2440,6 +2796,12 @@ __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float 
     g_laps.on_sample(time, pos);
     QueryPerformanceCounter(&g_sampleAt);
     g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
+    g_mePos = animate::V3{d->m_fPosX, d->m_fPosY, d->m_fPosZ}, g_mePosOk = true;
+    if (size >= 96) {   // m_aafRot at 60: forward is its third column (measured for pip3d); yaw in degrees from north
+        float rot[9];
+        std::memcpy(rot, (const char*)data + 60, sizeof(rot));
+        if (std::isfinite(rot[2]) && std::isfinite(rot[8]) && rot[2] * rot[2] + rot[8] * rot[8] > 0.01f) g_meYaw = std::atan2(rot[2], rot[8]) * 57.29578f;
+    }
 }
 
 __declspec(dllexport) void RunLap(void* data, int size) {

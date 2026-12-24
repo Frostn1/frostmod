@@ -932,6 +932,11 @@ inline LegGlow LeaderGlow(float dist) {
     const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 4.0f);
     return {{0.008f * grow, 0.02f * grow, 0.04f * grow}, {0.9f, 0.55f, 0.3f}, {3, 6, 9, 12}, {0.6f, 0.45f, 0.32f, 0.2f}};
 }
+/// How far, as a share of LeaderGlow's rings, the halo reaches when `seen` (0..1) of the band shows: the
+/// samples the band passes the depth test with over the samples it covers with no test. Shifted copies keep
+/// the band's depth but leave what hides it: from behind, a band hidden by the rider's legs and the wheel
+/// would light up beside them. So a hidden band gets no halo, a half-hidden one half.
+inline float LeaderHaloReach(float seen) { return seen < 0.05f ? 0.0f : (std::min)(1.0f, seen); }
 
 inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)
 

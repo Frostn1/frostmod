@@ -64,7 +64,8 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
     std::vector<std::pair<std::string, std::string>> out;
     const auto stand = [&](const std::string& name, const std::string& own) {
         if (own.empty() || name.empty() || name.find_first_of("\\/:") != std::string::npos) return;
-        if (own == kMadeShadow ? SameName(name, "model.edf") : has(name)) return;   // never over the drawn model
+        // Never over the drawn model, nor as an .hrc (the model blocks read the same name): RedirectShadows has those.
+        if (own == kMadeShadow ? SameName(name, "model.edf") || !EndsWithName(name, ".edf") : has(name)) return;
         for (const auto& o : out)
             if (SameName(o.first, name)) return;
         out.push_back({name, own});
@@ -92,52 +93,69 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
     return out;
 }
 
-// Where a model.edf's main object ends (its texture section starts), walking its blocks; 0 when it doesn't parse.
-// A model with no EXT table is that one object: steer, fsusp, rsusp are nodes in it (converter output).
-inline size_t MainObjectEnd(const std::string& edf) {
-    const size_t n = edf.size();
-    size_t at = 4 + 24;
-    const auto u32 = [&](size_t& p, uint32_t& v) {
-        if (p > n || n - p < 4) return false;
-        std::memcpy(&v, edf.data() + p, 4);
-        p += 4;
-        return true;
-    };
-    const auto skip = [&](size_t& p, uint64_t bytes) {
-        if (p > n || bytes > n - p) return false;
-        p += (size_t)bytes;
-        return true;
-    };
-    uint32_t mats, verts, tris, nodes;
-    if (!u32(at, mats) || !skip(at, (uint64_t)mats * 56) || !u32(at, verts) || !skip(at, (uint64_t)verts * 72) ||
-        !u32(at, tris) || !skip(at, (uint64_t)tris * 12) || !u32(at, nodes))
-        return 0;
-    for (uint32_t i = 0; i < nodes; i++) {   // name, flags, matrix, reserved, parent, children, groups, first vertex
-        uint32_t flags, kids, groups, pad, word;
-        if (!skip(at, 100) || !u32(at, flags) || !skip(at, 64 + 64 + 4) || !u32(at, kids) ||
-            !skip(at, (uint64_t)kids * 4) || !u32(at, groups) || !u32(at, pad))
-            return 0;
-        uint64_t nv = 0;
-        for (uint32_t g = 0; g < groups; g++) {
-            size_t vn = at + 16;
-            if (!skip(at, 24) || !u32(vn, word)) return 0;
-            nv += word;
-        }
-        if (!skip(at, 4)) return 0;
-        if (flags & 0x10000) {   // deforming: positions, normals, tangents per key, then the key params
-            uint32_t type, keys;
-            if (!u32(at, type) || type != 1 || !u32(at, keys) || !skip(at, 4 * ((uint64_t)keys * nv * 10 + keys))) return 0;
-        }
-        if (!skip(at, 24)) return 0;
+// The made mesh's own name in a swap's entry, for the shadow blocks RedirectShadows points at it.
+constexpr const char* kMadeFile = "mybikeswap_shadow.edf";
+
+// A swap's gfx.cfg with every shadow block that no file of that name can stand in for pointed at the made mesh
+// (kMadeFile), for the entry: one naming model.edf itself (the game casts the textured model: a turquoise smear), an
+// .hrc (the game casts the .edf the .hrc names: model.edf again, or a shadow mesh the swap doesn't ship, so the stock
+// bike's), or a path (..\<bike>\model_shadow.edf: the stock bike's). Such a block keeps its name =, else gets the
+// .hrc's (hrcObject: its name =, empty when it has none or can't be read), else its part's (steer, fsusp, rsusp; the
+// chassis has none). Empty when no block needs it.
+inline std::string RedirectShadows(const std::string& gfx, std::string (*hrcObject)(const std::string&, const void*),
+                                   const void* ctx) {
+    std::vector<std::string> lines;
+    for (size_t at = 0; at < gfx.size();) {
+        size_t end = gfx.find('\n', at);
+        end = end == std::string::npos ? gfx.size() : end + 1;
+        lines.push_back(gfx.substr(at, end - at));
+        at = end;
     }
-    return at + 4 <= n ? at : 0;   // the texture count follows
+    std::vector<std::string> stack, out;
+    std::string prev, file, indent, eol = gfx.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    size_t fileAt = 0;
+    bool named = false, changed = false;
+    for (const std::string& raw : lines) {
+        std::string line = TrimLine(raw);
+        out.push_back(raw);
+        if (line.size() > 1 && line.back() == '{') prev = TrimLine(line.substr(0, line.size() - 1)), line = "{";
+        if (line == "{") {
+            stack.push_back(prev);
+            if (SameName(prev, "shadow")) file.clear(), named = false;
+        } else if (line == "}" && !stack.empty()) {
+            const bool shadow = SameName(stack.back(), "shadow");
+            stack.pop_back();
+            const bool hrc = EndsWithName(file, ".hrc");
+            if (shadow && !file.empty() &&
+                (SameName(file, "model.edf") || hrc || file.find_first_of("\\/:") != std::string::npos)) {
+                out[fileAt] = indent + "file = " + kMadeFile + eol;
+                std::string name = named || !hrc ? "" : hrcObject(file, ctx);
+                for (auto it = stack.rbegin(); !named && name.empty() && it != stack.rend(); ++it)
+                    name = SameName(*it, "steer") ? "steer" : SameName(*it, "front_susp") ? "fsusp"
+                         : SameName(*it, "rear_susp") ? "rsusp" : SameName(*it, "chassis") ? "-" : "";
+                if (!named && !name.empty() && name != "-") out[fileAt] += indent + "name = " + name + eol;
+                changed = true;
+            }
+        } else if (const size_t eq = line.find('='); eq != std::string::npos && !stack.empty() &&
+                                                       SameName(stack.back(), "shadow")) {
+            const std::string key = TrimLine(line.substr(0, eq));
+            if (SameName(key, "file"))
+                file = TrimLine(line.substr(eq + 1)), fileAt = out.size() - 1,
+                indent = raw.substr(0, raw.find_first_not_of(" \t"));
+            else if (SameName(key, "name")) named = true;
+        }
+        if (!line.empty()) prev = line;
+    }
+    if (!changed) return "";
+    std::string s;
+    for (const std::string& l : out) s += l;
+    return s;
 }
 
 // A shadow mesh made from a model.edf: what a bike's own *_s.edf is. The main object and the objects the shadow
 // blocks name (steer, fsusp, rsusp, any other), with no textures and every material untextured; the lower-detail
 // copies (chassisb, steerc: chassis or a kept name, plus one letter) are left out. Geometry, nodes and bounds are the model's
-// bytes as they are. A model with no EXT table is one object, every part a node in it: that object, untextured.
-// Empty when the file doesn't parse as a model.edf.
+// bytes as they are. Empty when the file isn't a model.edf laid out as the game writes them (an EXT table).
 inline std::string ShadowMesh(const std::string& edf) {
     const auto u32 = [&](size_t at) {
         uint32_t v;
@@ -146,20 +164,7 @@ inline std::string ShadowMesh(const std::string& edf) {
     };
     const auto put = [](std::string& out, uint32_t v) { out.append((const char*)&v, 4); };
     const size_t n = edf.size();
-    if (n < 16 || edf.compare(0, 4, std::string("EDF\0", 4))) return "";
-    if (edf.compare(n - 8, 4, std::string("EXT\0", 4))) {   // one object, no EXT table
-        const size_t end = MainObjectEnd(edf);
-        if (!end) return "";
-        std::string out = edf.substr(0, end);
-        const uint32_t mats = u32(28);
-        for (uint32_t m = 0; m < mats; m++) {   // flags, ambient, diffuse, reserved, tex, overlay, companion
-            char* w = &out[32 + m * 56];
-            std::memset(w, 0, 4);
-            std::memset(w + 44, 0, 12);
-        }
-        put(out, 0);   // no textures
-        return out;
-    }
+    if (n < 16 || edf.compare(0, 4, std::string("EDF\0", 4)) || edf.compare(n - 8, 4, std::string("EXT\0", 4))) return "";
     const uint32_t tabSize = u32(n - 4);
     if (tabSize < 16 || tabSize > n - 4) return "";
     const size_t tab = n - tabSize;

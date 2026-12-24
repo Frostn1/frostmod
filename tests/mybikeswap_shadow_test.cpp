@@ -67,49 +67,6 @@ static std::string Model(const std::vector<std::string>& names, std::string* mai
 }
 static uint32_t U32(const std::string& b, size_t at) { uint32_t v; std::memcpy(&v, b.data() + at, 4); return v; }
 
-// A model.edf with no EXT table (converter output): one object, chassis/steer as nodes, a deforming node, textures.
-static std::string Node(const std::string& name, uint32_t flags, uint32_t parent, std::vector<uint32_t> kids,
-                        uint32_t vn, uint32_t keys = 0) {
-    std::string n = Name(name);
-    Put(n, flags);
-    n += std::string(64, '\x02') + std::string(64, '\0');   // matrix, reserved
-    Put(n, parent);
-    Put(n, (uint32_t)kids.size());
-    for (uint32_t k : kids) Put(n, k);
-    Put(n, vn ? 1u : 0u);
-    Put(n, 0u);
-    if (vn) { Put(n, 1u); Put(n, 0u); Put(n, 1u); Put(n, 0u); Put(n, vn); Put(n, vn); }
-    Put(n, 0u);                                    // first vertex
-    if (flags & 0x10000) {
-        Put(n, 1u);
-        Put(n, keys);
-        n += std::string(4 * (keys * vn * 10 + keys), '\x03');
-    }
-    n += std::string(24, '\x04');                  // node bounds
-    return n;
-}
-static std::string OneObject(std::string* mainObj) {
-    std::string o(24, '\x01');
-    Put(o, 2u);
-    for (uint32_t m = 0; m < 2; m++) {
-        Put(o, 0x20u);
-        for (int i = 0; i < 10; i++) Put(o, 0x3f000000u);
-        Put(o, m + 1); Put(o, 7u); Put(o, 9u);
-    }
-    Put(o, 3u);
-    for (int i = 0; i < 3 * 18; i++) Put(o, 0xC0u + i);
-    Put(o, 1u); Put(o, 0u); Put(o, 1u); Put(o, 2u);
-    Put(o, 4u);
-    o += Node("chassis", 0x1000, 0, {1}, 0) + Node("frame", 0, 1, {}, 3) + Node("steer", 0x1000, 0, {3}, 0) +
-         Node("handguard", 0x10000, 3, {}, 3, 2);
-    *mainObj = o;
-    std::string b("EDF\0", 4);
-    b += o;
-    Put(b, 2u);
-    b += std::string(7000, 'T');
-    return b;
-}
-
 static void ShadowMeshChecks() {
     using mybikeswap::ShadowMesh;
     std::string mainObj;
@@ -145,30 +102,60 @@ static void ShadowMeshChecks() {
           "main geometry byte for byte");
     // Not a model.edf as the game writes them: nothing made.
     CHECK(ShadowMesh("").empty() && ShadowMesh("EDF\0junk").empty(), "junk makes nothing");
-    // No EXT table (one object, every part a node in it): that object, untextured, no texture section.
-    std::string one;
-    const std::string single = OneObject(&one);
-    const std::string m1 = ShadowMesh(single);
-    CHECK(m1.size() == 4 + one.size() + 4, "one-object model makes a mesh of its object (got %zu bytes)", m1.size());
-    if (m1.size() == 4 + one.size() + 4) {
-        CHECK(U32(m1, m1.size() - 4) == 0, "one-object mesh: no textures");
-        CHECK(m1.find(std::string(100, 'T')) == std::string::npos, "one-object mesh: texture bytes gone");
-        for (size_t m = 0; m < 2; m++) {
-            const size_t w = 4 + 28 + m * 56;
-            CHECK(U32(m1, w) == 0 && U32(m1, w + 44) == 0 && U32(m1, w + 48) == 0 && U32(m1, w + 52) == 0,
-                  "one-object material %zu untextured", m);
-            CHECK(U32(m1, w + 4) == 0x3f000000u, "one-object material %zu colour kept", m);
-        }
-        CHECK(m1.compare(4 + 28 + 2 * 56, one.size() - 28 - 2 * 56, one, 28 + 2 * 56, std::string::npos) == 0,
-              "one-object geometry and nodes byte for byte");
-    }
-    CHECK(ShadowMesh(single.substr(0, 4 + one.size() - 10)).empty(), "one-object model cut short: nothing made");
-    std::string noTex("EDF\0", 4);
-    noTex += one;
-    CHECK(ShadowMesh(noTex).empty(), "one-object model with no texture count: nothing made");
+    // No EXT table (one object, every part a node in it: such a swap draws without its steer, fsusp, rsusp): nothing made.
+    CHECK(ShadowMesh(std::string("EDF\0", 4) + Object(2, 0xCC) + std::string(8, '\0')).empty(), "no EXT table: nothing made");
     std::string bad = edf;
     bad[bad.size() - 4] = 0x7f;
     CHECK(ShadowMesh(bad).empty(), "broken EXT size: nothing made");
+}
+
+// Shadow blocks no file can stand in for by name: pointed at the made mesh in the entry's gfx.cfg.
+static std::string g_hrcAsked;
+static std::string Hrc(const std::string& file, const void* ctx) {
+    g_hrcAsked += file + ";";
+    return ctx ? *(const std::string*)ctx : "";
+}
+static void RedirectChecks() {
+    using mybikeswap::RedirectShadows;
+    const std::string made = mybikeswap::kMadeFile;
+    // Frost KTM layout: plain names, stood in for by name already. Nothing to point.
+    const std::string frost = "chassis\r\n{\r\n\tmodel\r\n\t{\r\n\t\tfile = chassis.hrc\r\n\t}\r\n\tshadow\r\n\t{\r\n\t\tfile = "
+                              "model_shadow.edf\r\n\t}\r\n}\r\nsteer\r\n{\r\n\tshadow\r\n\t{\r\n\t\tfile = model_shadow.edf\r\n"
+                              "\t\tname = steer\r\n\t}\r\n}\r\n";
+    CHECK(RedirectShadows(frost, Hrc, nullptr).empty(), "plain shadow names: gfx.cfg left as it is");
+    // model.edf itself as the shadow (a turquoise smear in game): the made mesh, name = kept, model blocks untouched.
+    const std::string own = "chassis\r\n{\r\n\tmodel\r\n\t{\r\n\t\tfile = model.edf\r\n\t}\r\n\tshadow\r\n\t{\r\n\t\tfile = "
+                            "model.edf\r\n\t}\r\n}\r\nsteer\r\n{\r\n\tshadow\r\n\t{\r\n\t\tfile = model.edf\r\n\t\tname = steer\r\n"
+                            "\t}\r\n}\r\n";
+    CHECK(RedirectShadows(own, Hrc, nullptr) ==
+              "chassis\r\n{\r\n\tmodel\r\n\t{\r\n\t\tfile = model.edf\r\n\t}\r\n\tshadow\r\n\t{\r\n\t\tfile = " + made +
+                  "\r\n\t}\r\n}\r\nsteer\r\n{\r\n\tshadow\r\n\t{\r\n\t\tfile = " + made + "\r\n\t\tname = steer\r\n\t}\r\n}\r\n",
+          "shadow = model.edf points at the made mesh (got:\n%s)", RedirectShadows(own, Hrc, nullptr).c_str());
+    // Through the swap's own .hrc files, a locked one (no name readable): the part's name; chassis none.
+    const std::string hrc = "chassis\n{\n\tshadow\n\t{\n\t\tfile = chassis.hrc\n\t}\n}\nsteer\n{\n\tshadow\n\t{\n\t\tfile = "
+                            "steer.hrc\n\t}\n}\nfront_susp\n{\n\tshadow\n\t{\n\t\tfile = fsusp.hrc\n\t}\n}\ncockpit\n{\n\t"
+                            "rear_susp\n\t{\n\t\tshadow\n\t\t{\n\t\t\tfile = rsusp.hrc\n\t\t}\n\t}\n}\n";
+    g_hrcAsked.clear();
+    CHECK(RedirectShadows(hrc, Hrc, nullptr) ==
+              "chassis\n{\n\tshadow\n\t{\n\t\tfile = " + made + "\n\t}\n}\nsteer\n{\n\tshadow\n\t{\n\t\tfile = " + made +
+                  "\n\t\tname = steer\n\t}\n}\nfront_susp\n{\n\tshadow\n\t{\n\t\tfile = " + made +
+                  "\n\t\tname = fsusp\n\t}\n}\ncockpit\n{\n\trear_susp\n\t{\n\t\tshadow\n\t\t{\n\t\t\tfile = " + made +
+                  "\n\t\t\tname = rsusp\n\t\t}\n\t}\n}\n",
+          "shadow through locked .hrc files: made mesh, the part's object (got:\n%s)", RedirectShadows(hrc, Hrc, nullptr).c_str());
+    CHECK(g_hrcAsked.find("steer.hrc;") != std::string::npos, "the .hrc is asked for its object");
+    // A plain .hrc naming its object: that name.
+    const std::string obj = "steer_hg";
+    const std::string one = "steer\n{\n\tshadow\n\t{\n\t\tfile = steer_s.hrc\n\t}\n}\n";
+    CHECK(RedirectShadows(one, Hrc, &obj) == "steer\n{\n\tshadow\n\t{\n\t\tfile = " + made + "\n\t\tname = steer_hg\n\t}\n}\n",
+          "a plain .hrc's name = is kept");
+    // A path to the real bike's folder (the stock bike's shadow): the made mesh.
+    const std::string path = "chassis\n{\n\tshadow\n\t{\n\t\tfile = ..\\MX1OEM_2023_KTM_450_SX-F\\model_shadow.edf\n\t}\n}\n";
+    CHECK(RedirectShadows(path, Hrc, nullptr) == "chassis\n{\n\tshadow\n\t{\n\t\tfile = " + made + "\n\t}\n}\n",
+          "a shadow path points at the made mesh");
+    // Model and temporary blocks naming .hrc or model.edf are never touched.
+    CHECK(RedirectShadows("chassis\n{\n\tmodel\n\t{\n\t\tfile = chassis.hrc\n\t}\n\ttemporary\n\t{\n\t\tfile = model.edf\n\t}\n}\n",
+                          Hrc, nullptr).empty(),
+          "only shadow blocks are pointed");
 }
 
 int main() {
@@ -244,7 +231,14 @@ int main() {
     const std::string twice = "shadow\n{\nfile = a.edf\n}\nshadow\n{\nfile = A.edf\n}\n";
     CHECK(Is(ShadowStands({"x_s.edf"}, &twice), {{"a.edf", "x_s.edf"}}), "a name twice stands in once");
 
+    // A shadow block through the swap's own .hrc: the made mesh is never written under the .hrc's name (the model
+    // block reads it too: the bike would not load). RedirectShadows points that block at the made mesh instead.
+    const std::string viaHrc = "chassis\n{\n\tmodel\n\t{\n\t\tfile = chassis.hrc\n\t}\n\tshadow\n\t{\n\t\tfile = chassis.hrc\n"
+                               "\t}\n}\nsteer\n{\n\tshadow\n\t{\n\t\tfile = model_shadow.edf\n\t\tname = steer\n\t}\n}\n";
+    CHECK(Is(ShadowStands({"chassis.hrc", "gfx.cfg", "model.edf"}, &viaHrc), {{"model_shadow.edf", made}}),
+          "the made mesh stands in for .edf names only, never an .hrc");
     ShadowMeshChecks();
+    RedirectChecks();
 
     std::printf(g_failures ? "%d failure(s)\n" : "all passed\n", g_failures);
     return g_failures ? 1 : 0;

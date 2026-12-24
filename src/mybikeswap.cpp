@@ -151,17 +151,41 @@ bool HasModel(const std::string& dir) {
     return false;
 }
 
+// A small text file of the swap's (gfx.cfg, an .hrc); false when it can't be opened.
+bool ReadText(const std::string& path, std::string& text) {
+    FILE* f = nullptr;
+    text.clear();
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return false;
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0 && text.size() < (1u << 20);) text.append(buf, n);
+    fclose(f);
+    return true;
+}
+
 // The swap's own shadow meshes, for the files the game's shadow blocks name and the swap lacks (ShadowStands in
 // src/mybikeswap_shadow.h). Without this the lacking name is read from the real bike's .pkz and the swap casts the
 // stock bike's shadow.
 std::vector<std::pair<std::string, std::string>> Stands(const std::string& dir, bool make = true) {
-    FILE* f = nullptr;
-    if (fopen_s(&f, (dir + "\\gfx.cfg").c_str(), "rb") || !f) return mybikeswap::ShadowStands(List(dir, false), nullptr, make);
     std::string gfx;
-    char buf[4096];
-    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) gfx.append(buf, n);
-    fclose(f);
-    return mybikeswap::ShadowStands(List(dir, false), &gfx, make);
+    return mybikeswap::ShadowStands(List(dir, false), ReadText(dir + "\\gfx.cfg", gfx) ? &gfx : nullptr, make);
+}
+
+// The object a shadow block's .hrc casts (its name =), for RedirectShadows; empty when it names none, isn't plain
+// text (a locked .hrc) or isn't the swap's own.
+std::string HrcObject(const std::string& file, const void* swapDir) {
+    std::string hrc;
+    if (file.find_first_of("\\/:") != std::string::npos || !ReadText(*(const std::string*)swapDir + "\\" + file, hrc) ||
+        hrc.find("scene") == std::string::npos)
+        return "";
+    for (size_t at = 0; at < hrc.size();) {
+        size_t end = hrc.find('\n', at);
+        if (end == std::string::npos) end = hrc.size();
+        const std::string line = Trim(hrc.substr(at, end - at));
+        at = end + 1;
+        if (const size_t eq = line.find('='); eq != std::string::npos && !_stricmp(Trim(line.substr(0, eq)).c_str(), "name"))
+            return Trim(line.substr(eq + 1));
+    }
+    return "";
 }
 
 // The folder of a swap that holds its model: the folder itself, or the one folder inside it that does, two levels
@@ -186,6 +210,12 @@ void MakeShadows(Swap& s, const std::string& dir) {
     std::vector<std::string> names;
     for (const auto& st : s.stands) if (st.second == mybikeswap::kMadeShadow) names.push_back(st.first);
     std::string why = s.locked.empty() ? "" : "its model is locked, so no shadow mesh is made from it";
+    // Shadow blocks no file can stand in for by name (model.edf, an .hrc, a path): the entry's own gfx.cfg points
+    // them at the made mesh. Only with a plain model.edf to make it from.
+    std::string gfx, redirected;
+    if (Exists(s.src + "\\model.edf") && ReadText(s.src + "\\gfx.cfg", gfx))
+        redirected = mybikeswap::RedirectShadows(gfx, HrcObject, &s.src);
+    if (!redirected.empty()) names.push_back(mybikeswap::kMadeFile);
     if (!names.empty()) {
         std::string edf, mesh;
         FILE* f = nullptr;
@@ -197,7 +227,11 @@ void MakeShadows(Swap& s, const std::string& dir) {
             const bool read = size > 0 && fread(&edf[0], 1, edf.size(), f) == edf.size();
             fclose(f);
             if (read) mesh = mybikeswap::ShadowMesh(edf);
-            why = !read ? "its model.edf could not be read" : mesh.empty() ? "its model.edf is not laid out as a model.edf" : "";
+            why = !read                ? "its model.edf could not be read"
+                  : !mesh.empty()        ? ""
+                  : edf.size() >= 8 && !edf.compare(0, 4, std::string("EDF\0", 4)) && edf.compare(edf.size() - 8, 4, std::string("EXT\0", 4))
+                      ? "its model.edf is one object with no object table (no steer, fsusp, rsusp objects), no shadow mesh is made from it"
+                      : "its model.edf is not laid out as a model.edf";
         } else {
             why = "its model.edf could not be opened";
         }
@@ -207,14 +241,19 @@ void MakeShadows(Swap& s, const std::string& dir) {
             wrote = wrote && WriteText(dir + "\\" + n, mesh);
             list += (list.empty() ? "" : ", ") + n;
         }
+        wrote = wrote && (redirected.empty() || WriteText(dir + "\\gfx.cfg", redirected));
         if (wrote) {
-            Log("%s: shadow made from the swap's model.edf (%zu MB, %zu KB made) as %s", s.bike.c_str(),
-                edf.size() >> 20, mesh.size() / 1024, list.c_str());
+            Log("%s: shadow made from the swap's model.edf (%zu MB, %zu KB made) as %s%s", s.bike.c_str(),
+                edf.size() >> 20, mesh.size() / 1024, list.c_str(),
+                redirected.empty() ? "" : " (its gfx.cfg's shadow blocks name model.edf, an .hrc or a path, which cast a smear or "
+                                          "the stock bike's shadow: they cast the made mesh)");
             for (auto it = s.stands.begin(); it != s.stands.end();) it = it->second == mybikeswap::kMadeShadow ? s.stands.erase(it) : it + 1;
             return;
         }
         if (why.empty()) why = "the made shadow mesh could not be written";
         for (const std::string& n : names) Delete(dir + "\\" + n);
+        Delete(dir + "\\gfx.cfg");
+        if (!redirected.empty()) why += std::string(why.empty() ? "" : "; ") + "its gfx.cfg's shadow blocks name model.edf, an .hrc or a path: a smear or the stock bike's shadow";
         s.stands = Stands(s.src, false);
     }
     const std::string reason = why.empty() ? "" : " (" + why + ")";

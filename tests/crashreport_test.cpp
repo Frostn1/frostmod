@@ -296,6 +296,63 @@ static void SidecarCarriesTheFacts() {
           "a hostile server name is escaped rather than dropped");
 }
 
+// Registers and stack words go to our server, so none may carry the bytes of a path with
+// the player's name in it, while a pointer into a module still reads as module+offset.
+static void RegistersLeaveNoTextBehind() {
+    char out[kWordLen];
+    // "C:\Users" and "\Alex\Do" as one register each, the way a copy loop leaves them.
+    unsigned long long path, name;
+    std::memcpy(&path, "C:\\Users", 8);
+    std::memcpy(&name, "\\Alex\\Do", 8);
+    // Names that are not ASCII, as the game's narrow strings and Windows' wide ones hold them:
+    // "José" and "Иван" in UTF-16, "Иван" in cp1251, "José" in UTF-8.
+    unsigned long long utf8;
+    std::memcpy(&utf8, "Jos\xC3\xA9\\D\0", 8);
+    const unsigned long long texts[] = {path, name, 0x00780065006C0041ull /* "Alex" UTF-16 */, 0x78656Cull,
+                                        0x00E90073006F004Aull, 0x043D043004320418ull, 0xEDE0E2C8ull, utf8};
+    for (unsigned long long v : texts) {
+        Word(v, nullptr, false, out, sizeof(out));
+        CHECK(std::string(out) == "text", "0x%llX goes out as text, got %s", v, out);
+    }
+    // Text shapes the server can check again without the process: ASCII and UTF-16.
+    for (unsigned long long v : {path, 0x00E90073006F004Aull, 0x043D043004320418ull})
+        CHECK(LooksLikeText(v), "0x%llX is text without knowing the address space", v);
+
+    Word(0x00007FFF3F800000ull, nullptr, false, out, sizeof(out));
+    CHECK(std::string(out) == "0x7FFF3F800000", "a pointer with a float in it stays hex, got %s", out);
+    Word(0x3A, nullptr, false, out, sizeof(out));
+    CHECK(std::string(out) == "0x3A", "a small number stays hex, got %s", out);
+    // A stack address: every byte is high, so only knowing it is mapped keeps it a number.
+    Word(0x36B7CFFD60ull, nullptr, true, out, sizeof(out));
+    CHECK(std::string(out) == "0x36B7CFFD60", "a mapped address stays hex, got %s", out);
+    Word(0x36B7CFFD60ull, nullptr, false, out, sizeof(out));
+    CHECK(std::string(out) == "text", "the same bytes unmapped could be text, got %s", out);
+    Word(0x043D043004320418ull, nullptr, true, out, sizeof(out));
+    CHECK(std::string(out) == "text", "UTF-16 text is text even where it would be mapped, got %s", out);
+    Word(0x78656Cull, "mxbcoach.dlo+0x2B800", false, out, sizeof(out));
+    CHECK(std::string(out) == "mxbcoach.dlo+0x2B800", "a module address is module+offset, got %s", out);
+
+    Fault f;
+    f.site = "mxbcoach.dlo+0x2B800";
+    f.haveRegs = true;
+    for (int i = 0; i < kRegs; ++i) Word(i == 0 ? path : 0x10, nullptr, false, f.regs[i], kWordLen);
+    f.stackCount = 2;
+    Word(name, nullptr, false, f.stack[0], kWordLen);
+    Word(0x68, nullptr, false, f.stack[1], kWordLen);
+    Context ctx;
+    Trail t;
+    std::vector<std::string> lines;
+    WriteJson(f, ctx, t, nullptr, 0, 1'000, &Collect, &lines);
+    const std::string all = Joined(lines);
+    CHECK(LooksLikeJson(all), "with registers it is still JSON");
+    CHECK(all.find("\"rax\": \"text\"") != std::string::npos, "rax is in, as text");
+    CHECK(all.find("\"r15\": \"0x10\"") != std::string::npos, "every register is named");
+    CHECK(all.find("\"stack\": [") != std::string::npos && all.find("\"0x68\"") != std::string::npos,
+          "the stack words are in");
+    CHECK(all.find("Users") == std::string::npos && all.find("Alex") == std::string::npos,
+          "and no byte of the path or the name");
+}
+
 // Absent and zero are different answers, and a dashboard that cannot tell them apart will
 // draw conclusions from the wrong one.
 static void SidecarSaysNullWhenItDoesNotKnow() {
@@ -355,6 +412,7 @@ int main() {
     EscapeKeepsItParseable();
     SidecarCarriesTheFacts();
     SidecarSaysNullWhenItDoesNotKnow();
+    RegistersLeaveNoTextBehind();
     TrailKeepsTheNewest();
     ReportSaysWhereTheyWere();
     ASessionWithoutFramesIsNotTheMenus();

@@ -1648,13 +1648,16 @@ void Frame() {
     }
     const uint64_t now = GetTickCount64();
     static animate::Race race;   // kept: copying into it reuses its room, no allocation per frame
-    bool onTrack;
+    bool onTrack, ownFilled = false;
+    float teleYaw;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         race = g_race;
         onTrack = g_mePosOk;
         // our own rider left out of the game's position list (seen on mxbserver): we know where we are
-        if (race.me >= 0 && !race.at(race.me) && g_mePosOk) race.where.push_back({race.me, g_mePos, -1, g_meYaw});
+        ownFilled = race.me >= 0 && !race.at(race.me) && g_mePosOk;
+        if (ownFilled) race.where.push_back({race.me, g_mePos, -1, g_meYaw});
+        teleYaw = g_meYaw;
     }
     bool leaders = false;
     for (const Face& f : g_faces) leaders |= f.leader;
@@ -1694,9 +1697,10 @@ void Frame() {
                 std::lock_guard<std::mutex> lk(g_mu);
                 how = g_who.how;
             }
-            Log("leader: session %d, P1 #%d, me #%d (%s) of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
+            const animate::Race::Pos* mine = race.pos(race.me);
+            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
                 how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
-                race.where.size(), g_sights.size(), seen.c_str());
+                mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), g_sights.size(), seen.c_str());
         }
         g_lastSights.swap(g_sights);
         g_sights.clear();

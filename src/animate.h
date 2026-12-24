@@ -919,6 +919,17 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int un
 
 // ---- the race: who leads, and which drawn light is whose ----
 
+/// A leader band's glow `dist` metres from the camera: three shells, the band swollen along its normals by
+/// `shell` metres each, at `gain`. Shells only: the band stays one smooth ring at every distance. The shifted
+/// copies other glowing parts get for a halo were drawn a fixed 1-16 cm apart, which broke the band into loose
+/// green pieces round each leg (the leader's own view at 0.7 m, and blocks at 5 and 10 m). Past 2.5 m the shells
+/// grow with the distance, up to 4 times at 10 m, so the light still reads past the edge of the fork leg.
+struct LegGlow { float shell[3], gain[3]; };
+inline LegGlow LeaderGlow(float dist) {
+    const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 4.0f);
+    return {{0.008f * grow, 0.02f * grow, 0.04f * grow}, {0.9f, 0.55f, 0.3f}};
+}
+
 inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)
 
 struct V3 { float x = 0, y = 0, z = 0; };

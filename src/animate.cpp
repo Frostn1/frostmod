@@ -1344,20 +1344,19 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         draw();
     }
     // A leader band is a thin ring on a fork leg: swollen shells round it make a soft light wider than the
-    // leg, growing with distance (up to 4x at 10 m) so it still reads at a glance from the riders around.
-    const float legShell[] = {0.008f, 0.02f, 0.04f}, legGain[] = {0.9f, 0.55f, 0.3f};
+    // leg, growing with distance (animate::LeaderGlow). It gets no shifted copies below: they tore it apart.
+    const animate::LegGlow leg = animate::LeaderGlow(std::sqrt(mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14]));
     for (int r = 0; r < 3 && nearby && !g_overhaul && f.leader; ++r) {
-        g_glow.uniform1f(g_glow.gain, legGain[r]);
-        g_glow.uniform1f(g_glow.shell, legShell[r] * (std::min)(away, 4.0f));
+        g_glow.uniform1f(g_glow.gain, leg.gain[r]);
+        g_glow.uniform1f(g_glow.shell, leg.shell[r]);
         draw();
     }
     g_glow.uniform1f(g_glow.shell, 0);
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
-    const float grow = f.leader ? (std::min)(away, 4.0f) : 1.0f;
-    const float radius[] = {0.01f * grow, (f.leader ? 0.04f : 0.03f) * grow}, gain[] = {0.6f, f.leader ? 0.55f : 0.45f};
+    const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f};
     const bool picture = f.screen >= 0 && !LiveOf(f).frames.empty();   // a PNG or GIF: one bright shape on black would show as eight
     const float lod[] = {picture ? 4.0f : 2.0f, picture ? 6.0f : 4.0f};
-    for (int r = 0; r < 2 && nearby && !g_overhaul && !f.bulbs; ++r) {
+    for (int r = 0; r < 2 && nearby && !g_overhaul && !f.bulbs && !f.leader; ++r) {
         g_glow.uniform1f(g_glow.gain, gain[r]);
         g_glow.uniform1f(g_glow.lod, lod[r]);
         for (int k = 0; k < 8; ++k) {

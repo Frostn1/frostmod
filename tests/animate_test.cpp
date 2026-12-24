@@ -611,6 +611,16 @@ int main() {
         const std::vector<int> who = MatchLights(eye, r);
         CHECK(who[0] != 3 && who[1] != 1, "the nearest light is not taken for ours (%d %d)", who[0], who[1]);
     }
+    // The leader band's glow: swollen shells only, so one smooth ring. Small in the leader's own view (0.7 m),
+    // growing without a jump to 4 times at 10 m, where it reaches well past the edge of the fork leg.
+    {
+        const LegGlow own = LeaderGlow(0.7f), far = LeaderGlow(10.0f), farther = LeaderGlow(30.0f);
+        CHECK(own.shell[0] < own.shell[1] && own.shell[1] < own.shell[2] && own.shell[2] <= 0.04f, "own view: shells 8 mm to 4 cm (%.3f)", own.shell[2]);
+        CHECK(std::fabs(far.shell[2] - 4 * own.shell[2]) < 1e-6f && farther.shell[2] == far.shell[2], "10 m: 4 times, and no bigger past it (%.3f)", far.shell[2]);
+        float jump = 0, last = LeaderGlow(0.1f).shell[2];
+        for (float d = 0.2f; d < 40.0f; d += 0.1f) jump = (std::max)(jump, LeaderGlow(d).shell[2] - last), last = LeaderGlow(d).shell[2];
+        CHECK(jump < 0.002f, "the glow grows smoothly with distance (largest step %.4f m per 0.1 m)", jump);
+    }
     // 3 to 6 riders, 4000 scenes each, onboard and chase (CrowdRun): onboard no light is ever named wrong;
     // a chase camera in a tight pack names under 6 % wrong and lights the wrong bike in under 2 % of the leader's frames.
     for (int riders = 3; riders <= 6; ++riders) {

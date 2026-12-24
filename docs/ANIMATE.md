@@ -134,9 +134,12 @@ the same light for a model.
    is drawn as a dark lens instead.
 
 All bikes of one model share one texture, so the plugin switches each bike's light as the game draws
-it: it matches each drawn band to a rider by its distance from your own bike (onboard, a band under
-1 m from the camera is yours; with a chase camera, yours is the band the others fit round best) or from
-the rider you follow when you watch, and by who is ahead on the track. That works from
+it: it matches each drawn band to a rider. Onboard, a band under 1 m from the camera is yours, and every
+other band goes to the rider at that distance AND in that direction from you (your band shows which way
+your bike faces on screen, also with the head turned; the game gives every rider's heading), one band per
+rider, so a full gate row is told apart. With a chase camera, yours is the band the others fit round best,
+and when you watch, the rider you follow is the anchor; there bands are matched by distance and by who is
+ahead on the track. That works from
 the onboard, chase and follow cameras, which ride with one bike. From a TV camera far from every bike,
 or when two riders can't be told apart, the bands stay dark rather than light the wrong bike.
 Your own race number comes from the game's entry list: the entry with your rider's name. If no

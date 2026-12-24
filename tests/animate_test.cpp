@@ -46,56 +46,82 @@ static double Mean(const Image& im, int y0, int y1) {
 struct Crowd {
     int lights = 0, named = 0, wrong = 0, leaderDrawn = 0, leaderLit = 0, wrongLit = 0;
 };
+// One frame: the bikes (centre x, z, yaw in degrees from north), ours `me`, the camera onboard on our head
+// turned by `head` (radians, 0 = ahead, positive = to the right) or a chase camera 4 m behind. The game's
+// world is left-handed: facing +X (yaw 90) the bike at lower Z is on the right. Each band is 0.6 m ahead
+// of its bike's centre on its own heading; RaceTrackPosition lags by up to `lag` m along the heading.
+struct SimBike { int num; float x, z, yaw; };
+template <class Rnd> static void SimFrame(const std::vector<SimBike>& b, int me, float head, bool chase, float lag, const std::vector<int>& order, Rnd& rnd, Crowd& c) {
+    Race r;
+    r.session = 6, r.me = me, r.order = order;
+    const float d2r = 3.14159265f / 180;
+    for (const SimBike& k : b) {
+        const float late = lag * rnd(), fx = std::sin(k.yaw * d2r), fz = std::cos(k.yaw * d2r);
+        r.where.push_back({k.num, {k.x - late * fx, 0.0f, k.z - late * fz}, (500.0f + k.x) / 1000.0f, k.yaw});
+    }
+    const int lead = r.leader();
+    const SimBike& m = b[size_t(me - 1)];
+    const float mfx = std::sin(m.yaw * d2r), mfz = std::cos(m.yaw * d2r);   // our forward; our right is (mfz, -mfx)
+    const V3 cam = chase ? V3{m.x - 4.0f * mfx, 1.8f, m.z - 4.0f * mfz} : V3{m.x + 0.25f * mfx, 1.15f, m.z + 0.25f * mfz};
+    const float look = m.yaw * d2r + (chase ? 0.0f : head);
+    const float fx = std::sin(look), fz = std::cos(look);                   // the camera looks along (fx, 0, fz)
+    std::vector<V3> eye;
+    std::vector<int> truth;
+    for (const SimBike& k : b) {
+        const V3 band{k.x + 0.6f * std::sin(k.yaw * d2r), 0.45f, k.z + 0.6f * std::cos(k.yaw * d2r)};
+        const float dx = band.x - cam.x, dy = band.y - cam.y, dz = band.z - cam.z;
+        const float ahead = dx * fx + dz * fz, side = dx * fz - dz * fx;    // right of the view: (fz, -fx)
+        const bool own = k.num == me && !chase;                              // our band is drawn whichever way we look
+        if (!own && (ahead < 0.3f || std::fabs(side) > ahead * 1.2f + 0.6f || ahead > 60.0f)) continue;   // out of the view
+        if (!own && rnd() < 0.1f) continue;                                  // culled this frame
+        eye.push_back({side, dy, -ahead});
+        truth.push_back(k.num);
+    }
+    if (eye.empty()) return;
+    const std::vector<int> who = MatchLights(eye, r, 7.0f, !chase);
+    for (size_t k = 0; k < eye.size(); ++k) {
+        ++c.lights;
+        c.named += who[k] >= 0;
+        c.wrong += who[k] >= 0 && who[k] != truth[k];
+        const bool lit = lead >= 0 && who[k] == lead;
+        if (truth[k] == lead) c.leaderDrawn++, c.leaderLit += lit;
+        c.wrongLit += lit && truth[k] != lead;
+    }
+}
+static const float kHeads[] = {0.0f, 3.14159f, -1.5708f, 1.5708f};   // ahead, back, left, right; then anywhere
+// A pack: riders strewn 50 m along a straight and 8 m across, heading +X give or take 10 degrees.
 static Crowd CrowdRun(int riders, bool chase, unsigned seed, int scenes) {
     Crowd c;
     unsigned s = seed;
     auto rnd = [&] { s = s * 1664525u + 1013904223u; return float((s >> 8) & 0xFFFFFF) / float(0x1000000); };
     for (int n = 0; n < scenes; ++n) {
-        Race r;
-        r.session = 6, r.me = 1;
-        struct Bike { int num; float x, z; };   // track along +x, z across it
-        std::vector<Bike> b;
+        std::vector<SimBike> b;
         while (int(b.size()) < riders) {
-            const Bike k{int(b.size()) + 1, b.empty() ? 0.0f : -25.0f + 50.0f * rnd(), b.empty() ? 0.0f : -4.0f + 8.0f * rnd()};
+            const SimBike k{int(b.size()) + 1, b.empty() ? 0.0f : -25.0f + 50.0f * rnd(), b.empty() ? 0.0f : -4.0f + 8.0f * rnd(), 80.0f + 20.0f * rnd()};
             bool clear = true;
-            for (const Bike& o : b) clear &= std::hypot(o.x - k.x, o.z - k.z) > 1.0f;
+            for (const SimBike& o : b) clear &= std::hypot(o.x - k.x, o.z - k.z) > 1.0f;
             if (clear) b.push_back(k);
         }
-        for (const Bike& k : b) {
-            const float late = 0.5f * rnd();   // RaceTrackPosition a sample behind the drawing (10 m/s)
-            r.where.push_back({k.num, {k.x - late, 0.0f, k.z}, (500.0f + k.x) / 1000.0f});
-        }
-        std::vector<int> byPlace;
-        for (const Bike& k : b) byPlace.push_back(k.num);
-        std::sort(byPlace.begin(), byPlace.end(), [&](int p, int q) { return b[p - 1].x > b[q - 1].x; });
-        r.order = byPlace;
-        const int lead = r.leader();
-        // camera: onboard on our head looking ahead / back / left / right / anywhere; chase 4 m behind, looking ahead
-        const float yaw = chase ? 0.0f : std::vector<float>{0.0f, 3.14159f, 1.5708f, -1.5708f, 6.2832f * rnd()}[n % 5];
-        const V3 cam = chase ? V3{-4.0f, 1.8f, 0.0f} : V3{0.25f, 1.15f, 0.0f};
-        const float fx = std::cos(yaw), fz = std::sin(yaw);   // looking along (fx, 0, fz)
-        std::vector<V3> eye;
-        std::vector<int> truth;
-        for (const Bike& k : b) {
-            const V3 band{k.x + 0.6f, 0.45f, k.z};   // on the fork, ahead of the centre
-            const float dx = band.x - cam.x, dy = band.y - cam.y, dz = band.z - cam.z;
-            const float ahead = dx * fx + dz * fz, side = -dx * fz + dz * fx;
-            if (ahead < 0.3f || std::fabs(side) > ahead * 1.2f + 0.6f || ahead > 60.0f) continue;   // out of the view
-            if (rnd() < 0.1f) continue;                                                            // culled this frame
-            eye.push_back({side, dy, -ahead});
-            truth.push_back(k.num);
-        }
-        if (eye.empty()) continue;
-        const std::vector<int> who = MatchLights(eye, r, 7.0f, !chase);
-        for (size_t k = 0; k < eye.size(); ++k) {
-            ++c.lights;
-            c.named += who[k] >= 0;
-            c.wrong += who[k] >= 0 && who[k] != truth[k];
-            const bool lit = lead >= 0 && who[k] == lead;
-            if (truth[k] == lead) c.leaderDrawn++, c.leaderLit += lit;
-            c.wrongLit += lit && truth[k] != lead;
-        }
+        std::vector<int> order;
+        for (const SimBike& k : b) order.push_back(k.num);
+        std::sort(order.begin(), order.end(), [&](int p, int q) { return b[p - 1].x > b[q - 1].x; });
+        SimFrame(b, 1, n % 5 < 4 ? kHeads[n % 5] : 6.2832f * rnd(), chase, 0.5f, order, rnd, c);
     }
+    return c;
+}
+// A gate row: `riders` side by side 1.15 m apart, all facing +X, standing (RaceTrackPosition 0.1 m off at
+// most). Every seat is ours in turn, looking every way; the leader is `lead` (1-based seat).
+static Crowd GateRun(int riders, int lead, unsigned seed, int scenesPerSeat) {
+    Crowd c;
+    unsigned s = seed;
+    auto rnd = [&] { s = s * 1664525u + 1013904223u; return float((s >> 8) & 0xFFFFFF) / float(0x1000000); };
+    std::vector<SimBike> b;
+    for (int i = 0; i < riders; ++i) b.push_back({i + 1, 16.2f, 160.7f - 1.15f * i, 90.0f});
+    std::vector<int> order;
+    order.push_back(lead);
+    for (int i = 1; i <= riders; ++i) if (i != lead) order.push_back(i);
+    for (int me = 1; me <= riders; ++me)
+        for (int n = 0; n < scenesPerSeat; ++n) SimFrame(b, me, n % 5 < 4 ? kHeads[n % 5] : 6.2832f * rnd(), false, 0.1f, order, rnd, c);
     return c;
 }
 
@@ -625,6 +651,18 @@ int main() {
         CHECK(own.ringGain[0] > own.ringGain[1] && own.ringGain[1] > own.ringGain[2] && own.ringGain[2] > own.ringGain[3] && own.ringGain[3] <= 0.1f,
               "the halo fades out to its edge (outer ring %.2f)", own.ringGain[3]);
     }
+    // A full gate (run 1224-091931: a, c, b 1.15 m apart, P1 #7): distance alone gave the middle seat a rider
+    // 1.15 m on each side, and the edge seat's 1.3 m light fit both neighbours inside 1.5 m, so the leader
+    // stayed dark. Onboard, where each light is from ours tells them apart: every seat, looking ahead, back,
+    // left, right and anywhere, names no light wrong and lights the leader wherever it is drawn.
+    for (const int riders : {3, 8, 20, 40}) {
+        for (const int lead : {1, (riders + 1) / 2, riders}) {
+            const Crowd g = GateRun(riders, lead, 77u + riders * 3 + lead, riders <= 8 ? 200 : 40);
+            std::printf("gate %d riders, leader seat %d: %d lights, %d named, %d wrong, leader lit %d of %d, wrong bike lit %d\n", riders, lead, g.lights, g.named, g.wrong, g.leaderLit, g.leaderDrawn, g.wrongLit);
+            CHECK(g.wrong == 0 && g.wrongLit == 0, "gate of %d, leader seat %d: no light named wrong (%d), no wrong bike lit (%d)", riders, lead, g.wrong, g.wrongLit);
+            CHECK(g.leaderLit * 100 >= g.leaderDrawn * 98, "gate of %d, leader seat %d: the leader lit on every seat's screen (%d of %d)", riders, lead, g.leaderLit, g.leaderDrawn);
+        }
+    }
     // 3 to 6 riders, 4000 scenes each, onboard and chase (CrowdRun): onboard no light is ever named wrong;
     // a chase camera in a tight pack names under 6 % wrong and lights the wrong bike in under 2 % of the leader's frames.
     for (int riders = 3; riders <= 6; ++riders) {
@@ -634,6 +672,13 @@ int main() {
         CHECK(on.wrong == 0 && on.wrongLit == 0, "%d riders onboard: %d lights named wrong", riders, on.wrong);
         CHECK(on.leaderLit * 2 > on.leaderDrawn, "%d riders onboard: the leader lit in %d of %d frames it is drawn", riders, on.leaderLit, on.leaderDrawn);
         CHECK(ch.wrong * 100 < ch.named * 6 && ch.wrongLit * 50 < ch.leaderDrawn, "%d riders chase: %d of %d named wrong, wrong bike lit %d", riders, ch.wrong, ch.named, ch.wrongLit);
+    }
+    // A big pack onboard, 12 and 20 riders in 50 x 8 m: still no light named wrong, the leader lit nearly always.
+    for (const int riders : {12, 20}) {
+        const Crowd on = CrowdRun(riders, false, 4321u + riders, 2000);
+        std::printf("pack %d riders onboard: %d lights, %d named, %d wrong, leader lit %d of %d\n", riders, on.lights, on.named, on.wrong, on.leaderLit, on.leaderDrawn);
+        CHECK(on.wrong == 0 && on.wrongLit == 0, "pack of %d onboard: %d lights named wrong, %d wrong bikes lit", riders, on.wrong, on.wrongLit);
+        CHECK(on.leaderLit * 10 >= on.leaderDrawn * 9, "pack of %d onboard: the leader lit in %d of %d frames it is drawn", riders, on.leaderLit, on.leaderDrawn);
     }
 
     // Leader light on a screen made in the game: `show = leader` on the model's own texture, with its keys.

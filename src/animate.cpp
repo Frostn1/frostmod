@@ -1661,15 +1661,17 @@ void Frame() {
         // only the draws into the main view (the largest viewport): a shadow map's matrices are not the camera's
         int area = 0;
         for (const Sight& s : g_sights) area = (std::max)(area, s.area);
-        std::vector<animate::V3> eye;
-        std::vector<size_t> at;
+        static std::vector<animate::V3> eye;   // kept: no allocation per frame
+        static std::vector<size_t> at;
+        static std::vector<int> who;
+        eye.clear(), at.clear();
         for (size_t k = 0; k < g_sights.size(); ++k)
             if (g_sights[k].area == area) eye.push_back(g_sights[k].eye), at.push_back(k);
         static uint64_t onboardAt = 0;   // our own band last seen under 1 m: the onboard camera
         // off the track (the pits, spectating) none of the bikes drawn is ours, whatever our entry says
         const int me = race.me;
         if (!onTrack) race.me = -1;
-        const std::vector<int> who = animate::MatchLights(eye, race, 7.0f, onboardAt && now - onboardAt < 10000);
+        animate::MatchLights(eye, race, who, 7.0f, onboardAt && now - onboardAt < 10000);
         race.me = me;
         for (size_t j = 0; j < eye.size(); ++j)
             if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboardAt = now;
@@ -2700,6 +2702,17 @@ __declspec(dllexport) void RaceRemoveEntry(void* data, int size) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_who.remove(num);
     g_race.me = g_who.me;
+    // the yaw's sense, checked against the way we ride (degrees from north: facing +X is 90)
+    static animate::V3 from;
+    static uint64_t nextYaw = 0;
+    if (const animate::Race::Pos* p = g_race.pos(g_race.me)) {
+        const float dx = p->at.x - from.x, dz = p->at.z - from.z;
+        if (dx * dx + dz * dz > 4.0f) {
+            if (GetTickCount64() >= nextYaw && dx * dx + dz * dz < 400.0f)
+                nextYaw = GetTickCount64() + 10000, Log("leader: our yaw %.0f, riding towards %.0f", p->yaw, std::atan2(dx, dz) * 57.29578f);
+            from = p->at;
+        }
+    }
 }
 __declspec(dllexport) void RaceSession(void* data, int size) {
     if (!data || size < 8) return;
@@ -2743,7 +2756,7 @@ __declspec(dllexport) void RaceTrackPosition(int count, void* array, int elemSiz
     for (int i = 0; i < count; ++i) {
         sdk::TrackPositionPrefix t;
         std::memcpy(&t, (const char*)array + size_t(i) * elemSize, sizeof(t));
-        g_race.where.push_back({t.m_iRaceNum, animate::V3{t.m_fPosX, t.m_fPosY, t.m_fPosZ}, t.m_fTrackPos});
+        g_race.where.push_back({t.m_iRaceNum, animate::V3{t.m_fPosX, t.m_fPosY, t.m_fPosZ}, t.m_fTrackPos, t.m_fYaw});
     }
     if (g_mePosOk && g_who.sample(g_race.where, g_mePos)) {
         const animate::V3* at = g_race.at(g_who.me);

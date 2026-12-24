@@ -1172,7 +1172,8 @@ bool GlowInit() {
         "    vec3 n = normalize(gl_NormalMatrix * gl_Normal);\n"
         "    eye.xyz += n * shell - normalize(eye.xyz) * shell * 2.0;\n"
         "    gl_Position = shell > 0.0 ? gl_ProjectionMatrix * eye : ftransform();\n"
-        "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
+        "    gl_Position.xy += halo.z >= 0.0 ? halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1])\n"
+        "                                    : halo.xy * -halo.z * vec2(1.0, gl_ProjectionMatrix[1][1] / gl_ProjectionMatrix[0][0]) * gl_Position.w;\n"
         "    rim = shell > 0.0 ? abs(dot(n, normalize(eye.xyz))) : 1.0;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
@@ -1343,8 +1344,9 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         g_glow.uniform1f(g_glow.shell, shell[r] * away);
         draw();
     }
-    // A leader band is a thin ring on a fork leg: swollen shells round it make a soft light wider than the
-    // leg, growing with distance (animate::LeaderGlow). It gets no shifted copies below: they tore it apart.
+    // A leader band is a thin ring on a fork leg: swollen shells round it and a halo of copies a few screen
+    // pixels apart make a soft light wider than the leg (animate::LeaderGlow). Not the shifted copies below:
+    // a fixed few cm apart, they tore the thin band into loose pieces.
     const animate::LegGlow leg = animate::LeaderGlow(std::sqrt(mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14]));
     for (int r = 0; r < 3 && nearby && !g_overhaul && f.leader; ++r) {
         g_glow.uniform1f(g_glow.gain, leg.gain[r]);
@@ -1352,6 +1354,22 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         draw();
     }
     g_glow.uniform1f(g_glow.shell, 0);
+    if (nearby && !g_overhaul && f.leader) {
+        GLint vp[4] = {};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        const float px = vp[2] > 0 ? 2.0f / vp[2] * (vp[3] / 1080.0f) : 0;   // one pixel at 1080 lines, in clip units across
+        g_glow.uniform1f(g_glow.lod, 2.0f);
+        for (int r = 0; r < 4; ++r) {
+            g_glow.uniform1f(g_glow.gain, leg.ringGain[r]);
+            for (int k = 0; k < 8; ++k) {
+                const float a = k * 0.785398f + r * 0.392699f;
+                g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), -leg.ring[r] * px);   // negative: screen pixels, not metres
+                draw();
+            }
+        }
+        g_glow.uniform3f(g_glow.halo, 0, 0, 0);
+        g_glow.uniform1f(g_glow.lod, 0);
+    }
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
     const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f};
     const bool picture = f.screen >= 0 && !LiveOf(f).frames.empty();   // a PNG or GIF: one bright shape on black would show as eight

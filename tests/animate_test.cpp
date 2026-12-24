@@ -623,14 +623,6 @@ int main() {
         for (int r = 0; r < 4; ++r)
             CHECK(own.ring[r] - (r ? own.ring[r - 1] : 0) <= 3.0f && own.ring[r] == far.ring[r], "halo ring %d %.0f px out: 3 px or less past the one inside, the same at any distance", r, own.ring[r]);
     }
-    // The halo follows how much of the band is in view: none for a hidden band (seen from behind), never more than the full rings.
-    {
-        CHECK(LeaderHaloReach(0) == 0 && LeaderHaloReach(0.03f) == 0, "a hidden band gets no halo");
-        CHECK(LeaderHaloReach(1) == 1 && LeaderHaloReach(1.3f) == 1, "a band in full view gets the full halo");
-        float last = 0; bool up = true;
-        for (float v = 0.05f; v <= 1.0f; v += 0.05f) up &= LeaderHaloReach(v) >= last, last = LeaderHaloReach(v);
-        CHECK(up && std::fabs(LeaderHaloReach(0.5f) - 0.5f) < 1e-6f, "the halo grows with the share in view (half: %.2f)", LeaderHaloReach(0.5f));
-    }
     // 3 to 6 riders, 4000 scenes each, onboard and chase (CrowdRun): onboard no light is ever named wrong;
     // a chase camera in a tight pack names under 6 % wrong and lights the wrong bike in under 2 % of the leader's frames.
     for (int riders = 3; riders <= 6; ++riders) {

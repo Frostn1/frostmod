@@ -1135,17 +1135,7 @@ struct GlowGl {
     void(APIENTRY* activeTexture)(GLenum) = nullptr;
     void(APIENTRY* uniform1f)(GLint, GLfloat) = nullptr;
     void(APIENTRY* uniform3f)(GLint, GLfloat, GLfloat, GLfloat) = nullptr;
-    void(APIENTRY* genQueries)(GLsizei, GLuint*) = nullptr;   // occlusion queries: how much of a leader band is in view
-    void(APIENTRY* beginQuery)(GLenum, GLuint) = nullptr;
-    void(APIENTRY* endQuery)(GLenum) = nullptr;
-    void(APIENTRY* queryResult)(GLuint, GLenum, GLuint*) = nullptr;
 } g_glow;
-
-// The share of each leader band draw that was in view, measured with two occlusion queries (depth tested
-// and not) and read a frame later, so nothing waits on the GPU. Kept by the order of the frame's leader draws.
-struct BandSeen { GLuint q[2] = {}; bool pending = false; float seen = 0; };
-BandSeen g_bandSeen[4];
-int g_bandDraws = 0;
 
 bool GlowInit() {
     auto get = [](const char* n) { void* p = (void*)wglGetProcAddress(n); return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p; };
@@ -1167,16 +1157,10 @@ bool GlowInit() {
     g_glow.activeTexture = (void(APIENTRY*)(GLenum))get("glActiveTexture");
     g_glow.uniform1f = (void(APIENTRY*)(GLint, GLfloat))get("glUniform1f");
     g_glow.uniform3f = (void(APIENTRY*)(GLint, GLfloat, GLfloat, GLfloat))get("glUniform3f");
-    g_glow.genQueries = (void(APIENTRY*)(GLsizei, GLuint*))get("glGenQueries");
-    g_glow.beginQuery = (void(APIENTRY*)(GLenum, GLuint))get("glBeginQuery");
-    g_glow.endQuery = (void(APIENTRY*)(GLenum))get("glEndQuery");
-    g_glow.queryResult = (void(APIENTRY*)(GLuint, GLenum, GLuint*))get("glGetQueryObjectuiv");
-    if (!g_glow.genQueries || !g_glow.beginQuery || !g_glow.endQuery || !g_glow.queryResult) g_glow.genQueries = nullptr;
     if (!createShader || !source || !compile || !createProgram || !attach || !link || !programiv || !uniform ||
         !g_glow.use || !g_glow.activeTexture || !g_glow.uniform1f || !g_glow.uniform3f)
         return false;
-    // halo = (direction, radius in m, or screen pixels when negative). The shifted copies keep the part's own depth,
-// so whatever is in front of them covers them; a part hidden behind something small can still be shifted past its edge.
+    // halo = (direction, radius in m). The shifted copies keep the part's own depth, so whatever is in front of it covers them.
     // shell (m) instead swells the part along its normals and pulls it towards the eye by twice that,
     // so a bulb's light spills over the plastic it lies on; rim fades the shell out at its edges.
     const char* vs =
@@ -1343,36 +1327,7 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
     g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : f.bulbs ? 2.4f : 1.5f);   // a bulb burns bright at its core, its colour still showing
     g_glow.uniform1f(g_glow.lod, 0);
-    // A leader band: how much of it is in view decides its halo (animate::LeaderHaloReach). The last measure
-    // that is ready is used; a new one is taken when it is read.
-    BandSeen* seen = f.leader && g_glow.genQueries ? &g_bandSeen[(std::min)(g_bandDraws++, 3)] : nullptr;
-    bool measure = false;
-    if (seen) {
-        if (!seen->q[0]) g_glow.genQueries(2, seen->q);
-        GLuint ready = 0, in = 0, all = 0;
-        if (seen->pending) g_glow.queryResult(seen->q[1], 0x8867 /*GL_QUERY_RESULT_AVAILABLE*/, &ready);
-        if (ready) {
-            g_glow.queryResult(seen->q[0], 0x8866 /*GL_QUERY_RESULT*/, &in);
-            g_glow.queryResult(seen->q[1], 0x8866, &all);
-            seen->seen = all ? float(in) / all : 0, seen->pending = false;
-        }
-        measure = !seen->pending;
-    }
-    if (measure) g_glow.beginQuery(0x8914 /*GL_SAMPLES_PASSED*/, seen->q[0]);
     draw();
-    if (measure) {
-        g_glow.endQuery(0x8914);
-        GLboolean mask[4];
-        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        glDepthFunc(GL_ALWAYS);
-        g_glow.beginQuery(0x8914, seen->q[1]);
-        draw();
-        g_glow.endQuery(0x8914);
-        glDepthFunc(GL_LEQUAL);
-        glColorMask(mask[0], mask[1], mask[2], mask[3]);
-        seen->pending = true;
-    }
     // A halo costs 16 draws: only parts within 8 m get one, and only the first 8 of a frame
     // (about two bikes), which keeps a full gate of glowing bikes under 0.5 ms
     // A leader light is there to be seen from the riders around: its halo reaches 30 m and keeps its size on screen.
@@ -1399,17 +1354,16 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         draw();
     }
     g_glow.uniform1f(g_glow.shell, 0);
-    const float reach = seen ? animate::LeaderHaloReach(seen->seen) : 1.0f;
-    if (nearby && !g_overhaul && f.leader && reach > 0) {
+    if (nearby && !g_overhaul && f.leader) {
         GLint vp[4] = {};
         glGetIntegerv(GL_VIEWPORT, vp);
         const float px = vp[2] > 0 ? 2.0f / vp[2] * (vp[3] / 1080.0f) : 0;   // one pixel at 1080 lines, in clip units across
         g_glow.uniform1f(g_glow.lod, 2.0f);
         for (int r = 0; r < 4; ++r) {
-            g_glow.uniform1f(g_glow.gain, leg.ringGain[r] * reach);
+            g_glow.uniform1f(g_glow.gain, leg.ringGain[r]);
             for (int k = 0; k < 8; ++k) {
                 const float a = k * 0.785398f + r * 0.392699f;
-                g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), -leg.ring[r] * reach * px);   // negative: screen pixels, not metres
+                g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), -leg.ring[r] * px);   // negative: screen pixels, not metres
                 draw();
             }
         }
@@ -1677,7 +1631,7 @@ void Undraft(bool restore) {
 }
 
 void Frame() {
-    g_halos = 0, g_bandDraws = 0;
+    g_halos = 0;
     static int frames = 0;
     static uint64_t rateFrom = GetTickCount64();
     ++frames;

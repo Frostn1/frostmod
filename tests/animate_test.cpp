@@ -646,10 +646,19 @@ int main() {
         float jump = 0, last = LeaderGlow(0.1f).shell[2];
         for (float d = 0.2f; d < 40.0f; d += 0.1f) jump = (std::max)(jump, LeaderGlow(d).shell[2] - last), last = LeaderGlow(d).shell[2];
         CHECK(jump < 0.002f, "the glow grows smoothly with distance (largest step %.4f m per 0.1 m)", jump);
-        for (int r = 0; r < 4; ++r)
-            CHECK(own.ring[r] - (r ? own.ring[r - 1] : 0) <= 3.0f && own.ring[r] == far.ring[r], "halo ring %d %.0f px out: 3 px or less past the one inside, the same at any distance", r, own.ring[r]);
-        CHECK(own.ringGain[0] > own.ringGain[1] && own.ringGain[1] > own.ringGain[2] && own.ringGain[2] > own.ringGain[3] && own.ringGain[3] <= 0.1f,
-              "the halo fades out to its edge (outer ring %.2f)", own.ringGain[3]);
+        const LegGlow two = LeaderGlow(2.5f), five = LeaderGlow(5.0f);
+        for (int r = 0; r < 4; ++r) {
+            CHECK(own.ring[r] - (r ? own.ring[r - 1] : 0) <= 3.0f && own.ring[r] == two.ring[r] && own.ringGain[r] == two.ringGain[r],
+                  "halo ring %d %.0f px out: 3 px or less past the one inside, unchanged up to 2.5 m (the leader's own view)", r, own.ring[r]);
+            CHECK(far.ring[r] - (r ? far.ring[r - 1] : 0) <= 4.5f && far.ring[r] == five.ring[r] && far.ringGain[r] > own.ringGain[r],
+                  "halo ring %d from 5 m: %.1f px out, 4.5 px or less past the one inside, brighter (%.2f)", r, far.ring[r], far.ringGain[r]);
+        }
+        for (const LegGlow& g : {own, far})
+            CHECK(g.ringGain[0] > g.ringGain[1] && g.ringGain[1] > g.ringGain[2] && g.ringGain[2] > g.ringGain[3] && g.ringGain[3] <= 0.15f,
+                  "the halo fades out to its edge (outer ring %.2f)", g.ringGain[3]);
+        float ringJump = 0;
+        for (float d = 0.2f; d < 40.0f; d += 0.1f) ringJump = (std::max)(ringJump, LeaderGlow(d).ring[3] - LeaderGlow(d - 0.1f).ring[3]);
+        CHECK(ringJump < 0.3f, "the halo widens smoothly with distance (largest step %.2f px per 0.1 m)", ringJump);
     }
     // A full gate (run 1224-091931: a, c, b 1.15 m apart, P1 #7): distance alone gave the middle seat a rider
     // 1.15 m on each side, and the edge seat's 1.3 m light fit both neighbours inside 1.5 m, so the leader

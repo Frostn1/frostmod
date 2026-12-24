@@ -1396,13 +1396,19 @@ template <class Draw> void Glow(Face& f, Draw draw) {
 // is drawn. Each draw's place in the camera's space is kept; at the swap they are matched to the
 // riders (animate::MatchLights), and the next frame's draws take the verdict of the light drawn
 // nearest them. A light lit on no bike draws its unlit copy (g_offs) instead.
-struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // area: the viewport's, to tell the main view from shadow maps
+struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // area: the viewport's, to tell the main view from shadow maps   // area: the viewport's, to tell the main view from shadow maps
 std::vector<Sight> g_sights, g_lastSights;   // this frame's leader lights as drawn; last frame's, judged
 bool g_leaderGate = false;                    // the draws are hooked: lights are switched bike by bike
 
 bool LeaderLit(const Face& f) {
-    float mv[16];
+    float mv[16], pr[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    glGetFloatv(GL_PROJECTION_MATRIX, pr);
+    // The matcher works in the usual GL eye space: x right, y up, looking down -z. This game's projection
+    // carries a z flip (its eye space looks down +z, see dyncam's WorldProjection): taken raw, ahead read as
+    // behind and every side swapped, so the middle of a gate row lit its other neighbour (run 1224-095703).
+    const float sx = pr[0] < 0 ? -1.0f : 1.0f, sz = pr[11] > 0 ? -1.0f : 1.0f;
+    for (int c = 0; c < 4; ++c) mv[c * 4] *= sx, mv[c * 4 + 2] *= sz;   // rows 0 and 2 of every column
     const animate::V3 e{mv[12], mv[13], mv[14]};
     bool lit = false;
     float best = 1e9f;
@@ -1687,9 +1693,9 @@ void Frame() {
             std::string seen;
             for (const Sight& s : g_sights) {
                 if (s.area != area) continue;
-                char b[96];
-                sprintf_s(b, " %s%s(%.1f m)", s.num >= 0 ? ("#" + std::to_string(s.num)).c_str() : "?", s.lit ? " LIT" : " off",
-                          animate::Dist(s.eye, animate::V3{}));
+                char b[200];
+                sprintf_s(b, " %s%s(%.1f m)[%.2f %.2f %.2f]", s.num >= 0 ? ("#" + std::to_string(s.num)).c_str() : "?", s.lit ? " LIT" : " off",
+                          animate::Dist(s.eye, animate::V3{}), s.eye.x, s.eye.y, s.eye.z);   // where on screen: x right, y up, -z ahead
                 seen += b;
             }
             int how;

@@ -2707,17 +2707,6 @@ __declspec(dllexport) void RaceRemoveEntry(void* data, int size) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_who.remove(num);
     g_race.me = g_who.me;
-    // the yaw's sense, checked against the way we ride (degrees from north: facing +X is 90)
-    static animate::V3 from;
-    static uint64_t nextYaw = 0;
-    if (const animate::Race::Pos* p = g_race.pos(g_race.me)) {
-        const float dx = p->at.x - from.x, dz = p->at.z - from.z;
-        if (dx * dx + dz * dz > 4.0f) {
-            if (GetTickCount64() >= nextYaw && dx * dx + dz * dz < 400.0f)
-                nextYaw = GetTickCount64() + 10000, Log("leader: our yaw %.0f (telemetry %.0f), riding towards %.0f", p->yaw, g_meYaw, std::atan2(dx, dz) * 57.29578f);
-            from = p->at;
-        }
-    }
 }
 __declspec(dllexport) void RaceSession(void* data, int size) {
     if (!data || size < 8) return;
@@ -2768,6 +2757,17 @@ __declspec(dllexport) void RaceTrackPosition(int count, void* array, int elemSiz
         Log("leader: we are #%d (held %.0f m within %.2f m of our position)", g_who.me, g_who.held, at ? animate::Dist(*at, g_mePos) : -1.0f);
     }
     g_race.me = g_who.me;
+    // the yaw's sense, checked against the way we ride (degrees from north: facing +X is 90)
+    static animate::V3 from;
+    static uint64_t nextYaw = 0;
+    if (const animate::Race::Pos* p = g_race.pos(g_race.me)) {
+        const float dx = p->at.x - from.x, dz = p->at.z - from.z;
+        if (dx * dx + dz * dz > 4.0f) {
+            if (GetTickCount64() >= nextYaw && dx * dx + dz * dz < 400.0f)
+                nextYaw = GetTickCount64() + 10000, Log("leader: our yaw %.0f (telemetry %.0f), riding towards %.0f", p->yaw, g_meYaw, std::atan2(dx, dz) * 57.29578f);
+            from = p->at;
+        }
+    }
 }
 
 __declspec(dllexport) void RunInit(void*, int) {

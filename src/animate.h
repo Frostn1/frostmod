@@ -1105,11 +1105,30 @@ inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, f
         return who;
     }
     if (first > nearMax) return who;
-    if (me) {   // riding: is the anchor light ours? It is, unless another rider fits the other lights better
+    if (me) {   // riding
         MatchAround(eye, a, r, r.me, who, &err);
         bool others = false;
         for (size_t k = 0; k < eye.size(); ++k) others |= Dist(eye[k], eye[a]) >= 0.3f;
-        if (!others) return who;   // only our light in view
+        if (!others || first < 1.0f) return who;   // only our light in view, or ours under 1 m: the onboard camera
+        // A chase or follow camera: a rider beside us can be nearer the camera than our own light. Ours is
+        // the light within reach under which the other lights find the most riders; a tie names no one.
+        int bestN = 0, ties = 0;
+        float bestErr = 1e9f;
+        std::vector<int> w, bestWho;
+        for (size_t k = 0; k < eye.size(); ++k) {
+            bool again = Dist(eye[k], V3{}) > nearMax;
+            for (size_t j = 0; j < k && !again; ++j) again = Dist(eye[j], eye[k]) < 0.3f;   // the same light, another pass
+            if (again) continue;
+            const int n = MatchAround(eye, k, r, r.me, w, &err);
+            if (n == 0) continue;
+            if (n > bestN || (n == bestN && err < bestErr - 0.5f)) bestN = n, bestErr = err, bestWho = w, ties = 0;
+            else if (n == bestN && std::fabs(err - bestErr) <= 0.5f) ++ties;
+        }
+        if (bestN > 0) return ties ? std::vector<int>(eye.size(), -1) : bestWho;
+        int inReach = 0;   // no other light fits round any: ours is the one light within reach, if there is one
+        for (size_t k = 0; k < eye.size(); ++k) inReach += Dist(eye[k], V3{}) <= nearMax && Dist(eye[k], eye[a]) >= 0.3f;
+        if (inReach) who.assign(eye.size(), -1);
+        return who;
     }
     int bestN = 0, bestRider = -1, ties = 0;
     float bestErr = 1e9f;

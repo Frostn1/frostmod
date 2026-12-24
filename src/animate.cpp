@@ -1629,13 +1629,17 @@ void Frame() {
         g_topKmh = (std::max)(g_topKmh, double(g_tele.speed) * 3.6);
     }
     const uint64_t now = GetTickCount64();
-    animate::Race race;
+    static animate::Race race;   // kept: copying into it reuses its room, no allocation per frame
+    bool onTrack;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         race = g_race;
+        onTrack = g_mePosOk;
         // our own rider left out of the game's position list (seen on mxbserver): we know where we are
         if (race.me >= 0 && !race.at(race.me) && g_mePosOk) race.where.push_back({race.me, g_mePos, -1});
     }
+    bool leaders = false;
+    for (const Face& f : g_faces) leaders |= f.leader;
     {   // the leader lights drawn this frame: whose bike each is on, and so whether the next frame lights it
         // only the draws into the main view (the largest viewport): a shadow map's matrices are not the camera's
         int area = 0;
@@ -1645,13 +1649,17 @@ void Frame() {
         for (size_t k = 0; k < g_sights.size(); ++k)
             if (g_sights[k].area == area) eye.push_back(g_sights[k].eye), at.push_back(k);
         static uint64_t onboardAt = 0;   // our own band last seen under 1 m: the onboard camera
+        // off the track (the pits, spectating) none of the bikes drawn is ours, whatever our entry says
+        const int me = race.me;
+        if (!onTrack) race.me = -1;
         const std::vector<int> who = animate::MatchLights(eye, race, 7.0f, onboardAt && now - onboardAt < 10000);
+        race.me = me;
         for (size_t j = 0; j < eye.size(); ++j)
             if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboardAt = now;
         const int lead = race.leader();
         for (size_t j = 0; j < at.size(); ++j) g_sights[at[j]].num = who[j], g_sights[at[j]].lit = lead >= 0 && who[j] == lead;
         static uint64_t nextLog = 0;
-        if (now >= nextLog && (!g_sights.empty() || animate::IsRace(race.session))) {
+        if (now >= nextLog && (!g_sights.empty() || (leaders && animate::IsRace(race.session)))) {
             nextLog = now + 2000;
             std::string seen;
             for (const Sight& s : g_sights) {
@@ -2734,7 +2742,11 @@ __declspec(dllexport) void RunInit(void*, int) {
 }
 __declspec(dllexport) void RunStart() { g_running.store(true); }
 __declspec(dllexport) void RunStop() { g_running.store(false); }
-__declspec(dllexport) void RunDeinit() { g_running.store(false); }
+__declspec(dllexport) void RunDeinit() {
+    g_running.store(false);
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_mePosOk = false;   // off the track: our last position is no bike's any more
+}
 
 __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float pos) {
     if (!data || size < (int)sizeof(sdk::VehicleDataPrefix)) return;

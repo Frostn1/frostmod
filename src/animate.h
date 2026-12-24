@@ -922,7 +922,8 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int un
 /// A leader band's glow `dist` metres from the camera.
 ///  - Three shells: the band swollen along its normals by `shell` metres, at `gain`. Past 2.5 m they grow with
 ///    the distance, up to 4 times at 10 m.
-///  - A halo: 8 copies round each of 4 rings, `ring` screen pixels out (at 1080 lines), at `ringGain`. The rings
+///  - A halo: 8 copies round each of 4 rings, `ring` screen pixels out (at 1080 lines), at `ringGain`, fading to
+///    almost nothing at the outer ring, each ring read from a blurrier mip, so the edge is soft. The rings
 ///    are 3 px apart, less than the band is tall on screen at any distance it is seen from (11 px at 10 m), so
 ///    the copies overlap into one soft patch. The halo other glowing parts get puts its copies a fixed 1-16 cm
 ///    apart: on a thin band that tore into loose green pieces (70 px apart in the leader's own view at 0.7 m,
@@ -930,7 +931,7 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int un
 struct LegGlow { float shell[3], gain[3], ring[4], ringGain[4]; };
 inline LegGlow LeaderGlow(float dist) {
     const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 4.0f);
-    return {{0.008f * grow, 0.02f * grow, 0.04f * grow}, {0.9f, 0.55f, 0.3f}, {3, 6, 9, 12}, {0.6f, 0.45f, 0.32f, 0.2f}};
+    return {{0.008f * grow, 0.02f * grow, 0.04f * grow}, {0.9f, 0.55f, 0.3f}, {3, 6, 9, 12}, {0.6f, 0.4f, 0.22f, 0.08f}};
 }
 
 inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)

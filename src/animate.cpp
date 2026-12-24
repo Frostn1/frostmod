@@ -1358,8 +1358,8 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         GLint vp[4] = {};
         glGetIntegerv(GL_VIEWPORT, vp);
         const float px = vp[2] > 0 ? 2.0f / vp[2] * (vp[3] / 1080.0f) : 0;   // one pixel at 1080 lines, in clip units across
-        g_glow.uniform1f(g_glow.lod, 2.0f);
         for (int r = 0; r < 4; ++r) {
+            g_glow.uniform1f(g_glow.lod, 2.0f + 0.5f * r);   // blurrier outwards: a soft edge, not blocks
             g_glow.uniform1f(g_glow.gain, leg.ringGain[r]);
             for (int k = 0; k < 8; ++k) {
                 const float a = k * 0.785398f + r * 0.392699f;

@@ -622,6 +622,8 @@ int main() {
         CHECK(jump < 0.002f, "the glow grows smoothly with distance (largest step %.4f m per 0.1 m)", jump);
         for (int r = 0; r < 4; ++r)
             CHECK(own.ring[r] - (r ? own.ring[r - 1] : 0) <= 3.0f && own.ring[r] == far.ring[r], "halo ring %d %.0f px out: 3 px or less past the one inside, the same at any distance", r, own.ring[r]);
+        CHECK(own.ringGain[0] > own.ringGain[1] && own.ringGain[1] > own.ringGain[2] && own.ringGain[2] > own.ringGain[3] && own.ringGain[3] <= 0.1f,
+              "the halo fades out to its edge (outer ring %.2f)", own.ringGain[3]);
     }
     // 3 to 6 riders, 4000 scenes each, onboard and chase (CrowdRun): onboard no light is ever named wrong;
     // a chase camera in a tight pack names under 6 % wrong and lights the wrong bike in under 2 % of the leader's frames.

@@ -37,9 +37,10 @@ inline std::string TrimLine(const std::string& s) {
 constexpr const char* kMadeShadow = "model.edf (made into a shadow mesh)";
 
 // files: the swap folder's file names, locked ones with their .mxbsecure. gfx: its gfx.cfg, or null when it has
-// none and the .pkz's is used, whose shadow is the stock bikes' model_shadow.edf.
+// none and the .pkz's is used, whose shadow is the stock bikes' model_shadow.edf. make: false once no shadow mesh
+// could be made from the swap's model.edf, for the stands that are left then (its own low model, else stock).
 inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::vector<std::string>& files,
-                                                                     const std::string* gfx) {
+                                                                     const std::string* gfx, bool make = true) {
     const auto has = [&](const std::string& name) {
         for (const std::string& f : files)
             if (SameName(f, name) || SameName(f, name + ".mxbsecure")) return true;
@@ -52,15 +53,18 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
         if (ground.empty() && EndsWithName(n, "_as.edf")) ground = n;
         if (SameName(f, "model.edf")) model = f;
     }
-    // No shadow mesh at all (many KTM swaps: model.edf + gfx.cfg only): the shadow is made from the swap's own
-    // model (kMadeShadow: ShadowMesh, written into its entry), so it has the swap's outline and every part on it.
-    // model.edf itself can't be read as one: its textured materials draw a smear on the ground and no shadow. A
-    // locked model stays locked: no shadow mesh is made from it, it casts the stock bike's. The ground shadow
-    // (ambientshadow) is a soft patch under the wheels: a missing one stays the stock bike's.
-    if (low.empty() && !model.empty()) low = kMadeShadow;
+    // A plain model.edf: the shadow is made from it (kMadeShadow: ShadowMesh, written into its entry under every
+    // name the shadow blocks ask for, shipped or not), so it has the swap's outline and every part drawn on it. A
+    // shipped *_s.edf often lacks parts added to the model only (handguards, a welded-on part: Tierra's Yamaha), and
+    // many swaps ship none (KTM swaps: model.edf + gfx.cfg only). model.edf itself can't be read as one: its
+    // textured materials draw a smear on the ground and no shadow. A locked model stays locked: no shadow mesh is
+    // made from it, its own low model is used, else the stock bike's. The ground shadow (ambientshadow) is a soft
+    // patch under the wheels: a missing one stays the stock bike's.
+    if (make && !model.empty()) low = kMadeShadow;
     std::vector<std::pair<std::string, std::string>> out;
     const auto stand = [&](const std::string& name, const std::string& own) {
-        if (own.empty() || name.empty() || name.find_first_of("\\/:") != std::string::npos || has(name)) return;
+        if (own.empty() || name.empty() || name.find_first_of("\\/:") != std::string::npos) return;
+        if (own == kMadeShadow ? SameName(name, "model.edf") : has(name)) return;   // never over the drawn model
         for (const auto& o : out)
             if (SameName(o.first, name)) return;
         out.push_back({name, own});
@@ -88,10 +92,52 @@ inline std::vector<std::pair<std::string, std::string>> ShadowStands(const std::
     return out;
 }
 
+// Where a model.edf's main object ends (its texture section starts), walking its blocks; 0 when it doesn't parse.
+// A model with no EXT table is that one object: steer, fsusp, rsusp are nodes in it (converter output).
+inline size_t MainObjectEnd(const std::string& edf) {
+    const size_t n = edf.size();
+    size_t at = 4 + 24;
+    const auto u32 = [&](size_t& p, uint32_t& v) {
+        if (p > n || n - p < 4) return false;
+        std::memcpy(&v, edf.data() + p, 4);
+        p += 4;
+        return true;
+    };
+    const auto skip = [&](size_t& p, uint64_t bytes) {
+        if (p > n || bytes > n - p) return false;
+        p += (size_t)bytes;
+        return true;
+    };
+    uint32_t mats, verts, tris, nodes;
+    if (!u32(at, mats) || !skip(at, (uint64_t)mats * 56) || !u32(at, verts) || !skip(at, (uint64_t)verts * 72) ||
+        !u32(at, tris) || !skip(at, (uint64_t)tris * 12) || !u32(at, nodes))
+        return 0;
+    for (uint32_t i = 0; i < nodes; i++) {   // name, flags, matrix, reserved, parent, children, groups, first vertex
+        uint32_t flags, kids, groups, pad, word;
+        if (!skip(at, 100) || !u32(at, flags) || !skip(at, 64 + 64 + 4) || !u32(at, kids) ||
+            !skip(at, (uint64_t)kids * 4) || !u32(at, groups) || !u32(at, pad))
+            return 0;
+        uint64_t nv = 0;
+        for (uint32_t g = 0; g < groups; g++) {
+            size_t vn = at + 16;
+            if (!skip(at, 24) || !u32(vn, word)) return 0;
+            nv += word;
+        }
+        if (!skip(at, 4)) return 0;
+        if (flags & 0x10000) {   // deforming: positions, normals, tangents per key, then the key params
+            uint32_t type, keys;
+            if (!u32(at, type) || type != 1 || !u32(at, keys) || !skip(at, 4 * ((uint64_t)keys * nv * 10 + keys))) return 0;
+        }
+        if (!skip(at, 24)) return 0;
+    }
+    return at + 4 <= n ? at : 0;   // the texture count follows
+}
+
 // A shadow mesh made from a model.edf: what a bike's own *_s.edf is. The main object and the objects the shadow
 // blocks name (steer, fsusp, rsusp, any other), with no textures and every material untextured; the lower-detail
 // copies (chassisb, steerc: chassis or a kept name, plus one letter) are left out. Geometry, nodes and bounds are the model's
-// bytes as they are. Empty when the file isn't a model.edf laid out as the game writes them (an EXT table).
+// bytes as they are. A model with no EXT table is one object, every part a node in it: that object, untextured.
+// Empty when the file doesn't parse as a model.edf.
 inline std::string ShadowMesh(const std::string& edf) {
     const auto u32 = [&](size_t at) {
         uint32_t v;
@@ -100,7 +146,20 @@ inline std::string ShadowMesh(const std::string& edf) {
     };
     const auto put = [](std::string& out, uint32_t v) { out.append((const char*)&v, 4); };
     const size_t n = edf.size();
-    if (n < 16 || edf.compare(0, 4, std::string("EDF\0", 4)) || edf.compare(n - 8, 4, std::string("EXT\0", 4))) return "";
+    if (n < 16 || edf.compare(0, 4, std::string("EDF\0", 4))) return "";
+    if (edf.compare(n - 8, 4, std::string("EXT\0", 4))) {   // one object, no EXT table
+        const size_t end = MainObjectEnd(edf);
+        if (!end) return "";
+        std::string out = edf.substr(0, end);
+        const uint32_t mats = u32(28);
+        for (uint32_t m = 0; m < mats; m++) {   // flags, ambient, diffuse, reserved, tex, overlay, companion
+            char* w = &out[32 + m * 56];
+            std::memset(w, 0, 4);
+            std::memset(w + 44, 0, 12);
+        }
+        put(out, 0);   // no textures
+        return out;
+    }
     const uint32_t tabSize = u32(n - 4);
     if (tabSize < 16 || tabSize > n - 4) return "";
     const size_t tab = n - tabSize;

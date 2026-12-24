@@ -12,7 +12,7 @@
 //     entry's index instead of the real bike's. Files read during that build that name the real bike's folder
 //     (a stock .hrc names bikes\<bike>\model.edf) come from the swap when it has them (OwnScope). The vehicle record's bike folder (+0x30), which physics
 //     and the server read, is never written. A shadow mesh the game asks for by a name the swap lacks is the
-//     swap's own low model, not the real bike's (Stands); one that ships none gets one made from its model.edf (MakeShadows).
+//     swap's own low model, not the real bike's (Stands); a plain model.edf gets one made from it (MakeShadows).
 // A locked file opens through the mxbsecure plugin's own hook; when it doesn't open (another account's
 // file) the bike stays stock (Opens).
 // 1.0.2 and older read swaps from <save>\My Bike Swap\ (the model may sit one or two folders down), named for the bike or mapped in mybikeswap.ini
@@ -154,14 +154,14 @@ bool HasModel(const std::string& dir) {
 // The swap's own shadow meshes, for the files the game's shadow blocks name and the swap lacks (ShadowStands in
 // src/mybikeswap_shadow.h). Without this the lacking name is read from the real bike's .pkz and the swap casts the
 // stock bike's shadow.
-std::vector<std::pair<std::string, std::string>> Stands(const std::string& dir) {
+std::vector<std::pair<std::string, std::string>> Stands(const std::string& dir, bool make = true) {
     FILE* f = nullptr;
-    if (fopen_s(&f, (dir + "\\gfx.cfg").c_str(), "rb") || !f) return mybikeswap::ShadowStands(List(dir, false), nullptr);
+    if (fopen_s(&f, (dir + "\\gfx.cfg").c_str(), "rb") || !f) return mybikeswap::ShadowStands(List(dir, false), nullptr, make);
     std::string gfx;
     char buf[4096];
     for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) gfx.append(buf, n);
     fclose(f);
-    return mybikeswap::ShadowStands(List(dir, false), &gfx);
+    return mybikeswap::ShadowStands(List(dir, false), &gfx, make);
 }
 
 // The folder of a swap that holds its model: the folder itself, or the one folder inside it that does, two levels
@@ -179,30 +179,50 @@ std::string ModelDir(const std::string& dir, int depth = 2) {
     return hit;
 }
 
-// A swap with no shadow mesh: the one its gfx.cfg asks for is made from its model.edf and written into its entry
-// (ShadowMesh), where the game reads it first. One that can't be made leaves the stock bike's shadow.
+// The shadow meshes the gfx.cfg asks for are made from the swap's model.edf and written into its entry (ShadowMesh),
+// where the game reads them first. When none can be made the swap's own low model stands in, else the stock bike's
+// is cast. One line in the log says which and why.
 void MakeShadows(Swap& s, const std::string& dir) {
-    std::string mesh;
-    bool read = false;
-    for (auto it = s.stands.begin(); it != s.stands.end();) {
-        if (it->second != mybikeswap::kMadeShadow) { ++it; continue; }
-        if (!read) {
-            read = true;
-            FILE* f = nullptr;
-            if (!fopen_s(&f, (s.src + "\\model.edf").c_str(), "rb") && f) {
-                std::string edf;
-                char buf[1 << 16];
-                for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) edf.append(buf, n);
-                fclose(f);
-                mesh = mybikeswap::ShadowMesh(edf);
-            }
+    std::vector<std::string> names;
+    for (const auto& st : s.stands) if (st.second == mybikeswap::kMadeShadow) names.push_back(st.first);
+    std::string why = s.locked.empty() ? "" : "its model is locked, so no shadow mesh is made from it";
+    if (!names.empty()) {
+        std::string edf, mesh;
+        FILE* f = nullptr;
+        if (!fopen_s(&f, (s.src + "\\model.edf").c_str(), "rb") && f) {
+            _fseeki64(f, 0, SEEK_END);
+            const long long size = _ftelli64(f);
+            _fseeki64(f, 0, SEEK_SET);
+            if (size > 0) edf.resize((size_t)size);
+            const bool read = size > 0 && fread(&edf[0], 1, edf.size(), f) == edf.size();
+            fclose(f);
+            if (read) mesh = mybikeswap::ShadowMesh(edf);
+            why = !read ? "its model.edf could not be read" : mesh.empty() ? "its model.edf is not laid out as a model.edf" : "";
+        } else {
+            why = "its model.edf could not be opened";
         }
-        if (!mesh.empty() && WriteText(dir + "\\" + it->first, mesh))
-            Log("%s: its shadow %s is made from the swap's model.edf (%zu KB)", s.bike.c_str(), it->first.c_str(), mesh.size() / 1024);
-        else
-            Log("%s: no shadow mesh could be made from its model.edf, it casts the stock bike's %s", s.bike.c_str(), it->first.c_str());
-        it = s.stands.erase(it);
+        std::string list;
+        bool wrote = !mesh.empty();
+        for (const std::string& n : names) {
+            wrote = wrote && WriteText(dir + "\\" + n, mesh);
+            list += (list.empty() ? "" : ", ") + n;
+        }
+        if (wrote) {
+            Log("%s: shadow made from the swap's model.edf (%zu MB, %zu KB made) as %s", s.bike.c_str(),
+                edf.size() >> 20, mesh.size() / 1024, list.c_str());
+            for (auto it = s.stands.begin(); it != s.stands.end();) it = it->second == mybikeswap::kMadeShadow ? s.stands.erase(it) : it + 1;
+            return;
+        }
+        if (why.empty()) why = "the made shadow mesh could not be written";
+        for (const std::string& n : names) Delete(dir + "\\" + n);
+        s.stands = Stands(s.src, false);
     }
+    const std::string reason = why.empty() ? "" : " (" + why + ")";
+    if (!s.stands.empty())
+        for (const auto& st : s.stands)
+            Log("%s: shadow %s is the swap's own %s%s", s.bike.c_str(), st.first.c_str(), st.second.c_str(), reason.c_str());
+    else
+        Log("%s: shadow is the swap's own files where it ships the names gfx.cfg asks for, else the stock bike's%s", s.bike.c_str(), reason.c_str());
 }
 
 // Only what the bike list needs to show the entry: .ini, .cfg, .geom and .engn. The cfg names 250xf.geom and
@@ -374,7 +394,6 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         w.entry = name;
         Log("%s: swap found in %s%s, ready as %s", bike.c_str(), w.src.c_str(), w.locked.empty() ? "" : " (locked file)", name);
         MakeShadows(w, dir);
-        for (const auto& st : w.stands) Log("%s: its shadow %s is the swap's %s", bike.c_str(), st.first.c_str(), st.second.c_str());
         g_swaps.push_back(w);
     }
     if (open) mz_zip_reader_end(&pkz);

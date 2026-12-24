@@ -50,11 +50,15 @@ FrostServer on any stock dedicated server.
   from the real bike's `.pkz`. That name now reads the swap's own file, on your bike only; other riders
   and the real bike are unchanged. The shadow-name rules are covered by a host test
   (`mybikeswap_shadow_test`).
-  A swap that ships no shadow mesh at all (`model.edf` and a `gfx.cfg` only, like many KTM swaps) now
-  gets one made from its own `model.edf` (no textures, untextured materials, no lower-detail copies) and
-  written into its bike-list entry, so the shadow has the swap's outline and every part on it instead of
-  the stock bike's `model_shadow.edf`. A locked `model.edf` is never made into one: that swap keeps the
-  stock shadow.
+  A swap with a plain `model.edf` now casts a shadow mesh made from that model (no textures, untextured
+  materials, no lower-detail copies), written into its bike-list entry under every name its `gfx.cfg`
+  shadow blocks ask for. So the shadow has the swap's outline and every part on it, also when the swap
+  ships no shadow mesh at all (`model.edf` and a `gfx.cfg` only, like many KTM swaps) and when its own
+  `model_s.edf` lacks parts added to the model only (handguards). Models with no EXT table (one object,
+  every part a node in it, as converters write them) are made into one too; before, such a swap silently
+  kept the stock shadow. When no mesh can be made, the swap's own low model is used, else the stock
+  bike's. A locked `model.edf` is never made into one. `mybikeswap.log` has one line per swap saying
+  which shadow it casts and why.
 - `frostserver.yaml` saved with a BOM (Notepad) or with an edited first line was replaced with
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.

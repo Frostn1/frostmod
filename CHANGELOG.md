@@ -44,7 +44,7 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
-- **My Bike Swap 1.0.5: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
+- **My Bike Swap 1.0.6: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
   bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read
   from the real bike's `.pkz`. That name now reads the swap's own file, on your bike only; other riders

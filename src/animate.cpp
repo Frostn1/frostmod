@@ -87,6 +87,7 @@ std::atomic<bool>   g_running{false};
 std::atomic<bool>   g_inEvent{false};    // between EventInit and EventDeinit
 animate::Race       g_race;              // RaceSession / RaceClassification / RaceTrackPosition
 animate::V3         g_mePos;             // our telemetry position, to find our own race number
+float g_meYaw = animate::Race::kNoYaw;   // our heading from the telemetry, degrees from north
 bool                g_mePosOk = false;
 animate::WhoAmI     g_who;               // our race number: by our name in the entries, else a held position match
 
@@ -1653,7 +1654,7 @@ void Frame() {
         race = g_race;
         onTrack = g_mePosOk;
         // our own rider left out of the game's position list (seen on mxbserver): we know where we are
-        if (race.me >= 0 && !race.at(race.me) && g_mePosOk) race.where.push_back({race.me, g_mePos, -1});
+        if (race.me >= 0 && !race.at(race.me) && g_mePosOk) race.where.push_back({race.me, g_mePos, -1, g_meYaw});
     }
     bool leaders = false;
     for (const Face& f : g_faces) leaders |= f.leader;
@@ -2709,7 +2710,7 @@ __declspec(dllexport) void RaceRemoveEntry(void* data, int size) {
         const float dx = p->at.x - from.x, dz = p->at.z - from.z;
         if (dx * dx + dz * dz > 4.0f) {
             if (GetTickCount64() >= nextYaw && dx * dx + dz * dz < 400.0f)
-                nextYaw = GetTickCount64() + 10000, Log("leader: our yaw %.0f, riding towards %.0f", p->yaw, std::atan2(dx, dz) * 57.29578f);
+                nextYaw = GetTickCount64() + 10000, Log("leader: our yaw %.0f (telemetry %.0f), riding towards %.0f", p->yaw, g_meYaw, std::atan2(dx, dz) * 57.29578f);
             from = p->at;
         }
     }
@@ -2786,6 +2787,11 @@ __declspec(dllexport) void RunTelemetry(void* data, int size, float time, float 
     QueryPerformanceCounter(&g_sampleAt);
     g_tele.rpm = d->m_iRPM, g_tele.gear = d->m_iGear, g_tele.speed = d->m_fSpeedometer;
     g_mePos = animate::V3{d->m_fPosX, d->m_fPosY, d->m_fPosZ}, g_mePosOk = true;
+    if (size >= 96) {   // m_aafRot at 60: forward is its third column (measured for pip3d); yaw in degrees from north
+        float rot[9];
+        std::memcpy(rot, (const char*)data + 60, sizeof(rot));
+        if (std::isfinite(rot[2]) && std::isfinite(rot[8]) && rot[2] * rot[2] + rot[8] * rot[8] > 0.01f) g_meYaw = std::atan2(rot[2], rot[8]) * 57.29578f;
+    }
 }
 
 __declspec(dllexport) void RunLap(void* data, int size) {

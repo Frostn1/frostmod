@@ -51,7 +51,7 @@ struct Crowd {
 // world is left-handed: facing +X (yaw 90) the bike at lower Z is on the right. Each band is 0.6 m ahead
 // of its bike's centre on its own heading; RaceTrackPosition lags by up to `lag` m along the heading.
 struct SimBike { int num; float x, z, yaw; };
-template <class Rnd> static void SimFrame(const std::vector<SimBike>& b, int me, float head, bool chase, float lag, const std::vector<int>& order, Rnd& rnd, Crowd& c) {
+template <class Rnd> static void SimFrame(const std::vector<SimBike>& b, int me, float head, bool chase, float lag, const std::vector<int>& order, Rnd& rnd, Crowd& c, bool ownHidden = false) {
     Race r;
     r.session = 6, r.me = me, r.order = order;
     const float d2r = 3.14159265f / 180;
@@ -72,6 +72,7 @@ template <class Rnd> static void SimFrame(const std::vector<SimBike>& b, int me,
         const float dx = band.x - cam.x, dy = band.y - cam.y, dz = band.z - cam.z;
         const float ahead = dx * fx + dz * fz, side = dx * fz - dz * fx;    // right of the view: (fz, -fx)
         const bool own = k.num == me && !chase;                              // our band is drawn whichever way we look
+        if (own && ownHidden) continue;                                      // ... unless our bike isn't drawn (seen on a gate)
         if (!own && (ahead < 0.3f || std::fabs(side) > ahead * 1.2f + 0.6f || ahead > 60.0f)) continue;   // out of the view
         if (!own && rnd() < 0.1f) continue;                                  // culled this frame
         eye.push_back({side, dy, -ahead});
@@ -111,7 +112,7 @@ static Crowd CrowdRun(int riders, bool chase, unsigned seed, int scenes) {
 }
 // A gate row: `riders` side by side 1.15 m apart, all facing +X, standing (RaceTrackPosition 0.1 m off at
 // most). Every seat is ours in turn, looking every way; the leader is `lead` (1-based seat).
-static Crowd GateRun(int riders, int lead, unsigned seed, int scenesPerSeat) {
+static Crowd GateRun(int riders, int lead, unsigned seed, int scenesPerSeat, bool hidden = false) {
     Crowd c;
     unsigned s = seed;
     auto rnd = [&] { s = s * 1664525u + 1013904223u; return float((s >> 8) & 0xFFFFFF) / float(0x1000000); };
@@ -121,7 +122,7 @@ static Crowd GateRun(int riders, int lead, unsigned seed, int scenesPerSeat) {
     order.push_back(lead);
     for (int i = 1; i <= riders; ++i) if (i != lead) order.push_back(i);
     for (int me = 1; me <= riders; ++me)
-        for (int n = 0; n < scenesPerSeat; ++n) SimFrame(b, me, n % 5 < 4 ? kHeads[n % 5] : 6.2832f * rnd(), false, 0.1f, order, rnd, c);
+        for (int n = 0; n < scenesPerSeat; ++n) SimFrame(b, me, n % 5 < 4 ? kHeads[n % 5] : 6.2832f * rnd(), false, 0.1f, order, rnd, c, hidden);
     return c;
 }
 
@@ -670,6 +671,18 @@ int main() {
             std::printf("gate %d riders, leader seat %d: %d lights, %d named, %d wrong, leader lit %d of %d, wrong bike lit %d\n", riders, lead, g.lights, g.named, g.wrong, g.leaderLit, g.leaderDrawn, g.wrongLit);
             CHECK(g.wrong == 0 && g.wrongLit == 0, "gate of %d, leader seat %d: no light named wrong (%d), no wrong bike lit (%d)", riders, lead, g.wrong, g.wrongLit);
             CHECK(g.leaderLit * 100 >= g.leaderDrawn * 98, "gate of %d, leader seat %d: the leader lit on every seat's screen (%d of %d)", riders, lead, g.leaderLit, g.leaderDrawn);
+        }
+    }
+    // The same gates with our own bike not drawn (seat a in run 1224-093627: camera low, no bike of its own):
+    // the turn is solved from the lights. Never a light named wrong. A view with one neighbour in it, 1.15 m
+    // off, fits the rider on either side with the view turned round, and stays dark: in a row of 3 that is
+    // about half the frames the leader is drawn in, so the check is 40 %.
+    for (const int riders : {3, 8, 20}) {
+        for (const int lead : {1, (riders + 1) / 2, riders}) {
+            const Crowd g = GateRun(riders, lead, 99u + riders * 3 + lead, riders <= 8 ? 200 : 40, true);
+            std::printf("gate %d riders, own bike hidden, leader seat %d: %d lights, %d named, %d wrong, leader lit %d of %d, wrong bike lit %d\n", riders, lead, g.lights, g.named, g.wrong, g.leaderLit, g.leaderDrawn, g.wrongLit);
+            CHECK(g.wrong == 0 && g.wrongLit == 0, "gate of %d, own bike hidden, leader seat %d: no light named wrong (%d), no wrong bike lit (%d)", riders, lead, g.wrong, g.wrongLit);
+            CHECK(g.leaderLit * 5 >= g.leaderDrawn * 2, "gate of %d, own bike hidden, leader seat %d: the leader lit in %d of %d", riders, lead, g.leaderLit, g.leaderDrawn);
         }
     }
     // 3 to 6 riders, 4000 scenes each, onboard and chase (CrowdRun): onboard no light is ever named wrong;

@@ -137,7 +137,8 @@ All bikes of one model share one texture, so the plugin switches each bike's lig
 it: it matches each drawn band to a rider. Onboard, a band under 1 m from the camera is yours, and every
 other band goes to the rider at that distance AND in that direction from you (your band shows which way
 your bike faces on screen, also with the head turned; the game gives every rider's heading), one band per
-rider, so a full gate row is told apart. With a chase camera, yours is the band the others fit round best,
+rider, so a full gate row is told apart. When your own bike isn't drawn, the way you face is worked out
+from the other bands; where that could be either way round, they stay dark. With a chase camera, yours is the band the others fit round best,
 and when you watch, the rider you follow is the anchor; there bands are matched by distance and by who is
 ahead on the track. That works from
 the onboard, chase and follow cameras, which ride with one bike. From a TV camera far from every bike,

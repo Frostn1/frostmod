@@ -75,7 +75,7 @@ endfunction()
 # Players see this binary as gi.dlo (the mxb-mods download) and MXB App's "Game integration":
 # its file properties say so too.
 set(FROSTMOD_RC_PRODUCT "Game integration")
-frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "Game integration for MX Bikes"
+frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "gi.dlo" "Game integration for MX Bikes"
                     "200 RCDATA \"${CMAKE_SOURCE_DIR}/src/font/coach.fnt\"\n")
 unset(FROSTMOD_RC_PRODUCT)
 frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod Fixes - crash guards only for MX Bikes")
@@ -637,6 +637,11 @@ endif()
 add_executable(unload_test tests/unload_test.cpp)
 target_compile_definitions(unload_test PRIVATE FROSTMOD_SRC="${CMAKE_SOURCE_DIR}/src")
 add_test(NAME unload COMMAND unload_test)
+
+# The Game Integration download: every guard in it, and the release that ships it. Reads sources.
+add_executable(gi_release_test tests/gi_release_test.cpp)
+target_compile_definitions(gi_release_test PRIVATE FROSTMOD_ROOT="${CMAKE_SOURCE_DIR}")
+add_test(NAME gi_release COMMAND gi_release_test)
 
 # --- live bike gfx.cfg test ----------------------------------------------------
 # The cfg parser, the key -> descriptor offsets, and the instruction bytes each offset was

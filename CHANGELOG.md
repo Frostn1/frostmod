@@ -44,6 +44,13 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **My Bike Swap 1.0.7: a sound mod plays on a swapped bike.** Since 1.0.3 the sound files in
+  `mods\bikes\<bike>\` (`sfx.cfg`, `.scl`, `.wav`) were hidden with the swap's look whenever a swap sat
+  in that folder, so a sound mod installed there gave every rider on that bike, the swap too, the
+  `.pkz`'s stock sound. Sound is no longer hidden: a swapped bike sounds as the bike it replaces does
+  without the plugin (its sound mod, else stock), and a swap that ships its own sound keeps it. Other
+  riders on that bike hear the sound mod too, as without the plugin; their look stays stock. Covered by
+  `mybikeswap_files_test`.
 - **My Bike Swap 1.0.6: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
   bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read

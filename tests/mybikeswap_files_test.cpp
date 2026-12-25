@@ -98,6 +98,29 @@ int main() {
 
     DeleteFileA((entry + "\\model.edf").c_str());
     RemoveDirectoryA(entry.c_str());
+
+    // A sound mod installed where sound mods go, mods\bikes\<bike>\, beside a swap there: the bike sounds as it does
+    // without the plugin, for every rider on it. Only the look falls back to the .pkz.
+    const std::string folder = g_root + "\\mods\\bikes\\" + kBike;
+    const char* const kSound[] = {"sfx.cfg", "engine.scl", "fc250_onidle.wav"};
+    const char* const kLook[] = {"model.edf", "gfx.cfg", "chassis.hrc", "paint.tga"};
+    CreateDirectoryA(folder.c_str(), nullptr);
+    WriteText(folder + ".pkz", "the stock bike");
+    for (const char* f : kSound) WriteText(folder + "\\" + f, f);
+    for (const char* f : kLook) WriteText(folder + "\\" + f, f);
+    CHECK(Start() && g_swaps[0].hide, "a swap in mods\\bikes hides that folder's look");
+    g_fopen = [](const char* p, const char* m) -> void* { FILE* f = nullptr; return fopen_s(&f, p, m) ? nullptr : f; };
+    for (const char* f : kSound) {
+        void* h = HkFopen((folder + "\\" + f).c_str(), "rb");
+        CHECK(h, "%s of a sound mod beside the swap opens", f);
+        if (h) fclose((FILE*)h);
+    }
+    for (const char* f : kLook) CHECK(!HkFopen((folder + "\\" + f).c_str(), "rb"), "%s stays the .pkz's", f);
+    for (const char* f : kSound) DeleteFileA((folder + "\\" + f).c_str());
+    for (const char* f : kLook) DeleteFileA((folder + "\\" + f).c_str());
+    DeleteFileA((folder + ".pkz").c_str());
+    RemoveDirectoryA(folder.c_str());
+    Remove(Entry());
     SetFileAttributesA(paint.c_str(), FILE_ATTRIBUTE_NORMAL);
     Remove(swap);
     DeleteFileA((g_root + "\\bikes.pkz").c_str());

@@ -3,8 +3,9 @@
 //
 // A swap is installed like any other: mods\bikes\<bike>\ with model.edf (or a locked model.edf.mxbsecure)
 // beside the bike's own <bike>.pkz. The game alone would draw it on every rider on that bike. Here:
-//   - the game's file opens are hooked, and that folder's look and sound files are hidden, so the game falls
-//     back to the .pkz: the real bike is stock for everyone (Hidden);
+//   - the game's file opens are hooked, and that folder's look files are hidden, so the game falls back to the
+//     .pkz: the real bike looks stock for everyone (Hidden). Its sound files are not: a sound mod installed there
+//     sounds as it does without this plugin, on the swap too;
 //   - each swap gets a bike-list entry mods\bikes\MyBikeSwap_<hash>: the game's own 250xf base files from
 //     bikes.pkz, nothing else. Any file it lacks is read from the swap's folder, then from the real bike's
 //     .pkz, which is what the game does with the folder itself (HkOpen, HkFopen);
@@ -521,13 +522,15 @@ const char* Under(const char* path, const std::string& folder) {
     return eat(g_bikes) && eat("\\") && eat(folder) && eat("\\") ? path : nullptr;
 }
 
-// A bike's look and sound, not its physics: what of a swap only its owner gets. Paints are files in a subfolder.
+// A bike's look, not its sound or physics: what of a swap only its owner gets. Paints are files in a subfolder.
+// Sound is not hidden: that folder is also where a sound mod goes (sfx.cfg, .scl, .wav), and hidden, every rider
+// on the bike got the .pkz's stock sound, the swap too (1.0.3-1.0.6).
 bool Hidden(const char* rel) {
     if (strpbrk(rel, "/\\")) return false;
     const char* dot = strrchr(rel, '.');
     if (!dot) return false;
-    for (const char* e : {".edf", ".hrc", ".tga", ".dds", ".bmp", ".png", ".jpg", ".shd", ".wav", ".scl"}) if (!_stricmp(dot, e)) return true;
-    return !_stricmp(rel, "gfx.cfg") || !_stricmp(rel, "sfx.cfg");
+    for (const char* e : {".edf", ".hrc", ".tga", ".dds", ".bmp", ".png", ".jpg", ".shd"}) if (!_stricmp(dot, e)) return true;
+    return !_stricmp(rel, "gfx.cfg");
 }
 
 // The swap whose entry the game is loading or building right now, on the thread doing it. A file read there

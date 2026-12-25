@@ -108,24 +108,24 @@ MXB App or an account. Download `FrostModFixes.zip`, then copy
 All guards are on by default. An optional `frostmod_fixes.cfg` beside the plugin
 can turn individual guards off with `key=0`. The keys are `mapguard`,
 `shockguard`, `bikelistguard`, `wakeguard`, `listboxguard`, `ptr64fix`,
-`riderinfoguard`, `mipmapguard`, `eventcfgguard`, `lookupguard`, `animguard`, `setupguard` and `nanrecover`. The trainer, tyre-fallback,
+`riderinfoguard`, `mipmapguard`, `eventcfgguard`, `lookupguard`, `animguard`, `setupguard`, `pathguard` and `nanrecover`. The trainer, tyre-fallback,
 GHS and terrain guards have no off key. `frostmod_fixes.log`, also beside the
 plugin, is rewritten each game start.
 
-Do not install it alongside full FrostMod. If `frostmod.dlo` is in the same
-plugins folder, or full FrostMod is already running in the game, FrostMod Fixes
+Do not install it alongside full FrostMod. If `frostmod.dlo` or `gi.dlo` is in the
+same plugins folder, or full FrostMod is already running in the game, FrostMod Fixes
 installs nothing and records the reason in its log. MXB App users already have
 the guards through full FrostMod and do not need this plugin.
 
-If `mxbfix.dlo` is in the same plugins folder, FrostMod Fixes reads MXBFix's
-`mxbfix.ini`. While the matching MXBFix fix is enabled, it leaves these five
-guards to MXBFix: mapguard (`gate-vertex-pointer`), terrain
-(`ground-nan-guard`), shockguard (`suspension-nan-guard`), GHS
-(`trainer-cleanup-reset`) and trainer (`trainer-series-lookup`). Every other
-FrostMod guard stays on. Set the matching MXBFix key to `0` to use FrostMod's
-guard instead.
+It can sit next to MXBFix (`mxbfix.dlo`). MXBFix's crash fixes are written for MX Bikes
+beta21e and switch themselves off on any other version, so on beta21f and beta21g every
+FrostMod guard stays on. On beta21e, FrostMod Fixes reads `mxbfix.ini` and leaves these
+four guards to MXBFix while its matching fix is on: mapguard (`gate-vertex-pointer`),
+terrain (`ground-nan-guard`), GHS (`trainer-cleanup-reset`) and trainer
+(`trainer-series-lookup`). Set the matching MXBFix key to `0` to use FrostMod's guard
+instead.
 
-In FrostMod 0.51.0 + 0.52.0 reports on the current game build, from 1,321
+In FrostMod 0.51.0 + 0.52.0 reports on beta21e, from 1,321
 reports by 523 riders between 2026-11-03 and 2026-11-15, these were the main
 crashes the guards address:
 

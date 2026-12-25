@@ -66,6 +66,13 @@ FrostServer on any stock dedicated server.
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.
 - The plugin no longer waits for the game's code on the game's thread.
+- **FrostMod Fixes next to MXBFix left crashes unfixed.** With `mxbfix.dlo` in the plugins folder,
+  FrostMod Fixes left five crashes to MXBFix. MXBFix's crash fixes are written for beta21e and stay
+  off on beta21f and beta21g, so there nobody fixed them. Its suspension fix isn't switched on in any
+  MXBFix release either, so the shock guard was off for nothing on beta21e too. FrostMod Fixes now
+  leaves a crash to MXBFix only on beta21e, and never the shock one.
+- FrostMod Fixes also stays off next to `gi.dlo`, as it does next to `frostmod.dlo`. When it
+  started first, both would have installed the same guards.
 - **Crash on servers loading a setup (`msvcr90.dll+0x36EDE` under `mxbikes.exe+0x5DD91`).**
   Loading a bike setup in some modes, the game builds the path of the series' setup file
   with the series index taken from the bike index's slot, never set on that path. When the

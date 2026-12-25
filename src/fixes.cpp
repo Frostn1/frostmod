@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
@@ -27,6 +28,7 @@ char g_plugin_dir[MAX_PATH] = {};
 
 struct OverlapState {
     bool mxbfix_present = false;
+    uint32_t game_build = 0;
     int values[fixesguard::kOverlaps.size()] = {};
 };
 OverlapState g_overlap;
@@ -127,13 +129,26 @@ bool FullMutexExists() {
 }
 
 fixesguard::StandDownDecision DoubleLoadDecision() {
-    char full_path[MAX_PATH] = {};
-    JoinPath(full_path, sizeof(full_path), g_plugin_dir, "frostmod.dlo");
-    const bool full_file = FileExists(full_path);
+    bool full_file = false;
+    bool full_module = GetModuleHandleA("frostmod.dll") != nullptr;
+    for (const char* name : fixesguard::kFullPluginFiles) {
+        char full_path[MAX_PATH] = {};
+        JoinPath(full_path, sizeof(full_path), g_plugin_dir, name);
+        full_file = full_file || FileExists(full_path);
+        full_module = full_module || GetModuleHandleA(name) != nullptr;
+    }
     const bool full_mutex = !full_file && FullMutexExists();
-    const bool full_module = GetModuleHandleA("frostmod.dll") != nullptr ||
-                             GetModuleHandleA("frostmod.dlo") != nullptr;
     return fixesguard::DecideDoubleLoad(full_file, full_mutex, full_module);
+}
+
+// The exe's link time, which is how MXBFix tells one game build from another.
+uint32_t GameBuild() {
+    const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleA(nullptr));
+    if (!base) return 0;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    return nt->Signature == IMAGE_NT_SIGNATURE ? nt->FileHeader.TimeDateStamp : 0;
 }
 
 void ReadMxbfixOverlap() {
@@ -141,6 +156,12 @@ void ReadMxbfixOverlap() {
     JoinPath(plugin, sizeof(plugin), g_plugin_dir, "mxbfix.dlo");
     g_overlap.mxbfix_present = FileExists(plugin);
     if (!g_overlap.mxbfix_present) return;
+
+    g_overlap.game_build = GameBuild();
+    if (!fixesguard::MxbfixRunsOn(g_overlap.game_build))
+        Log("[mxbfix] MXBFix is installed, but its crash fixes are for MX Bikes beta21e and stay "
+            "off on this game version (0x%08X), so FrostMod's own guards all stay on",
+            g_overlap.game_build);
 
     char ini[MAX_PATH] = {};
     JoinPath(ini, sizeof(ini), g_save_path, "mxbfix\\mxbfix.ini");
@@ -154,7 +175,9 @@ bool UseGuard(fixesguard::Guard guard) {
     const auto* overlap = fixesguard::FindOverlap(guard);
     if (!overlap || !g_overlap.mxbfix_present) return true;
     const size_t index = static_cast<size_t>(overlap - fixesguard::kOverlaps.data());
-    if (fixesguard::UseFrostModGuard(guard, true, g_overlap.values[index])) return true;
+    if (fixesguard::UseFrostModGuard(guard, true, g_overlap.values[index],
+                                     g_overlap.game_build))
+        return true;
     Log("[mxbfix] %s off: MXBFix's %s already fixes this crash (set %s=0 in mxbfix.ini "
         "to use FrostMod's instead)",
         overlap->guard_name, overlap->mxbfix_key, overlap->mxbfix_key);
@@ -193,7 +216,7 @@ DWORD WINAPI GuardWorker(void*) {
     guards::InstallTyreFallback();
     guards::InstallNanRecoverHook();
     if (UseGuard(fixesguard::Guard::Map)) guards::InstallMapGuard();
-    if (UseGuard(fixesguard::Guard::Shock)) guards::InstallShockGuard();
+    guards::InstallShockGuard();
     guards::InstallSessionGuards();
 
     while (!g_unloading.load()) {

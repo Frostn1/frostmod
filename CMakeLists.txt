@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.66.0")
+set(FROSTMOD_VERSION "0.66.1")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
@@ -460,6 +460,11 @@ add_test(NAME hotkey COMMAND hotkey_test)
 # The boxes the mouse hit-test reads are the ones both renderers draw.
 add_executable(menutabs_test tests/menutabs_test.cpp)
 add_test(NAME menutabs COMMAND menutabs_test)
+
+# --- the overlay font (src/fontbuild.h) -------------------------------------------
+# A GL error the game left pending must not cost the F8 menu its letters for the session.
+add_executable(fontbuild_test tests/fontbuild_test.cpp)
+add_test(NAME fontbuild COMMAND fontbuild_test)
 
 # --- riding vs paused, and Pip riding along (src/petride.h) ---------------------
 add_executable(petride_test tests/petride_test.cpp)

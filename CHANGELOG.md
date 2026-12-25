@@ -46,6 +46,7 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **0.66.1: the F8 menu has its text in the main menu again.** The game leaves a GL error pending there, which made the font build fail on most starts, so the menu showed empty boxes for the whole session.
 - **My Bike Swap 1.0.5: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
   bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read

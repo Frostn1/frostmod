@@ -86,6 +86,7 @@
 #include "hookutil.h"    // shared hook/scanner primitives used by both plugins
 #include "unload.h"       // Shutdown/unload: threads, hooks, patches, handlers - in that order
 #include "menutabs.h"     // the menu's pill row and rows: one layout for both renderers + the mouse
+#include "fontbuild.h"    // the overlay font: clear the GL error the game left, retry a failed build
 #include "hotkey.h"       // menukey=: the key that opens the FrostMod menu (F8 by default)
 #include "ridersync.h"    // content-addressed rider, helmet and boots model sync
 #include "shaderup.h"     // shaders=1: upgraded material shading in the game's own GLSL (off by default)
@@ -6109,9 +6110,10 @@ void SetStatus(const char* s, unsigned ms) {
 // GL bitmap font built from a GDI font via wglUseFontBitmaps. Needs a current GL
 // context, so we build it lazily on the first overlay draw. The glyphs are bitmaps in
 // device pixels - the projection below cannot scale them - so a size change rebuilds
-// the lists. g_fontPx is set before the attempt, so a failure isn't retried per frame.
+// the lists. When to build, and the GL error the game leaves pending: src/fontbuild.h.
 GLuint g_fontBase = 0;
-int    g_fontPx   = 0;            // pixel height the lists were built at (0 = none yet)
+namespace fontbuild = frostmod::fontbuild;
+static fontbuild::State g_font;   // size, tries and result of the last build
 // Advance width of each glyph, in device pixels, measured when the lists are built. Only
 // the per-character colouring in the announcement overlay needs them: the raster colour is
 // latched when the position is set, so a line in more than one colour has to position every
@@ -6120,22 +6122,37 @@ int    g_charW[256] = {0};
 
 void EnsureFont(HDC hdc, int px) {
     px = px < 10 ? 10 : (px > 64 ? 64 : px);
-    if (px == g_fontPx) return;
-    g_fontPx = px;
+    if (px == g_font.px && g_font.ready) return;
+    const uint64_t now = GetTickCount64();
+    if (!fontbuild::ShouldBuild(g_font, px, now)) return;
     if (g_fontBase) { glDeleteLists(g_fontBase, 256); g_fontBase = 0; }
     HFONT font = CreateFontA(-px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                              ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                              ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
-    if (!font) return;
-    HGDIOBJ old = SelectObject(hdc, font);
-    GLuint base = glGenLists(256);
-    if (base && wglUseFontBitmaps(hdc, 0, 256, base)) g_fontBase = base;
-    else if (base)                                    glDeleteLists(base, 256);
-    if (!GetCharWidth32A(hdc, 0, 255, g_charW))
-        for (int i = 0; i < 256; ++i) g_charW[i] = px / 2;   // a usable guess, not a failure
-    SelectObject(hdc, old);
-    DeleteObject(font);
-    Log("[overlay] font %dpx %s", px, g_fontBase ? "ready" : "unavailable (hint text hidden)");
+    GLuint base = 0;
+    if (font) {
+        HGDIOBJ old = SelectObject(hdc, font);
+        const bool ok = fontbuild::BuildLists([] { return (unsigned)glGetError(); }, [&] {
+            base = glGenLists(256);
+            return base && wglUseFontBitmaps(hdc, 0, 256, base);
+        });
+        if (ok)        g_fontBase = base;
+        else if (base) glDeleteLists(base, 256);
+        if (!GetCharWidth32A(hdc, 0, 255, g_charW))
+            for (int i = 0; i < 256; ++i) g_charW[i] = px / 2;   // a usable guess, not a failure
+        SelectObject(hdc, old);
+        DeleteObject(font);
+    }
+    const int tries = (g_font.px == px ? g_font.tries : 0) + 1;
+    switch (fontbuild::Record(g_font, px, g_fontBase != 0, now)) {
+        case fontbuild::Note::Ready:
+            Log(tries > 1 ? "[overlay] font %dpx ready (try %d)" : "[overlay] font %dpx ready", px, tries);
+            break;
+        case fontbuild::Note::GaveUp:
+            Log("[overlay] font %dpx unavailable after %d tries (hint text hidden)", px, tries);
+            break;
+        default: break;
+    }
 }
 
 void GlText(int x, int y, const char* s) {

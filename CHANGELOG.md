@@ -49,7 +49,13 @@ FrostServer on any stock dedicated server.
   in that folder, so a sound mod installed there gave every rider on that bike, the swap too, the
   `.pkz`'s stock sound. Sound is no longer hidden: a swapped bike sounds as the bike it replaces does
   without the plugin (its sound mod, else stock), and a swap that ships its own sound keeps it. Other
-  riders on that bike hear the sound mod too, as without the plugin; their look stays stock. Covered by
+  riders on that bike hear the sound mod too, as without the plugin; their look stays stock.
+  Your swapped bike is never silent and never a mix of two sounds: its engine sound is the swap's own when
+  every file its `sfx.cfg` and `.scl` name opens and plays, else the replaced bike's sound mod when all of
+  its files do, else the stock sound. The game plays only plain 8 or 16-bit PCM wavs: a 24-bit, 32-bit
+  float or WAVE_FORMAT_EXTENSIBLE wav (which many editors write even for 16 bits) is silent in the game,
+  with or without the plugin, so a set with one is passed over. `mybikeswap.log` says per bike which
+  sound was picked, from which folder, and each file that could not be used and why. Covered by
   `mybikeswap_files_test`.
 - **My Bike Swap 1.0.6: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock

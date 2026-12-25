@@ -14,6 +14,9 @@
 //     (a stock .hrc names bikes\<bike>\model.edf) come from the swap when it has them (OwnScope). The vehicle record's bike folder (+0x30), which physics
 //     and the server read, is never written. A shadow mesh the game asks for by a name the swap lacks is the
 //     swap's own low model, not the real bike's (Stands); a plain model.edf gets one made from it (MakeShadows).
+//   - the own swapped bike's engine sound is one whole set, never a mix of two: the swap's own when every file it
+//     needs opens, else the real bike's as the game reads it (its sound mod, else stock), else the .pkz's stock
+//     set when that sound mod lacks a file (SoundSet).
 // A locked file opens through the mxbsecure plugin's own hook; when it doesn't open (another account's
 // file) the bike stays stock (Opens).
 // 1.0.2 and older read swaps from <save>\My Bike Swap\ (the model may sit one or two folders down), named for the bike or mapped in mybikeswap.ini
@@ -38,6 +41,7 @@
 #include "miniz.h"
 #include "mybikeswap_licence.h"
 #include "mybikeswap_shadow.h"
+#include "mybikeswap_sound.h"
 #include "offsets.h"
 
 namespace {
@@ -51,6 +55,11 @@ constexpr const char* kPrefix = "MyBikeSwap_";
 constexpr const char* kMarker = "mybikeswap.txt";
 constexpr const char* kBase = "bikes/250xf/";   // stock base files: every install has bikes.pkz
 
+// Where the own swapped bike's sound comes from (SoundSet): the swap's own complete set, the bike's folder in mods\bikes
+// as the game reads it for the real bike (its sound mod, else stock), or the .pkz's stock set when that folder's
+// sound mod lacks files.
+enum Sound { kOwnSound, kBikeSound, kStockSound };
+
 // src: the swap's own folder. installed: it is in mods\bikes. hide: mods\bikes\<bike> has loose files to hide.
 // stands: shadow meshes the game asks for that the swap doesn't ship, and its own file read in their place (Stands).
 struct Swap {
@@ -58,6 +67,7 @@ struct Swap {
     bool installed, hide;
     std::vector<std::string> paints, locked;
     std::vector<std::pair<std::string, std::string>> stands;
+    Sound sound = kBikeSound;
 };
 
 uintptr_t g_base;
@@ -265,6 +275,62 @@ void MakeShadows(Swap& s, const std::string& dir) {
         Log("%s: shadow is the swap's own files where it ships the names gfx.cfg asks for, else the stock bike's%s", s.bike.c_str(), reason.c_str());
 }
 
+// Why a file of a sound set can't be used, or null: it doesn't open, or it is a wav the game plays as silence.
+const char* SoundFileProblem(const std::string& path) {
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "rb") || !f) return "did not open";
+    char head[4096];
+    const size_t n = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    return EndsWith(path, ".wav") ? mybikeswap::WavProblem(std::string(head, n)) : nullptr;
+}
+
+// The files a folder's sound set needs (mybikeswap::SfxFiles, SclFiles) that it can't use, each with why. has: it has
+// a sound set (an sfx.cfg).
+std::string SoundMissing(const std::string& dir, bool& has) {
+    std::string sfx, missing;
+    has = ReadText(dir + "\\sfx.cfg", sfx);
+    std::vector<std::string> files;
+    if (has)
+        for (const std::string& f : mybikeswap::SfxFiles(sfx)) {
+            files.push_back(f);
+            std::string scl;
+            if (EndsWith(f, ".scl") && ReadText(dir + "\\" + f, scl))
+                for (const std::string& w : mybikeswap::SclFiles(scl)) files.push_back(w);
+        }
+    for (size_t i = 0; i < files.size(); ++i) {
+        bool seen = false;
+        for (size_t j = 0; j < i; ++j) seen |= !_stricmp(files[i].c_str(), files[j].c_str());
+        if (const char* why = seen ? nullptr : SoundFileProblem(dir + "\\" + files[i]))
+            missing += (missing.empty() ? "" : ", ") + files[i] + " " + why;
+    }
+    return missing;
+}
+
+// The own swapped bike sounds like one whole set, never a mix: the swap's own when every file it needs opens, else
+// the bike's folder in mods\bikes as the game reads it without the plugin (its sound mod, else the .pkz's stock), else
+// the .pkz's stock set when that folder's sound mod lacks a file. One line in the log says which and why.
+void SoundSet(Swap& s) {
+    const std::string bike = g_bikes + "\\" + s.bike;
+    bool own = false, mod = false;
+    const std::string ownMissing = SoundMissing(s.src, own);
+    if (own && ownMissing.empty()) {
+        s.sound = kOwnSound;
+        return Log("%s: sound is the swap's own, from %s", s.bike.c_str(), s.src.c_str());
+    }
+    const bool same = !_stricmp(s.src.c_str(), bike.c_str());
+    const std::string modMissing = same ? ownMissing : SoundMissing(bike, mod);
+    if (same) mod = own, own = false;
+    std::string why = own ? " (the swap's own sound in " + s.src + " is not used: " + ownMissing + ")" : "";
+    if (mod && modMissing.empty()) {
+        s.sound = kBikeSound;
+        return Log("%s: sound is the sound mod in %s%s", s.bike.c_str(), bike.c_str(), why.c_str());
+    }
+    if (mod) why += " (the sound mod in " + bike + " is not used: " + modMissing + ")";
+    s.sound = mod ? kStockSound : kBikeSound;
+    Log("%s: sound is the stock bike's%s", s.bike.c_str(), why.c_str());
+}
+
 // Only what the bike list needs to show the entry: .ini, .cfg, .geom and .engn. The cfg names 250xf.geom and
 // 250xf.engn, so those keep their names as well as taking the folder's. An old-style swap's paints are linked
 // in, for the game to list; an installed one's are the real bike's already.
@@ -434,6 +500,7 @@ void Prepare(const std::string& save, const std::string& gameDir, const std::str
         w.entry = name;
         Log("%s: swap found in %s%s, ready as %s", bike.c_str(), w.src.c_str(), w.locked.empty() ? "" : " (locked file)", name);
         MakeShadows(w, dir);
+        SoundSet(w);
         g_swaps.push_back(w);
     }
     if (open) mz_zip_reader_end(&pkz);
@@ -569,9 +636,31 @@ std::string Source(const Swap& s, const char* rel) {
     return s.src + "\\" + (stand ? stand : rel);
 }
 
+// A file of a bike's sound set: sfx.cfg, an .scl or a .wav.
+bool IsSound(const char* rel) {
+    const char* name = (std::max)(strrchr(rel, '\\'), strrchr(rel, '/'));
+    name = name ? name + 1 : rel;
+    const char* dot = strrchr(name, '.');
+    return !_stricmp(name, "sfx.cfg") || (dot && (!_stricmp(dot, ".scl") || !_stricmp(dot, ".wav")));
+}
+
+// The swap whose own bike reads the .pkz's stock sound right now, on the thread doing it: the real bike's folder
+// holds a sound mod that lacks files (kStockSound), so its loose sound files are skipped.
+const Swap* volatile g_pkz;
+volatile DWORD g_pkzThread;
+
+struct PkzScope {
+    const Swap* prev;
+    DWORD prevThread;
+    explicit PkzScope(const Swap* s) : prev(g_pkz), prevThread(g_pkzThread) { g_pkzThread = GetCurrentThreadId(), g_pkz = s; }
+    ~PkzScope() { g_pkz = prev, g_pkzThread = prevThread; }
+};
+
 // The game's only way to a loose file: every reader ends at this jump to the CRT's fopen, the mxbsecure
 // plugin's hook being behind it.
 void* __cdecl HkFopen(const char* path, const char* mode) {
+    if (path && mode && *mode == 'r' && g_pkz && g_pkzThread == GetCurrentThreadId())
+        if (const char* rel = Under(path, g_pkz->bike); rel && IsSound(rel)) return nullptr;   // the .pkz's then
     if (path && mode && *mode == 'r' && g_own && g_ownThread == GetCurrentThreadId()) {
         const Swap& s = *g_own;
         const char* rel = Under(path, s.bike);
@@ -593,6 +682,8 @@ void* __cdecl HkFopen(const char* path, const char* mode) {
                 return nullptr;
             }
             if (const char* rel = Under(path, s.entry)) {
+                if (IsSound(rel) && s.sound != kOwnSound)   // HkOpen sends these to the real bike's folder
+                    return s.sound == kStockSound ? nullptr : g_fopen((g_bikes + "\\" + s.bike + "\\" + rel).c_str(), mode);
                 if (void* f = g_fopen(path, mode)) return f;
                 const std::string own = Source(s, rel);
                 void* f = g_fopen(own.c_str(), mode);
@@ -604,11 +695,16 @@ void* __cdecl HkFopen(const char* path, const char* mode) {
 }
 
 // The game's file open: the loose file, else the bike's .pkz. What neither the entry nor the swap has comes from
-// the real bike, as for any folder over a .pkz.
+// the real bike, as for any folder over a .pkz. The sound is one whole set (SoundSet): unless it is the swap's own,
+// every sound file comes from the real bike, loose or the .pkz's as the game reads it, or the .pkz's only.
 int __fastcall HkOpen(int* out, const char* path) {
     if (path)
         for (const Swap& s : g_swaps)
             if (const char* rel = Under(path, s.entry)) {
+                if (IsSound(rel) && s.sound != kOwnSound) {
+                    PkzScope pkz(s.sound == kStockSound ? &s : nullptr);
+                    return g_open(out, (g_bikes + "\\" + s.bike + "\\" + rel).c_str());
+                }
                 const std::string own = Source(s, rel);
                 if (Exists(path) || Exists(own) || Exists(own + ".mxbsecure")) break;
                 return g_open(out, (g_bikes + "\\" + s.bike + "\\" + rel).c_str());

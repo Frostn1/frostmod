@@ -26,6 +26,14 @@ static std::string Read(const std::string& path) {
     return s;
 }
 
+// A wav header with no samples: tag 1 is plain PCM, 3 float, 0xFFFE WAVE_FORMAT_EXTENSIBLE.
+static std::string Wav(int tag, int bits) {
+    const auto u16 = [](int v) { return std::string{(char)(v & 255), (char)(v >> 8 & 255)}; };
+    const auto u32 = [&](unsigned v) { return u16(v & 0xFFFF) + u16(v >> 16); };
+    return "RIFF" + u32(36) + "WAVE" + "LIST" + u32(4) + "INFO" + "fmt " + u32(16) + u16(tag) + u16(1) + u32(44100) +
+           u32(44100 * bits / 8) + u16(bits / 8) + u16(bits) + "data" + u32(0);
+}
+
 // The next game start: true when the KTM's swap is ready.
 static bool Start() {
     g_swaps.clear();
@@ -102,11 +110,26 @@ int main() {
     // A sound mod installed where sound mods go, mods\bikes\<bike>\, beside a swap there: the bike sounds as it does
     // without the plugin, for every rider on it. Only the look falls back to the .pkz.
     const std::string folder = g_root + "\\mods\\bikes\\" + kBike;
-    const char* const kSound[] = {"sfx.cfg", "engine.scl", "fc250_onidle.wav"};
+    const auto sfx = [](const char* tag) {
+        return std::string("; ") + tag + "\r\nengine\r\n{\r\n\tscl = engine.scl\r\n\tmax_rpm = 13600 ; 14000\r\n\tlimiter\r\n\t{\r\n"
+               "\t\twav = lim.wav\r\n\t}\r\n}\r\nstarter\r\n{\r\n\twav = elemotor_cranking_1.wav\r\n}\r\ntyres = tyres.cfg\r\n";
+    };
+    const std::string scl = "MaxValue = 13600\r\nLayer0\r\n{\r\n\tNumSamples = 1\r\n\tSample0\r\n\t{\r\n\t\tWav = a.wav\r\n\t}\r\n}\r\n";
+    const auto names = mybikeswap::SfxFiles(sfx("x"));
+    CHECK(names.size() == 2 && names[0] == "engine.scl" && names[1] == "lim.wav", "the engine's files, not the starter's or tyres'");
+    CHECK(mybikeswap::SclFiles(scl).size() == 1 && mybikeswap::SclFiles(scl)[0] == "a.wav", "the .scl's wavs");
+    const char* const kSound[] = {"sfx.cfg", "engine.scl", "a.wav", "lim.wav"};
     const char* const kLook[] = {"model.edf", "gfx.cfg", "chassis.hrc", "paint.tga"};
+    const auto set = [&](const std::string& dir, const char* tag) {
+        WriteText(dir + "\\sfx.cfg", sfx(tag)), WriteText(dir + "\\engine.scl", scl);
+        WriteText(dir + "\\a.wav", Wav(1, 16)), WriteText(dir + "\\lim.wav", Wav(1, 8));
+    };
+    CHECK(!mybikeswap::WavProblem(Wav(1, 16)) && !mybikeswap::WavProblem(Wav(1, 8)), "the game plays 8 and 16-bit PCM");
+    CHECK(mybikeswap::WavProblem(Wav(1, 24)) && mybikeswap::WavProblem(Wav(3, 32)) && mybikeswap::WavProblem(Wav(0xFFFE, 16)) &&
+              mybikeswap::WavProblem("RIFF....WAVE"), "and plays 24-bit, float and WAVE_FORMAT_EXTENSIBLE silent");
     CreateDirectoryA(folder.c_str(), nullptr);
     WriteText(folder + ".pkz", "the stock bike");
-    for (const char* f : kSound) WriteText(folder + "\\" + f, f);
+    set(folder, "mod");
     for (const char* f : kLook) WriteText(folder + "\\" + f, f);
     CHECK(Start() && g_swaps[0].hide, "a swap in mods\\bikes hides that folder's look");
     g_fopen = [](const char* p, const char* m) -> void* { FILE* f = nullptr; return fopen_s(&f, p, m) ? nullptr : f; };
@@ -116,6 +139,37 @@ int main() {
         if (h) fclose((FILE*)h);
     }
     for (const char* f : kLook) CHECK(!HkFopen((folder + "\\" + f).c_str(), "rb"), "%s stays the .pkz's", f);
+
+    // The own swapped bike's sound is one whole set: the swap's own, else the sound mod, else stock.
+    static std::string opened;
+    g_open = [](int* out, const char* path) -> int {   // the game's open: the loose file (through HkFopen), else the .pkz's
+        opened = path;
+        void* f = HkFopen(path, "rb");
+        *out = f ? 1 : 2;
+        if (f) fclose((FILE*)f);
+        return 0;
+    };
+    const auto sound = [&](const char* rel) {   // where the own bike's sound file comes from: "loose" or "pkz", and which path
+        int out = 0;
+        HkOpen(&out, (Entry() + "\\" + rel).c_str());
+        return std::string(out == 1 ? "loose " : "pkz ") + opened;
+    };
+    CHECK(Start() && g_swaps[0].sound == kBikeSound, "the swap ships no sound: the sound mod");
+    CHECK(sound("sfx.cfg") == "loose " + folder + "\\sfx.cfg" && sound("a.wav") == "loose " + folder + "\\a.wav", "read from the bike's folder");
+    WriteText(folder + "\\a.wav", Wav(1, 24));
+    CHECK(Start() && g_swaps[0].sound == kStockSound, "the sound mod has a 24-bit wav: stock, not silence");
+    WriteText(folder + "\\a.wav", Wav(0xFFFE, 16));
+    CHECK(Start() && g_swaps[0].sound == kStockSound, "or a WAVE_FORMAT_EXTENSIBLE one: stock");
+    DeleteFileA((folder + "\\a.wav").c_str());
+    CHECK(Start() && g_swaps[0].sound == kStockSound, "the sound mod lacks a wav: stock, not a mix");
+    CHECK(sound("sfx.cfg") == "pkz " + folder + "\\sfx.cfg" && sound("lim.wav") == "pkz " + folder + "\\lim.wav", "all of it the .pkz's");
+    set(swap, "own");
+    CHECK(Start() && g_swaps[0].sound == kOwnSound, "the swap ships its own whole sound: that one");
+    CHECK(sound("sfx.cfg") == "loose " + Entry() + "\\sfx.cfg" && sound("engine.scl") == "loose " + Entry() + "\\engine.scl", "read through its entry");
+    DeleteFileA((swap + "\\lim.wav").c_str());
+    set(folder, "mod");
+    CHECK(Start() && g_swaps[0].sound == kBikeSound, "the swap's own sound lacks a wav: the sound mod, not a mix");
+    for (const char* f : kSound) DeleteFileA((swap + "\\" + f).c_str());
     for (const char* f : kSound) DeleteFileA((folder + "\\" + f).c_str());
     for (const char* f : kLook) DeleteFileA((folder + "\\" + f).c_str());
     DeleteFileA((folder + ".pkz").c_str());

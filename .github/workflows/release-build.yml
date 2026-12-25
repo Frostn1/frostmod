@@ -294,7 +294,7 @@ jobs:
             "INSTALL"
             "  1. In Steam, right-click MX Bikes, then Manage, then Browse local files."
             "  2. Put gi.dlo in the plugins folder."
-            "  3. Start the game and press F8 for the menu."
+            "  3. Start the game and press F8 for the menu. On the track, press Esc first."
             ""
             "  If you use the MXB App, you already have it and don't need this file. With"
             "  both in the plugins folder, gi.dlo stays off and the app's copy runs."

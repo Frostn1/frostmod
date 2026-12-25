@@ -12247,11 +12247,12 @@ DWORD WINAPI Init(LPVOID) {
     // (created with docs on first run). The actual hook that feeds entries in is
     // wired once the server-list function is RE'd - see the SERVER FILTER block above.
     {
+        const char* rules = g_standalone ? frostmod::standalone::kFilterFileName : "frostmod_serverfilter.yaml";
         std::string cfg = g_logPath;
         if (size_t s = cfg.find_last_of("\\/"); s != std::string::npos)
-            cfg = cfg.substr(0, s + 1) + "frostmod_serverfilter.yaml";
+            cfg = cfg.substr(0, s + 1) + rules;
         else
-            cfg = "frostmod_serverfilter.yaml";
+            cfg = rules;
         frostmod::serverfilter::Init(cfg, &SfLog);
         // The app may attach before or after us, so the block exists from the moment we
         // load rather than from the moment someone asks for it.

@@ -28,7 +28,9 @@ FrostServer on any stock dedicated server.
   unless `filter=0`. What only MXB App reads (session block, Game SDK feed, command files,
   master list, protection log) stays off. Next to the app's `frostmod.dlo` it stands down and
   says so in the log, so the copy the app keeps current is the one that runs. MXB App's install
-  names and files are unchanged.
+  names and files are unchanged. Releases attach `gi.dlo` and `GameIntegration.zip` (the same
+  file with a README for players), its file properties name `gi.dlo`, and its filter rules are
+  `plugins\gi\serverfilter.yaml`.
 
 ### Changed
 - **The in-game menu (F8) has tabs.** A row of pills across the top (Mods, Bike, Overlay)

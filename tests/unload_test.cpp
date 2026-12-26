@@ -184,33 +184,31 @@ static void TestInventory() {
     // Hand-written code patches: the antifreeze displacement, the Aussie-mode spring sites, the tyre-fallback
     // spans (bike list and trainer), the map-guard calls and the shock-guard call. Each VirtualProtect is one of these (apply,
     // verify-revert, revert) - a new one is a new patch that needs a revert in TdRevertPatches.
-    CHECK(Count(fm, "VirtualProtect(") == 28,
-          "VirtualProtect is called %d times (28 known: antifreeze 6, aussie 3, tyre fallback 4, lookup guard 2, "
-          "trainer tyre fallback 4, wet grip 1, "
+    CHECK(Count(fm, "VirtualProtect(") == 27,
+          "VirtualProtect is called %d times (27 known: antifreeze 6, aussie 3, tyre fallback 4, lookup guard 2, "
+          "trainer tyre fallback 4, "
           "map guard 4, shock guard 4); a new code "
           "patch must be reverted in TdRevertPatches - then update this count", Count(fm, "VirtualProtect("));
     const std::string patches = Body(fm, "static void TdRevertPatches(");
     CHECK(Has(patches, "guards::RevertTyreFallback()"), "teardown reverts the tyre fallback span");
     CHECK(Has(patches, "AfRevert()"), "teardown reverts the antifreeze displacement");
     CHECK(Has(patches, "AuRevert()"), "teardown reverts the Aussie-mode spring sites");
-    CHECK(Has(patches, "WgSet(false"), "teardown takes the wet-grip jump out of the slip function");
     CHECK(Has(patches, "guards::RevertMapGuard()"), "teardown reverts the map-guard calls");
     CHECK(Has(patches, "guards::RevertShockGuard()"), "teardown reverts the shock-guard call");
 
     // Threads: each kept in a handle and stopped (and joined when it may block) first.
-    CHECK(Count(fm, "CreateThread(") == 7,
-          "CreateThread is called %d times (7 known: servermsg poll, physics profile, memdiag report, nvthread, "
-          "Init, model index, hang watchdog); a new "
+    CHECK(Count(fm, "CreateThread(") == 6,
+          "CreateThread is called %d times (6 known: servermsg poll, memdiag report, nvthread, Init, model "
+          "index, hang watchdog); a new "
           "thread must be stopped in TdStopThreads - then update this count", Count(fm, "CreateThread("));
     CHECK(Has(fm, "g_msgThread = CreateThread("), "servermsg thread kept in a handle");
-    CHECK(Has(fm, "g_physThread = CreateThread("), "physics profile thread kept in a handle");
     CHECK(Has(fm, "g_mdThread = CreateThread("), "memdiag thread kept in a handle");
     CHECK(Has(fm, "g_initThread = CreateThread("), "init thread kept in a handle");
     CHECK(Has(fm, "g_rsIndexThread = CreateThread("), "model index thread kept in a handle");
     CHECK(Has(fm, "g_hwThread = g_hwQuit ? CreateThread("), "hang watchdog kept in a handle");
     CHECK(Has(fm, "g_nvThread = CreateThread("), "nvthread worker kept in a handle");
     const std::string threads = Body(fm, "static void TdStopThreads(");
-    CHECK(Has(threads, "MsgFeedStop(") && Has(threads, "PhysStop(") && Has(threads, "MdStop(") && Has(threads, "HangWatchStop(") &&
+    CHECK(Has(threads, "MsgFeedStop(") && Has(threads, "MdStop(") && Has(threads, "HangWatchStop(") &&
           Has(threads, "g_rsIndexThread") && Has(threads, "g_initThread") && Has(threads, "g_nvThread"),
           "teardown stops every tracked thread");
     CHECK(Has(Body(fm, "static DWORD WINAPI MdThread("), "g_mdQuit"), "memdiag thread has a way out");

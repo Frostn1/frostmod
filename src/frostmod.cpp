@@ -54,9 +54,6 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "MinHook.h"
 #include "offsets.h"
 #include "antifreeze.h"
-#include "physprofile.h" // the physics profile a server declares, and proving we applied it
-#include "barhold.h"     // the bars no longer fall to full lock at walking pace
-#include "wetgrip.h"     // a wet track is slippery: wet ground, the line and puddles as grip
 #include "aussie.h"     // aussiemode=1: other riders' collision bodies on the Beta 20 spring
 #include "servermsg.h" // rider-visibility patch: the numbers and the arithmetic
 #include "trainer.h"
@@ -64,6 +61,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "masterlist.h"
 #include "serverfilter.h"
 #include "session.h"
+#include "standalone.h" // gi.dlo: the game integration on its own, without MXB App
 #include "sessionlog.h"
 #include "gamefeed.h"  // the Game SDK feed MXB App reads (raw plugin payloads)
 #include "changefree.h" // bike change: free the old own-vehicle record
@@ -91,6 +89,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "guards.h"      // shared crash-guard installers, hooks, state and periodic logs
 #include "hookutil.h"    // shared hook/scanner primitives used by both plugins
 #include "unload.h"       // Shutdown/unload: threads, hooks, patches, handlers - in that order
+#include "fontbuild.h"    // the overlay font: clear the GL error the game left, retry a failed build
 #include "hotkey.h"       // menukey=: the key that opens the FrostMod menu (F8 by default)
 #include "ridersync.h"    // content-addressed rider, helmet and boots model sync
 #include "shaderup.h"     // shaders=1: upgraded material shading in the game's own GLSL (off by default)
@@ -125,6 +124,12 @@ static bool ModuleIsSessionPlugin(HMODULE self) {
     name = name ? name + 1 : path;
     return _stricmp(name, frostmod::session::kSessionPluginFileName) == 0;
 }
+
+// gi.dlo with no MXB App beside it (standalone.h). Its files are plugins\gi\ and plugins\gi.ini,
+// and nothing only the app reads is written: no session block, Game SDK feed, command files,
+// master list or protection log.
+static bool g_standalone = false;
+static bool g_besideApp = false;   // gi.dlo beside MXB App's frostmod.dlo: the app's copy runs
 
 namespace { void Log(const char* fmt, ...); }
 
@@ -367,13 +372,19 @@ void InitLogPath(HMODULE self) {
         if (!g_sessionOnly && ReadBasePointer(p, based)) {
             sprintf_s(g_baseNote, "[init] frostmod.dir: FrostMod's files are in %s", based);
             strcpy_s(p, based);
+        } else if (g_standalone) {
+            // One folder of ours in plugins, as Animate keeps plugins\animate\.
+            strcat_s(p, frostmod::standalone::kFolderName);
+            CreateDirectoryA(p, nullptr);
+            strcat_s(p, "\\");
         }
         char cand[MAX_PATH];
         strcpy_s(cand, p);
         // Its own file: the session plugin's folder is the game's `plugins`, which is also
         // where a hand-installed `frostmod.dlo` logs, and two of us appending to one file
         // makes both halves harder to read at the moment someone needs them.
-        strcat_s(cand, g_sessionOnly ? "frostmod_session.log" : "frostmod.log");
+        strcat_s(cand, g_sessionOnly ? "frostmod_session.log"
+                       : g_standalone ? frostmod::standalone::kLogFileName : "frostmod.log");
         if (FILE* f = OpenLogShared(cand)) {
             fclose(f);
             if (g_logPath[0] && _stricmp(g_logPath, cand) != 0)
@@ -2144,7 +2155,7 @@ bool g_sbHideEnabled = true;
 static std::vector<frostmod::masterlist::Row> g_mlPass, g_mlLast;
 
 static void MasterListPublish() {
-    if (g_mlPass.empty() || g_mlPass == g_mlLast || !g_logPath[0]) return;
+    if (g_standalone || g_mlPass.empty() || g_mlPass == g_mlLast || !g_logPath[0]) return;
     std::string path = g_logPath;
     if (size_t s = path.find_last_of("\\/"); s != std::string::npos) path.resize(s + 1);
     else path.clear();
@@ -4726,7 +4737,7 @@ static void VehTearDown(int i) {
 // up here, because the file they are saved in is written a few lines from now.
 static std::atomic<bool> g_msgOn{true};        // a rider can mute a server's overlay
 static std::atomic<int>  g_msgAnchor{150};     // design px up from the bottom of the screen
-static std::atomic<int>  g_msgPort{0};         // FrostServer's API port; 0 = the server's game port
+static std::atomic<int>  g_msgPort{54210};     // FrostServer's API port; its own default
 // gfxwatch=1: re-apply the ridden bike's gfx.cfg when it is saved (LIVE BIKE GFX.CFG). Off by
 // default; F8 -> G toggles it and the choice is kept here.
 static std::atomic<bool> g_gfxWatch{false};
@@ -4798,16 +4809,31 @@ static void StartNvThread() {
     if (!g_nvThread) Log("[nvthread] could not start worker (error %lu) - skipped", GetLastError());
 }
 
+// The settings file: frostmod_radar.cfg next to the log, or gi.ini beside a standalone gi.dlo
+// (standalone.h). Settings saves write `write`; everything reads `fallback` until it exists.
+static frostmod::standalone::SettingsFiles SettingsFiles() {
+    std::string base = g_logPath, plugin;
+    base.resize(base.find_last_of('\\') == std::string::npos ? 0 : base.find_last_of('\\') + 1);
+    char self[MAX_PATH] = {0};
+    if (g_selfModule && GetModuleFileNameA(g_selfModule, self, sizeof(self))) {
+        plugin = self;
+        plugin.resize(plugin.find_last_of('\\') + 1);
+    }
+    return frostmod::standalone::Settings(g_standalone, plugin, base);
+}
 static void OverlaySettingsPath(char* out, size_t n) {
-    strncpy_s(out, n, g_logPath, _TRUNCATE);
-    char* slash = strrchr(out, '\\');
-    if (slash) slash[1] = 0; else out[0] = 0;
-    strncat_s(out, n, "frostmod_radar.cfg", _TRUNCATE);
+    const auto files = SettingsFiles();
+    const bool fresh = GetFileAttributesA(files.write.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                       GetFileAttributesA(files.fallback.c_str()) != INVALID_FILE_ATTRIBUTES;
+    strncpy_s(out, n, (fresh ? files.fallback : files.write).c_str(), _TRUNCATE);
 }
 
 // devmenu=1 in frostmod_radar.cfg shows the developer rows of the F8 menu (the
 // experimental rider rebuild). Off for players.
 static bool g_devMenu = false;
+// filter=0 in gi.ini: no server-browser filter. Standalone only; under MXB App (or frostmod.exe)
+// frostmod_filter.flag decides, as before.
+static bool g_filterOn = true;
 // memdiag=1 in frostmod_radar.cfg: the GL memory diagnostic (MEMDIAG section). Read early
 // by MdFlagSet() so the hooks go in before the game uploads anything; kept here so a save
 // of the overlay settings does not drop it.
@@ -4851,6 +4877,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     // MXB App writes Pip, texcompress=, nantrap= and aussiemode= while the game runs, and the game
     // only keeps those for this save: what the file says now wins over what was read at load, or
     // an F8 toggle would undo the app. F8 > P's own save (pipMoved) keeps where Pip was just put.
+    std::string notes;
     FILE* r = nullptr;
     if (!fopen_s(&r, p, "r") && r) {
         petride::Look look;
@@ -4860,7 +4887,8 @@ static void SaveOverlaySettings(bool pipMoved = false) {
         nantrap::Config nt;
         char line[128];
         while (fgets(line, sizeof(line), r)) {
-            if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
+            if (line[0] == ';' || line[0] == '#' || line[0] == '[') notes += line;   // gi.ini's own lines
+            else if (sscanf_s(line, "pet=%d", &v) == 1) { if (!pipMoved) corner = (int)petride::CornerFromCfg(v); }
             else if (sscanf_s(line, "petbike=%d", &v) == 1) bike = (int)pip3d::MountFromCfg(v);
             else if (pipMoved && (!strncmp(line, "petx=", 5) || !strncmp(line, "pety=", 5))) {}
             else if (petride::ParseLookLine(line, look)) {}
@@ -4872,7 +4900,9 @@ static void SaveOverlaySettings(bool pipMoved = false) {
         g_petCorner.store(corner); g_petBike.store(bike); g_petLook = look;
         g_texCompress.store(tc); g_auOn.store(au); g_ntCfg = nt;
     }
-    FILE* f = nullptr; if (fopen_s(&f, p, "w") || !f) return;
+    FILE* f = nullptr; if (fopen_s(&f, SettingsFiles().write.c_str(), "w") || !f) return;
+    fputs(notes.c_str(), f);
+    if (!g_filterOn) fputs("filter=0\n", f);
     fprintf(f, "uiscale=%d\nantifreeze=%d\nantifreezems=%d\n",
             g_uiPct.load(), g_afOn.load() ? 1 : 0, (int)(g_afLimit * 1000.0 + 0.5));
     fprintf(f, "servermsg=%d\nservermsgy=%d\nservermsgport=%d\n",
@@ -4914,6 +4944,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     if (!g_hwOn.load()) fprintf(f, "hangwatch=0\n");
     if (!guards::mipmapguard_on.load()) fprintf(f, "mipmapguard=0\n");
     if (!guards::eventcfgguard_on.load()) fprintf(f, "eventcfgguard=0\n");
+    if (!guards::pathguard_on.load()) fprintf(f, "pathguard=0\n");
     if (!guards::lookupguard_on.load()) fprintf(f, "lookupguard=0\n");
     if (!guards::animguard_on.load()) fprintf(f, "animguard=0\n");
     if (!guards::nanrecover_on.load()) fprintf(f, "nanrecover=0\n");
@@ -4934,6 +4965,7 @@ static void LoadOverlaySettings() {
     while (fgets(line, sizeof(line), f)) {
         if      (sscanf_s(line, "uiscale=%d",  &v) == 1 && v >= 50 && v <= 300) g_uiPct.store(v);
         else if (sscanf_s(line, "devmenu=%d",  &v) == 1) g_devMenu = (v != 0);
+        else if (sscanf_s(line, "filter=%d",   &v) == 1) g_filterOn = (v != 0);
         else if (dyncam::ParseCfgLine(line, g_camCfg)) {}
         else if (roost::ParseCfgLine(line, g_roostCfg)) {}
         else if (sscanf_s(line, "pet=%d", &v) == 1) g_petCorner.store((int)petride::CornerFromCfg(v));
@@ -4980,6 +5012,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "hangwatch=%d", &v) == 1) g_hwOn.store(v != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &v) == 1) guards::mipmapguard_on.store(v != 0);
         else if (sscanf_s(line, "eventcfgguard=%d", &v) == 1) guards::eventcfgguard_on.store(v != 0);
+        else if (sscanf_s(line, "pathguard=%d", &v) == 1) guards::pathguard_on.store(v != 0);
         else if (sscanf_s(line, "lookupguard=%d", &v) == 1) guards::lookupguard_on.store(v != 0);
         else if (sscanf_s(line, "animguard=%d", &v) == 1) guards::animguard_on.store(v != 0);
         // Only kept for the next save: whether the reset went in was decided at load.
@@ -5010,8 +5043,7 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "modelsync=%d", &v) == 1) g_rsOn.store(v == 1);
         // Clamped so a hand-edited file cannot park the stack off the top or bottom.
         else if (sscanf_s(line, "servermsgy=%d", &v) == 1 && v >= 40 && v <= 800) g_msgAnchor.store(v);
-        // 54210 is what FrostMod used to save for everyone, so it is not a choice the rider made.
-        else if (sscanf_s(line, "servermsgport=%d", &v) == 1 && v > 0 && v < 65536 && v != 54210) g_msgPort.store(v);
+        else if (sscanf_s(line, "servermsgport=%d", &v) == 1 && v > 0 && v < 65536) g_msgPort.store(v);
     }
     fclose(f);
     g_scrOn.store(g_scr.on);
@@ -6289,9 +6321,10 @@ void SetStatus(const char* s, unsigned ms) {
 // GL bitmap font built from a GDI font via wglUseFontBitmaps. Needs a current GL
 // context, so we build it lazily on the first overlay draw. The glyphs are bitmaps in
 // device pixels - the projection below cannot scale them - so a size change rebuilds
-// the lists. g_fontPx is set before the attempt, so a failure isn't retried per frame.
+// the lists. When to build, and the GL error the game leaves pending: src/fontbuild.h.
 GLuint g_fontBase = 0;
-int    g_fontPx   = 0;            // pixel height the lists were built at (0 = none yet)
+namespace fontbuild = frostmod::fontbuild;
+static fontbuild::State g_font;   // size, tries and result of the last build
 // Advance width of each glyph, in device pixels, measured when the lists are built. Only
 // the per-character colouring in the announcement overlay needs them: the raster colour is
 // latched when the position is set, so a line in more than one colour has to position every
@@ -6300,22 +6333,37 @@ int    g_charW[256] = {0};
 
 void EnsureFont(HDC hdc, int px) {
     px = px < 10 ? 10 : (px > 64 ? 64 : px);
-    if (px == g_fontPx) return;
-    g_fontPx = px;
+    if (px == g_font.px && g_font.ready) return;
+    const uint64_t now = GetTickCount64();
+    if (!fontbuild::ShouldBuild(g_font, px, now)) return;
     if (g_fontBase) { glDeleteLists(g_fontBase, 256); g_fontBase = 0; }
     HFONT font = CreateFontA(-px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                              ANSI_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                              ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Segoe UI");
-    if (!font) return;
-    HGDIOBJ old = SelectObject(hdc, font);
-    GLuint base = glGenLists(256);
-    if (base && wglUseFontBitmaps(hdc, 0, 256, base)) g_fontBase = base;
-    else if (base)                                    glDeleteLists(base, 256);
-    if (!GetCharWidth32A(hdc, 0, 255, g_charW))
-        for (int i = 0; i < 256; ++i) g_charW[i] = px / 2;   // a usable guess, not a failure
-    SelectObject(hdc, old);
-    DeleteObject(font);
-    Log("[overlay] font %dpx %s", px, g_fontBase ? "ready" : "unavailable (hint text hidden)");
+    GLuint base = 0;
+    if (font) {
+        HGDIOBJ old = SelectObject(hdc, font);
+        const bool ok = fontbuild::BuildLists([] { return (unsigned)glGetError(); }, [&] {
+            base = glGenLists(256);
+            return base && wglUseFontBitmaps(hdc, 0, 256, base);
+        });
+        if (ok)        g_fontBase = base;
+        else if (base) glDeleteLists(base, 256);
+        if (!GetCharWidth32A(hdc, 0, 255, g_charW))
+            for (int i = 0; i < 256; ++i) g_charW[i] = px / 2;   // a usable guess, not a failure
+        SelectObject(hdc, old);
+        DeleteObject(font);
+    }
+    const int tries = (g_font.px == px ? g_font.tries : 0) + 1;
+    switch (fontbuild::Record(g_font, px, g_fontBase != 0, now)) {
+        case fontbuild::Note::Ready:
+            Log(tries > 1 ? "[overlay] font %dpx ready (try %d)" : "[overlay] font %dpx ready", px, tries);
+            break;
+        case fontbuild::Note::GaveUp:
+            Log("[overlay] font %dpx unavailable after %d tries (hint text hidden)", px, tries);
+            break;
+        default: break;
+    }
 }
 
 void GlText(int x, int y, const char* s) {
@@ -6581,7 +6629,6 @@ static servermsg::Queue  g_msgQueue;
 // The address the game is sending to, i.e. the server we are on. Latched in hkSendto, which
 // already sees every outbound datagram; only where it went is read, never what was in it.
 static std::atomic<uint32_t> g_msgServerIp{0};
-static std::atomic<int>      g_msgServerPort{0};   // its game port
 // When the game last sent to it. EventDeinit reaches the PLUGIN copy of this dll, and the
 // latch lives in the INJECTED one, so leaving a server is not an event we are told about -
 // we notice it by the traffic stopping.
@@ -6608,12 +6655,13 @@ static void MsgResetForNewServer() {
     g_msgQueue.Reset();
 }
 
-// GET `path` from the FrostServer at <ip>:<port>. "" on any failure, which the caller counts.
-static std::string MsgHttpGet(uint32_t ipNet, int port, const wchar_t* path) {
+// GET the feed from <ip>:<port>. "" on any failure, which the caller counts.
+static std::string MsgHttpGet(uint32_t ipNet, int port, uint32_t since) {
     std::string out;
     const unsigned char* b = (const unsigned char*)&ipNet;
-    wchar_t host[32];
+    wchar_t host[32], path[64];
     _snwprintf_s(host, _countof(host), _TRUNCATE, L"%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    _snwprintf_s(path, _countof(path), _TRUNCATE, L"/frostserver/messages?since=%u", (unsigned)since);
 
     // NO_PROXY: this is a direct address on the player's own route to the game server, and
     // a corporate proxy has no business in the middle of it.
@@ -6679,9 +6727,7 @@ static DWORD WINAPI MsgFeedThread(LPVOID) {
         uint32_t since;
         { std::lock_guard<std::mutex> lk(g_msgMutex); since = g_msgQueue.LastSeq(); }
 
-        wchar_t path[64];
-        _snwprintf_s(path, _countof(path), _TRUNCATE, L"/frostserver/messages?since=%u", (unsigned)since);
-        const std::string body = MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), g_msgServerPort.load()), path);
+        const std::string body = MsgHttpGet(ip, g_msgPort.load(), since);
         std::vector<servermsg::Message> msgs;
         uint32_t head = 0;
         if (body.empty() || !servermsg::ParseFeedJson(body, msgs, head)) {
@@ -6995,6 +7041,7 @@ static void DQuad(float x0, float y0, float x1, float y1, unsigned long abgr) {
     q.m_iSprite = 0;
     q.m_ulColor = abgr;
 }
+
 
 static void DText(float x, float y, const char* s, unsigned long abgr, float size, int justify = 0) {
     if (g_nDrawStrs >= (int)(sizeof(g_drawStrs) / sizeof(g_drawStrs[0])) || !s || !*s) return;
@@ -7401,219 +7448,21 @@ static void CapLog(const char* dir, const void* sa, const char* buf, int len) {
     if (n) { LogHexTag("[cap.hex]", buf, (size_t)n); LogPrintableRuns("[cap.str]", buf, (size_t)n); }
 }
 
-// ---------------------------------------------------------------------------
-// Physics profile (physprofile.h). The server we are on says which physics fixes every rider
-// runs there. We apply exactly those, prove it with one datagram on the game's own socket, and
-// take them off when we leave. On a server that declares nothing, no physics fix is on.
-// ---------------------------------------------------------------------------
-static std::mutex       g_physMutex;
-static SOCKET           g_physSock  = INVALID_SOCKET;   // the game's socket and where it sends:
-static sockaddr_storage g_physTo{};                     // the proof goes out the same way
-static int              g_physToLen = 0;
-// Datagrams in a row to g_physTo. The server browser asks each listed server once; a join
-// sends a second. Only a second makes us ask that server anything.
-static int              g_physRun   = 0;
-static HANDLE           g_physWake   = nullptr;         // that second datagram: ask now
-static HANDLE           g_physThread = nullptr;
-
-// Wet grip (wetgrip.h). The stub is written the first time a profile lists it and taken out
-// when we leave; the weather the server declared is read by the physics thread every step.
-static std::atomic<double> g_wgWet{0}, g_wgPuddles{0};
-static uintptr_t g_wgSite = 0;
-static uint8_t*  g_wgPage = nullptr;
-static const uint8_t* g_wgSlots = nullptr;
-static std::atomic<bool> g_wgOn{false};
-
-static float WgFactor(uint8_t*, uint8_t* wheel, float factor) {
-    const wetgrip::Weather w{g_wgWet.load(std::memory_order_relaxed), g_wgPuddles.load(std::memory_order_relaxed)};
-    const float* p = reinterpret_cast<const float*>(wheel + wetgrip::kPoint);
-    const double dug = wetgrip::Dug(g_wgSlots, p[0], p[2]);
-    return static_cast<float>(factor * wetgrip::Grip(w, wetgrip::Field<int>(wheel, wetgrip::kMaterial), dug));
-}
-
-static std::string WgSet(bool on, const wetgrip::Weather& w) {
-    g_wgWet.store(w.wet); g_wgPuddles.store(w.puddles);
-    if (on && !g_wgPage && g_game == &GAME_MXB) {
-        const uintptr_t site = Code(wetgrip::kRvaSite);
-        wetgrip::Plan plan;
-        uint8_t* page = site ? static_cast<uint8_t*>(AllocNear(site, wetgrip::kStubLen, PAGE_READWRITE)) : nullptr;
-        if (!site || !CodeMatches(wetgrip::kRvaSite, wetgrip::kCheck, wetgrip::kCheckLen) || !page ||
-            !wetgrip::MakePlan(site, reinterpret_cast<uintptr_t>(page), reinterpret_cast<uint64_t>(&WgFactor), &plan)) {
-            if (page) VirtualFree(page, 0, MEM_RELEASE);
-            Log("[physics] wetgrip not applied: the tyre slip code is not beta21g's (game updated?)");
-        } else {
-            DWORD old = 0;
-            memcpy(page, plan.stub, plan.used);
-            VirtualProtect(page, wetgrip::kStubLen, PAGE_EXECUTE_READ, &old);
-            FlushInstructionCache(GetCurrentProcess(), page, plan.used);
-            g_wgSlots = reinterpret_cast<const uint8_t*>(site - wetgrip::kRvaSite + mxb::RVA_TRACK_SLOTS);
-            g_wgPage = page;
-            g_wgSite = site;
-        }
-    }
-    if (g_wgPage && on != g_wgOn) {
-        wetgrip::Plan plan;
-        wetgrip::MakePlan(g_wgSite, reinterpret_cast<uintptr_t>(g_wgPage), reinterpret_cast<uint64_t>(&WgFactor), &plan);
-        if (AuWrite(g_wgSite, on ? plan.site : wetgrip::kCheck, wetgrip::kSiteLen)) g_wgOn = on;
-    }
-    if (!g_wgOn) return "";
-    char live[16];
-    snprintf(live, sizeof live, "wetgrip=%02x", *reinterpret_cast<const uint8_t*>(g_wgSite));
-    return live;
-}
-
-// The bar hold (barhold.h). Hooked the first time a profile lists it, then switched on and off
-// as the player moves between servers. Returns what a server can check: the first byte of the
-// game's steering function as it reads now, which is ours only while the hook is in.
-static int  (*g_bhSteer)(uint8_t*, float)                 = nullptr;
-static void (*g_bhJointTorque)(void*, float, float, float) = nullptr;
-static uintptr_t g_bhAt = 0;
-static bool      g_bhOn = false;
-
-static int hkBhSteer(uint8_t* bike, float dt) {
-    const int r = g_bhSteer(bike, dt);
-    const double add = barhold::Correction(bike);
-    if (add != 0) g_bhJointTorque(barhold::Field<void*>(bike, barhold::kJoint), (float)add, 0, 0);
-    return r;
-}
-
-static std::string BhSet(bool on) {
-    if (on && !g_bhAt && g_game == &GAME_MXB) {
-        const uintptr_t steer = Code(barhold::kRvaSteer), torque = Code(barhold::kRvaJointTorque);
-        bool same = steer && torque;
-        for (const barhold::Check& c : barhold::kChecks) same = same && CodeMatches(c.rva, c.bytes, c.len);
-        if (!same) {
-            Log("[physics] barhold not applied: the steering code is not beta21g's (game updated?)");
-        } else {
-            g_bhJointTorque = reinterpret_cast<void (*)(void*, float, float, float)>(torque);
-            if (InstallHook((void*)steer, (void*)&hkBhSteer, (void**)&g_bhSteer, "barhold steer(0x19D3E0)")) {
-                g_bhAt = steer;
-                g_bhOn = true;
-            }
-        }
-    } else if (g_bhAt && on != g_bhOn) {
-        if ((on ? MH_EnableHook((void*)g_bhAt) : MH_DisableHook((void*)g_bhAt)) == MH_OK) g_bhOn = on;
-    }
-    if (!g_bhOn) return "";
-    char live[16];
-    snprintf(live, sizeof live, "barhold=%02x", *reinterpret_cast<const uint8_t*>(g_bhAt));
-    return live;
-}
-
-static DWORD WINAPI PhysThread(LPVOID) {
-    const physprofile::Profile* on = nullptr;   // the profile whose fixes are applied
-    SOCKET           sock = INVALID_SOCKET;     // the server we are on, as the game reaches it
-    sockaddr_storage to{};
-    int      toLen  = 0;
-    uint32_t ip     = 0;
-    uint16_t port   = 0;
-    uint32_t lastIp = 0;
-    int      fails  = 0;
-    while (!g_msgQuit.load()) {
-        WaitForSingleObject(g_physWake, (DWORD)physprofile::kRefreshMs);
-        if (g_msgQuit.load()) break;
-
-        {
-            std::lock_guard<std::mutex> lk(g_physMutex);
-            if (!g_msgServerIp.load()) {
-                // MsgFeedThread zeroes it when the traffic stops: we left. Forget the address,
-                // so joining the same server again counts its datagrams from one.
-                ip = 0;
-                g_physToLen = 0;
-            } else if (g_physRun >= 2 && SockV4(&g_physTo, &ip, &port)) {
-                sock = g_physSock; to = g_physTo; toLen = g_physToLen;
-            }
-            // Otherwise the game sent one datagram somewhere else: still on the server we had.
-        }
-        if (ip != lastIp) {
-            lastIp = ip; fails = 0;
-            if (on) Log("[physics] left the server: profile '%s' off, stock physics.", on->name);
-            on = nullptr;
-            BhSet(false);
-            WgSet(false, {});
-        }
-        if (!ip || fails >= kMsgMaxFail) continue;
-
-        std::string profile, nonce, declared;
-        if (!physprofile::ParseChallenge(MsgHttpGet(ip, servermsg::ApiPort(g_msgPort.load(), port), L"/frostserver/physics/challenge"),
-                                         &profile, &nonce, &declared)) {
-            // No FrostServer, or one that declares no profile. Once a profile is on, a missed
-            // answer changes nothing: it stays until we leave.
-            if (!on) ++fails;
-            continue;
-        }
-        const physprofile::Profile* p = physprofile::Find(profile);
-        if (!p) {
-            Log("[physics] this server runs physics profile '%s', which this FrostMod does not have. "
-                "Nothing applied, nothing proven: update FrostMod to ride here.", profile.c_str());
-            fails = kMsgMaxFail;
-            continue;
-        }
-        // Fixes go on and off here: on for the ids the profile lists, off for every other one,
-        // each appending "id=<bytes read back from the patched code>" to `live`, in the order
-        // kProfiles lists them. The weather is proven as we read it, so a value we parsed
-        // differently proves something else.
-        const bool wet = strstr(p->fixes, "wetgrip=") != nullptr;
-        wetgrip::Weather weather;
-        if (wet && sscanf(declared.c_str(), "wet=%lf puddles=%lf", &weather.wet, &weather.puddles) != 2) weather = {};
-        std::string fixes = BhSet(strstr(p->fixes, "barhold=") != nullptr);
-        const std::string wg = WgSet(wet, weather);
-        if (!wg.empty()) fixes += (fixes.empty() ? "" : " ") + wg;
-        const std::string live = physprofile::Live(fixes, wet ? wetgrip::Declared(weather) : "");
-        if (p != on) {
-            on = p;
-            Log("[physics] this server runs physics profile '%s': applied (fixes: %s).", p->name,
-                *p->fixes ? p->fixes : "none");
-        }
-        const std::string ack = physprofile::BuildAck(nonce, physprofile::Proof(nonce, p->name, live));
-        for (int i = 0; i < 2; ++i)   // one may be lost; FrostServer ignores the second
-            g_origSendto(sock, ack.data(), (int)ack.size(), 0, (const sockaddr*)&to, toLen);
-    }
-    return 0;
-}
-
-static void PhysStart() {
-    if (g_physThread) return;
-    g_physWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    g_physThread = CreateThread(nullptr, 0, PhysThread, nullptr, 0, nullptr);
-}
-
-// g_msgQuit is already set: MsgFeedStop runs first.
-static void PhysStop(bool canBlock) {
-    if (g_physWake) SetEvent(g_physWake);
-    if (g_physThread && canBlock) {
-        WaitForSingleObject(g_physThread, 2000);
-        CloseHandle(g_physThread);
-        g_physThread = nullptr;
-    }
-}
-
 // Where the game is sending, which is the server the player joined. Only the destination
-// address is read - never the datagram - and only to know who to ask for announcements and
-// for its physics profile.
-static void MsgLatchServer(SOCKET s, const sockaddr* to, int tolen) {
+// address is read - never the datagram - and only to know who to ask for announcements.
+static void MsgLatchServer(const sockaddr* to) {
     uint32_t ip; uint16_t port;
     if (!SockV4(to, &ip, &port) || !ip) return;
     if (CapIsMaster(to)) return;                 // the master server, not a game server
-    if (tolen > 0 && (size_t)tolen <= sizeof(g_physTo)) {
-        std::lock_guard<std::mutex> lk(g_physMutex);
-        if (s == g_physSock && tolen == g_physToLen && memcmp(&g_physTo, to, (size_t)tolen) == 0) {
-            if (++g_physRun == 2 && g_physWake) SetEvent(g_physWake);
-        } else {
-            g_physSock = s; g_physToLen = tolen; g_physRun = 1;
-            memcpy(&g_physTo, to, (size_t)tolen);
-        }
-    }
     const unsigned char* p = (const unsigned char*)&ip;
     g_msgServerSeenMs.store(GetTickCount64(), std::memory_order_relaxed);
-    g_msgServerPort.store(port);
     if (g_msgServerIp.exchange(ip) != ip)
         Log("[servermsg] on %u.%u.%u.%u - will ask it for announcements",
             p[0], p[1], p[2], p[3]);
 }
 
 int WSAAPI hkSendto(SOCKET s, const char* buf, int len, int flags, const sockaddr* to, int tolen) {
-    MsgLatchServer(s, to, tolen);
+    MsgLatchServer(to);
     if (CapIsMaster(to)) CapLog("SEND", to, buf, len);
     return g_origSendto(s, buf, len, flags, to, tolen);
 }
@@ -9536,7 +9385,7 @@ static void GradePass() {
 // At load, right after the settings are read: with shaders=1 the hook on wglGetProcAddress goes
 // in before the game makes its context. With shaders=0 nothing is hooked at all.
 static void SuInstall() {
-    if (!g_suCfg.on) { Log("[shaders] off (shaders=1 in frostmod_radar.cfg, or F8 > S, turns it on)"); return; }
+    if (!g_suCfg.on) { Log("[shaders] off (shaders=1 in %s, or F8 > S, turns it on)", g_standalone ? "gi.ini" : "frostmod_radar.cfg"); return; }
     su::g_want.store(true);
     su::g_live.store(true);
     HMODULE gl = GetModuleHandleA("opengl32.dll");
@@ -11708,7 +11557,7 @@ void HandleFrostModCommand() {
 void PollCommandFiles() {
     static ULONGLONG lastPoll = 0;
     ULONGLONG now = GetTickCount64();
-    if (now - lastPoll < 200) return;
+    if (g_standalone || now - lastPoll < 200) return;
     lastPoll = now;
 
     for (const auto& [path, doc] : g_inbox.Fresh(ReadCommandFiles()))
@@ -11873,7 +11722,7 @@ static void ProtTrim(const char* path) {
 
 static void ProtTick() {
     char path[MAX_PATH];
-    if (!ProtPath(path, sizeof(path))) return;
+    if (g_standalone || !ProtPath(path, sizeof(path))) return;
     if (!g_protTrimmed) { g_protTrimmed = true; ProtTrim(path); }
     auto& ctx = frostmod::crash::TheContext();
     // Read the session the catches belong to before deciding whether a new one began: what
@@ -12250,7 +12099,7 @@ DWORD WINAPI Init(LPVOID) {
     // __DATE__/__TIME__ = when THIS dll was compiled. If this timestamp isn't
     // recent, you're running a stale frostmod.dll (rebuild failed to overwrite it,
     // usually because the game had it locked). Close the game before rebuilding.
-    Log("=============== FrostMod v" FROSTMOD_VERSION " loading (dll built " __DATE__ " " __TIME__ ") ===============");
+    Log("=============== Game integration v" FROSTMOD_VERSION " loading (dll built " __DATE__ " " __TIME__ ") ===============");
     {
         char self[MAX_PATH] = {0};
         if (g_selfModule) GetModuleFileNameA(g_selfModule, self, sizeof(self));
@@ -12260,6 +12109,9 @@ DWORD WINAPI Init(LPVOID) {
         Log("[init] mode: %s (%s)", plugin ? "game plugin - loaded by the game, nothing injected"
                                            : "injected by frostmod.exe", name);
         if (g_baseNote[0]) Log("%s", g_baseNote);
+        if (g_standalone)
+            Log("[init] game integration on its own (gi.dlo, no MXB App): settings in gi.ini beside it; "
+                "the session block, Game SDK feed, command files, master list and protection log stay off");
         LogPathNote();
     }
 
@@ -12284,11 +12136,13 @@ DWORD WINAPI Init(LPVOID) {
     if (MH_Initialize() != MH_OK) { Log("[init] MinHook init failed"); return 1; }
 
     // MXB App -> FrostMod commands (payload file + this event); see HandleFrostModCommand.
-    g_cmdEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModCommand");
-    if (!g_cmdEvent) Log("[init] note: could not create command event (%lu)", GetLastError());
-    // Whatever command file is already on disk belongs to a previous session. Record it
-    // so the poll doesn't open this one by running it.
-    SeedCommandFiles();
+    if (!g_standalone) {
+        g_cmdEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModCommand");
+        if (!g_cmdEvent) Log("[init] note: could not create command event (%lu)", GetLastError());
+        // Whatever command file is already on disk belongs to a previous session. Record it
+        // so the poll doesn't open this one by running it.
+        SeedCommandFiles();
+    }
 
     // triggers shared with frostmod.exe: R = reload, D = dump server list.
     g_reloadEvent = CreateEventA(nullptr, FALSE /*auto-reset*/, FALSE, "Local\\FrostModReload");
@@ -12552,10 +12406,18 @@ DWORD WINAPI Init(LPVOID) {
                 fclose(f);
             }
         }
+        // No launcher wrote that file (gi.dlo, or frostmod.dlo installed by hand): mods\ is in
+        // the game's save folder, which Startup() hands us.
+        if (!g_modsPath[0] && g_savePath[0]) {
+            strcpy_s(g_modsPath, g_savePath);
+            const size_t L = strlen(g_modsPath);
+            if (L && g_modsPath[L - 1] != '\\') strcat_s(g_modsPath, "\\");
+            strcat_s(g_modsPath, "mods");
+        }
         if (g_modsPath[0]) {
             strcpy_s(g_inactivePath, g_modsPath);
             if (char* s = strrchr(g_inactivePath, '\\')) *s = 0;   // strip trailing "\mods"
-            strcat_s(g_inactivePath, "\\FrostMod Inactive Tracks");
+            strcat_s(g_inactivePath, g_standalone ? "\\GI Inactive Tracks" : "\\FrostMod Inactive Tracks");
             Log("[trklib] mods=%s", g_modsPath);
             Log("[trklib] inactive store=%s (menu > 2 opens the track manager)", g_inactivePath);
         } else {
@@ -12567,15 +12429,18 @@ DWORD WINAPI Init(LPVOID) {
     // (created with docs on first run). The actual hook that feeds entries in is
     // wired once the server-list function is RE'd - see the SERVER FILTER block above.
     {
+        const char* rules = g_standalone ? frostmod::standalone::kFilterFileName : "frostmod_serverfilter.yaml";
         std::string cfg = g_logPath;
         if (size_t s = cfg.find_last_of("\\/"); s != std::string::npos)
-            cfg = cfg.substr(0, s + 1) + "frostmod_serverfilter.yaml";
+            cfg = cfg.substr(0, s + 1) + rules;
         else
-            cfg = "frostmod_serverfilter.yaml";
+            cfg = rules;
         frostmod::serverfilter::Init(cfg, &SfLog);
         // The app may attach before or after us, so the block exists from the moment we
         // load rather than from the moment someone asks for it.
-        if (SessionInit()) {
+        if (g_standalone) {
+            // No app to read it.
+        } else if (SessionInit()) {
             Log("[session] block ready for MXB App");
         } else {
             Log("[session] block unavailable - MXB App cannot see this session");
@@ -12618,8 +12483,10 @@ DWORD WINAPI Init(LPVOID) {
             // at unrelated code, and the hook writes a jump at one of them.
             Log("[filter] not available on %s - the server browser offsets are MX Bikes' "
                 "and have not been ported.", g_game->display);
-        else if (fflag[0] && GetFileAttributesA(fflag) != INVALID_FILE_ATTRIBUTES)
+        else if (g_standalone ? g_filterOn : fflag[0] && GetFileAttributesA(fflag) != INVALID_FILE_ATTRIBUTES)
             InstallServerFilterHook();
+        else if (g_standalone)
+            Log("[filter] off (filter=0 in gi.ini)");
         else
             Log("[filter] rules loaded (inert). Run frostmod.exe --filter-servers to "
                 "install the read-only dump hook and preview the server list ([srv]).");
@@ -12695,7 +12562,6 @@ DWORD WINAPI Init(LPVOID) {
     }
 
     MsgFeedStart();
-    PhysStart();
 
     Log("[init] ready%s. If loaded as a plugin (or injected before launch) watch for a "
         "[capture] scan line with ext='pkz' - that's the mods scan we need.",
@@ -12733,7 +12599,6 @@ static void PinSelf() {
 // ---- teardown (src/unload.h has the order and why) -------------------------------------------
 static void TdStopThreads(bool canBlock) {
     MsgFeedStop(canBlock);   // no-op in the plugin copy, which never started one
-    PhysStop(canBlock);
     HangWatchStop(canBlock);
     MdStop(canBlock);
     if (g_nvThread && canBlock) {
@@ -12770,7 +12635,6 @@ static void TdRevertPatches(bool) {
     guards::RevertLookupGuard(); // 48 sites that jump into stubs that jump back into the game
     AfRevert();             // points at our cell, not our code, but the game gets its bytes back
     AuRevert();             // same shape as antifreeze
-    WgSet(false, {});       // the slip function's jump into the wet-grip stub
     guards::RevertMapGuard(); // two calls into stubs that jump into this dll
     guards::RevertShockGuard(); // one call into a stub that jumps back into the game
     SwapNetEvent(false);    // the game's net-event pointer
@@ -12804,6 +12668,12 @@ static void RunTeardown(bool canBlock, const char* why) {
 void EnsureInit() {
     bool expected = false;
     if (!g_initStarted.compare_exchange_strong(expected, true)) return;
+    if (g_besideApp) {
+        g_standDown.store(true);
+        Log("[init] gi.dlo sits beside MXB App's frostmod.dlo: the app's copy runs the game integration "
+            "in this game, so this one stands down (no hooks, no overlay). Delete gi.dlo to keep only the app's.");
+        return;
+    }
     if (!ClaimProcess()) {
         g_standDown.store(true);
         char self[MAX_PATH] = {0};
@@ -12831,6 +12701,19 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
         DisableThreadLibraryCalls(hModule);
         g_selfModule = hModule;
         g_sessionOnly = ModuleIsSessionPlugin(hModule);
+        if (char path[MAX_PATH] = {0}; GetModuleFileNameA(hModule, path, sizeof(path))) {
+            char* name = strrchr(path, '\\');
+            if (name) {
+                *name++ = 0;
+                const auto mode = frostmod::standalone::Decide(name, [&](const char* file) {
+                    char f[MAX_PATH];
+                    sprintf_s(f, "%s\\%s", path, file);
+                    return GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES;
+                });
+                g_standalone = mode == frostmod::standalone::Mode::Standalone;
+                g_besideApp  = mode == frostmod::standalone::Mode::StandDown;
+            }
+        }
         InitLogPath(hModule);   // resolve <dll folder>\frostmod.log before we log
         // No Init in session-only mode, and that is the whole design: the injected copy
         // owns the hooks, the overlay and the offsets, and two copies installing the same
@@ -12877,11 +12760,11 @@ __declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion
 __declspec(dllexport) int Startup(char* _szSavePath) {
     if (_szSavePath) strncpy_s(g_savePath, sizeof(g_savePath), _szSavePath, _TRUNCATE);
     if (g_selfModule) InitLogPath(g_selfModule);
-    Log("=============== FrostMod %s plugin Startup()%s savePath='%s' ===============",
+    Log("=============== Game integration %s plugin Startup()%s savePath='%s' ===============",
         FROSTMOD_VERSION, g_sessionOnly ? " [session only: no hooks, no overlay]" : "",
         g_savePath[0] ? g_savePath : "<null>");
     LogPathNote();
-    if (g_standDown.load())
+    if (g_standDown.load() && !g_besideApp)
         Log("[init] this copy is standing down: another FrostMod already runs in this game (see the "
             "[init] line above). Remove one of frostmod.dlo / the injector.");
     if (g_sessionOnly) {
@@ -12903,7 +12786,8 @@ __declspec(dllexport) int Startup(char* _szSavePath) {
         return frostmod::gamefeed::kTelemetryRate;
     }
     EnsureInit();
-    Log("[gamefeed] %s", FeedInit(HostGame()) ? "Game SDK feed ready for MXB App" : "Game SDK feed unavailable");
+    if (!g_standalone && !g_standDown.load())
+        Log("[gamefeed] %s", FeedInit(HostGame()) ? "Game SDK feed ready for MXB App" : "Game SDK feed unavailable");
     return 3;
 }
 
@@ -12938,17 +12822,19 @@ __declspec(dllexport) int DrawInit(int* _piNumSprites, char** _pszSpriteName, in
     const void* p = data ? LockResource(data) : nullptr;
     const DWORD n = res ? SizeofResource(g_selfModule, res) : 0;
     if (!p || n == 0) { Log("[overlay] DrawInit: no embedded font - on-track text will not show"); return -1; }
-    std::string folder = std::string(dir) + "frostmod_data";
+    // Standalone, everything of ours but gi.dlo and gi.ini is in plugins\gi\.
+    const char* sub = g_standalone ? frostmod::standalone::kFolderName : "frostmod_data";
+    std::string folder = std::string(dir) + sub;
     CreateDirectoryA(folder.c_str(), nullptr);
+    sprintf_s(g_fontName, "%s\\%s", sub, g_standalone ? "gi.fnt" : "frostmod.fnt");
     FILE* f = nullptr;
-    if (fopen_s(&f, (folder + "\\frostmod.fnt").c_str(), "wb") || !f) {
-        Log("[overlay] DrawInit: could not write %s\\frostmod.fnt", folder.c_str());
+    if (fopen_s(&f, (std::string(dir) + g_fontName).c_str(), "wb") || !f) {
+        Log("[overlay] DrawInit: could not write %s%s", dir, g_fontName);
         return -1;
     }
     const size_t wrote = fwrite(p, 1, n, f);
     fclose(f);
     if (wrote != n) return -1;
-    strcpy_s(g_fontName, "frostmod_data\\frostmod.fnt");
     *_piNumFonts  = 1;
     *_pszFontName = g_fontName;
     Log("[overlay] DrawInit: font %s (%lu bytes)", g_fontName, (unsigned long)n);
@@ -13206,13 +13092,6 @@ __declspec(dllexport) void RunInit(void* _pData, int _iDataSize) {
     if (g_standDown.load()) return;
     g_feed.RunInit(_pData, _iDataSize);
     if (!g_sessionOnly) LtReset(false);   // on track again: no lap until the line; last/best stay
-}
-// For Spectra, so it draws the wet track our tyres ride: the wet= and puddles= this server
-// declared (wetgrip.h), each 0..1. 0 when no wet track is applied.
-__declspec(dllexport) int FrostWetTrack(float* wet, float* puddles) {
-    if (!g_wgOn.load()) return 0;
-    *wet = static_cast<float>(g_wgWet.load()), *puddles = static_cast<float>(g_wgPuddles.load());
-    return 1;
 }
 __declspec(dllexport) void RunDeinit()  { g_simRunning.store(false); if (!g_standDown.load()) g_feed.RunDeinit(); }
 __declspec(dllexport) void RunStart()   { g_simRunning.store(true);  if (!g_standDown.load()) g_feed.RunStart(); }

@@ -17,11 +17,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.66.0")
+set(FROSTMOD_VERSION "0.66.2")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
 list(GET _frostmod_ver_parts 2 FROSTMOD_VERSION_PATCH)
+# animate.dlo has its own version line, apart from FrostMod's: its releases are tagged
+# animate-v<version> on Frostn1/animate, which is where riders' animate.dlo updates itself from.
+set(ANIMATE_VERSION "1.1.0")
+# mybikeswap.dlo (My Bike Swap, published on mxb-mods) has its own version line too.
+set(MYBIKESWAP_VERSION "1.0.5")
 
 # Generate a per-target .rc from version_info.rc.in. MSVC's rc.exe compiles a .rc
 # automatically when it is listed among a target's sources. Only meaningful on
@@ -37,6 +42,24 @@ function(frostmod_version_rc out_var filetype original_filename description)
     if(ARGC GREATER 4)
         set(FROSTMOD_RC_EXTRA "${ARGV4}")
     endif()
+    if(NOT DEFINED FROSTMOD_RC_PRODUCT)
+        set(FROSTMOD_RC_PRODUCT "FrostMod")
+    endif()
+    if(original_filename STREQUAL "animate.dlo")
+        set(FROSTMOD_RC_PRODUCT "Animate")
+        set(FROSTMOD_VERSION "${ANIMATE_VERSION}")
+        string(REPLACE "." ";" _parts "${ANIMATE_VERSION}")
+        list(GET _parts 0 FROSTMOD_VERSION_MAJOR)
+        list(GET _parts 1 FROSTMOD_VERSION_MINOR)
+        list(GET _parts 2 FROSTMOD_VERSION_PATCH)
+    elseif(original_filename STREQUAL "mybikeswap.dlo")
+        set(FROSTMOD_RC_PRODUCT "My Bike Swap")
+        set(FROSTMOD_VERSION "${MYBIKESWAP_VERSION}")
+        string(REPLACE "." ";" _parts "${MYBIKESWAP_VERSION}")
+        list(GET _parts 0 FROSTMOD_VERSION_MAJOR)
+        list(GET _parts 1 FROSTMOD_VERSION_MINOR)
+        list(GET _parts 2 FROSTMOD_VERSION_PATCH)
+    endif()
     set(FROSTMOD_RC_FILETYPE          "${filetype}")
     set(FROSTMOD_RC_ORIGINAL_FILENAME "${original_filename}")
     set(FROSTMOD_RC_FILE_DESCRIPTION  "${description}")
@@ -49,8 +72,12 @@ endfunction()
 # with none registered every string is dropped and only the panel's empty boxes show (the
 # "dark bar" players saw on track). frostmod.dlo embeds Coach's font and writes it out at
 # DrawInit (src/frostmod.cpp), like mxbcoach.dlo does.
-frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "frostmod.dll" "FrostMod in-game overlay / mod loader for PiBoSo sims"
+# Players see this binary as gi.dlo (the mxb-mods download) and MXB App's "Game integration":
+# its file properties say so too.
+set(FROSTMOD_RC_PRODUCT "Game integration")
+frostmod_version_rc(FROSTMOD_DLL_RC VFT_DLL "gi.dlo" "Game integration for MX Bikes"
                     "200 RCDATA \"${CMAKE_SOURCE_DIR}/src/font/coach.fnt\"\n")
+unset(FROSTMOD_RC_PRODUCT)
 frostmod_version_rc(FROSTMOD_FIXES_DLL_RC VFT_DLL "frostmod_fixes.dlo" "FrostMod Fixes - crash guards only for MX Bikes")
 frostmod_version_rc(FROSTMOD_EXE_RC VFT_APP "frostmod.exe" "FrostMod launcher / mod loader for PiBoSo sims")
 frostmod_version_rc(FROSTSERVER_DLL_RC VFT_DLL "frostserver.dlo" "FrostServer - dedicated-server map/link API for MX Bikes")
@@ -99,6 +126,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(minhook)
 
+# --- Dear ImGui (MIT): animate.dlo's in-game menu, the same release the Spectra menu vendors -----
+FetchContent_Declare(
+    imgui
+    URL      https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b.tar.gz
+    URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb
+)
+FetchContent_Populate(imgui)
+
 # --- ThorVG (MIT): Lottie player for Animate's effect=lottie paints --------------------------
 # ThorVG builds with meson only, so its CPU engine + Lottie loader are compiled here from the
 # release tarball, with the config.h its meson writes for `-Dengines=cpu -Dloaders=lottie
@@ -110,6 +145,30 @@ FetchContent_Declare(
     URL_HASH SHA256=b448d88a005173e56d668d7baa08925b65569589226f73f2146775b0f796ce6c
 )
 FetchContent_Populate(thorvg)
+# animate.dlo has no TLS section, so mxbsecure's plugin can open a copy locked to one rider
+# (src/flsvar.h): ThorVG's three thread_locals move to fiber-local slots.
+function(thorvg_patch file from to)
+    set(_path "${thorvg_SOURCE_DIR}/src/${file}")
+    file(READ "${_path}" _text)
+    string(FIND "${_text}" "${to}" _done)
+    string(FIND "${_text}" "${from}" _at)
+    if(_done EQUAL -1)
+        if(_at EQUAL -1)
+            message(FATAL_ERROR "thorvg ${file}: '${from}' is gone, look at the TLS patch again")
+        endif()
+        string(REPLACE "${from}" "${to}" _text "${_text}")
+        file(WRITE "${_path}" "${_text}")
+    endif()
+endfunction()
+thorvg_patch(renderer/cpu_engine/tvgSwMemPool.cpp "static thread_local SwMpool* _pool = nullptr;"
+    "#include \"flsvar.h\"\nstatic FlsVar<SwMpool*> _poolVar;\n#define _pool _poolVar.get()")
+thorvg_patch(renderer/tvgRender.cpp "#include \"tvgRender.h\"" "#include \"tvgRender.h\"
+#include \"flsvar.h\"
+struct Scratch { tvg::RenderPath paths[3]; int idx = 0; };
+static FlsVar<Scratch> _scratch;")
+thorvg_patch(renderer/tvgRender.cpp "static thread_local RenderPath dbuffers[3];" "auto& dbuffers = _scratch.get().paths;")
+thorvg_patch(renderer/tvgRender.cpp "static thread_local int idx = 0;" "int& idx = _scratch.get().idx;")
+thorvg_patch(modules/lottie/rapidjson/document.h "thread_local static char buffer" "static char buffer")   # only ever an empty value
 file(WRITE "${CMAKE_BINARY_DIR}/thorvg-config/config.h"
     "#pragma once\n#define THORVG_CPU_ENGINE_SUPPORT 1\n#define THORVG_FILE_IO_SUPPORT 1\n"
     "#define THORVG_LOTTIE_LOADER_SUPPORT 1\n#define THORVG_PARTIAL_RENDER_SUPPORT 1\n"
@@ -121,10 +180,10 @@ file(GLOB THORVG_SRC
 add_library(thorvg STATIC ${THORVG_SRC})
 set_property(TARGET thorvg PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_compile_definitions(thorvg PUBLIC TVG_STATIC PRIVATE NOMINMAX)
-target_compile_options(thorvg PRIVATE /utf-8 /permissive- /W2)
+target_compile_options(thorvg PRIVATE /utf-8 /permissive- /W2 /Zc:threadSafeInit-)
 target_include_directories(thorvg PUBLIC "${thorvg_SOURCE_DIR}/inc" "${thorvg_SOURCE_DIR}/src/modules/lottie"
     PRIVATE "${CMAKE_BINARY_DIR}/thorvg-config" "${thorvg_SOURCE_DIR}/src/common" "${thorvg_SOURCE_DIR}/src/renderer"
-    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw")
+    "${thorvg_SOURCE_DIR}/src/renderer/cpu_engine" "${thorvg_SOURCE_DIR}/src/modules/raw" "${CMAKE_SOURCE_DIR}/src")
 
 # --- the mod DLL ---------------------------------------------------------------
 add_library(frostmod SHARED src/frostmod.cpp src/guards.cpp src/hookutil.cpp src/serverfilter.cpp src/crashreport.cpp src/nantrap.cpp ${FROSTMOD_DLL_RC})
@@ -215,17 +274,52 @@ target_include_directories(mxbcoach PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(mxbcoach PROPERTIES OUTPUT_NAME "mxbcoach" PREFIX "")
 
 # --- animate (live model screens, no MXB App) ----------------------------------
-# animate.dlo ships with a creator's model and goes into <MX Bikes>\plugins\: it draws the
-# frost_custom screens from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
+# animate.dlo goes into <MX Bikes>\plugins\: it draws the live screens creators put on their
+# models from the game's telemetry (src/animate.cpp, docs/ANIMATE.md).
 # Static CRT and MinHook compiled in, like setupfix: one file, no redistributable to install.
-add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp
+add_library(animate SHARED src/animate.cpp src/animate_lottie.cpp src/animate_menu.cpp
+    "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
     "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
     ${ANIMATE_DLL_RC})
 set_property(TARGET animate PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
-target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg)
-target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include")
+target_link_libraries(animate PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32 comdlg32 shell32)
+target_include_directories(animate PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
+target_compile_definitions(animate PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
 set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
+target_compile_options(animate PRIVATE /Zc:threadSafeInit-)   # its guards live in a TLS section
+
+# --- mybikeswap (My Bike Swap: a modelswap on your own bike only) -------------
+# mybikeswap.dlo goes into <MX Bikes>\plugins\. It finds the swaps in mods\bikes, builds a bike-list entry per
+# swap from the game's own bikes.pkz (read with miniz) and hands it to the own rider's gfx builders
+# only (src/mybikeswap.cpp). Static CRT and MinHook compiled in: one file, nothing to install.
+FetchContent_Declare(
+    miniz
+    URL      https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    URL_HASH SHA256=ada38db0b703a56d3dd6d57bf84a9c5d664921d870d8fea4db153979fb5332c5
+)
+FetchContent_Populate(miniz)
+FetchContent_Declare(
+    monocypher
+    URL      https://monocypher.org/download/monocypher-4.0.2.tar.gz
+    URL_HASH SHA256=38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c
+)
+FetchContent_Populate(monocypher)
+set(MONOCYPHER_SRC "${monocypher_SOURCE_DIR}/src/monocypher.c" "${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c")
+set(MONOCYPHER_INC "${monocypher_SOURCE_DIR}/src" "${monocypher_SOURCE_DIR}/src/optional")
+enable_language(C)   # miniz.c is C (tentative definitions)
+frostmod_version_rc(MYBIKESWAP_DLL_RC VFT_DLL "mybikeswap.dlo" "My Bike Swap - your modelswap on your bike only, for MX Bikes")
+add_library(mybikeswap SHARED src/mybikeswap.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
+    "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+    "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c"
+    ${MYBIKESWAP_DLL_RC})
+set_property(TARGET mybikeswap PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_include_directories(mybikeswap PRIVATE "${minhook_SOURCE_DIR}/include" "${miniz_SOURCE_DIR}" ${MONOCYPHER_INC})
+target_compile_definitions(mybikeswap PRIVATE MYBIKESWAP_VERSION="${MYBIKESWAP_VERSION}"
+    MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES MINIZ_NO_TIME)
+set_target_properties(mybikeswap PROPERTIES OUTPUT_NAME "mybikeswap" PREFIX "")
 
 # --- offsets invariants test --------------------------------------------------
 # Asserts that each title's offset tables belong to that title (see
@@ -233,6 +327,11 @@ set_target_properties(animate PROPERTIES OUTPUT_NAME "animate" PREFIX "")
 # every other target here it builds and runs anywhere, which makes it the only
 # part of FrostMod that CI can actually execute rather than just compile.
 enable_testing()
+add_executable(mybikeswap_licence_test tests/mybikeswap_licence_test.cpp ${MONOCYPHER_SRC})
+target_include_directories(mybikeswap_licence_test PRIVATE ${MONOCYPHER_INC})
+add_test(NAME mybikeswap_licence COMMAND mybikeswap_licence_test)
+add_executable(mybikeswap_shadow_test tests/mybikeswap_shadow_test.cpp)
+add_test(NAME mybikeswap_shadow COMMAND mybikeswap_shadow_test)
 add_executable(offsets_test tests/offsets_test.cpp)
 add_test(NAME offsets COMMAND offsets_test)
 add_executable(aob_test tests/aob_test.cpp)
@@ -259,6 +358,19 @@ if(WIN32 AND FROSTMOD_FIXES)
              "$<TARGET_FILE_DIR:frostmod_fixes>/frostmod_fixes.dlo")
 endif()
 
+# A locked copy of animate.dlo is mapped from memory by mxbsecure's plugin, which refuses an image
+# with a TLS section or delayed imports.
+if(WIN32)
+    add_executable(animate_lockable_test tests/animate_lockable_test.cpp)
+    add_dependencies(animate_lockable_test animate)
+    add_test(NAME animate_lockable COMMAND animate_lockable_test "$<TARGET_FILE:animate>")
+    # The Lottie paints' player on ThorVG itself: a broken file is skipped, the next one plays.
+    add_executable(animate_lottie_test tests/animate_lottie_test.cpp src/animate_lottie.cpp)
+    set_property(TARGET animate_lottie_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")   # ThorVG's
+    target_link_libraries(animate_lottie_test PRIVATE thorvg)
+    add_test(NAME animate_lottie COMMAND animate_lottie_test)
+endif()
+
 # --- command channel test ------------------------------------------------------
 # The MXB App command channel is read on an event *and* on a poll — the poll being all
 # a Linux MXB App, outside the Wine prefix, can reach us through. That makes "is this
@@ -276,6 +388,8 @@ add_test(NAME command_channel COMMAND command_channel_test)
 # runs in CI rather than only on a machine with the game on it.
 add_executable(session_test tests/session_test.cpp)
 add_test(NAME session COMMAND session_test)
+add_executable(standalone_test tests/standalone_test.cpp)
+add_test(NAME standalone COMMAND standalone_test)
 add_executable(sessionlog_test tests/sessionlog_test.cpp)
 add_test(NAME sessionlog COMMAND sessionlog_test)
 
@@ -293,6 +407,18 @@ add_executable(laptimer_test tests/laptimer_test.cpp)
 add_test(NAME laptimer COMMAND laptimer_test)
 add_executable(animate_test tests/animate_test.cpp)
 add_test(NAME animate COMMAND animate_test)
+if(WIN32)
+    add_executable(animate_update_test tests/animate_update_test.cpp)
+    add_test(NAME animate_update COMMAND animate_update_test)
+    # My Bike Swap's entries on disk: the plugin's own source on a stand-in for the game's memory.
+    add_executable(mybikeswap_files_test tests/mybikeswap_files_test.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
+        "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+        "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c")
+    target_include_directories(mybikeswap_files_test PRIVATE "${minhook_SOURCE_DIR}/include" "${miniz_SOURCE_DIR}" ${MONOCYPHER_INC})
+    target_compile_definitions(mybikeswap_files_test PRIVATE MYBIKESWAP_VERSION="${MYBIKESWAP_VERSION}"
+        MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+    add_test(NAME mybikeswap_files COMMAND mybikeswap_files_test)
+endif()
 # The display channels MXB App writes for frost_custom faces (src/displayfeed.h): a wire contract.
 add_executable(displayfeed_test tests/displayfeed_test.cpp)
 add_test(NAME displayfeed COMMAND displayfeed_test)
@@ -339,6 +465,11 @@ add_test(NAME refreshgate COMMAND refreshgate_test)
 add_executable(hotkey_test tests/hotkey_test.cpp)
 add_test(NAME hotkey COMMAND hotkey_test)
 
+# --- the overlay font (src/fontbuild.h) -------------------------------------------
+# A GL error the game left pending must not cost the F8 menu its letters for the session.
+add_executable(fontbuild_test tests/fontbuild_test.cpp)
+add_test(NAME fontbuild COMMAND fontbuild_test)
+
 # --- riding vs paused, and Pip riding along (src/petride.h) ---------------------
 add_executable(petride_test tests/petride_test.cpp)
 add_test(NAME petride COMMAND petride_test)
@@ -377,6 +508,18 @@ if(WIN32)
     # animate.dlo and frostmod.exe --update swapping a new file in over a running one.
     add_executable(selfupdate_test tests/selfupdate_test.cpp)
     add_test(NAME selfupdate COMMAND selfupdate_test)
+    # A creator's PNG or GIF, read by the plugin's own source.
+    add_executable(animate_picture_test tests/animate_picture_test.cpp src/animate_lottie.cpp src/animate_menu.cpp
+        "${imgui_SOURCE_DIR}/imgui.cpp" "${imgui_SOURCE_DIR}/imgui_draw.cpp" "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${imgui_SOURCE_DIR}/imgui_widgets.cpp" "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
+        "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"
+        "${minhook_SOURCE_DIR}/src/trampoline.c" "${minhook_SOURCE_DIR}/src/hde/hde64.c")
+    set_property(TARGET animate_picture_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_link_libraries(animate_picture_test PRIVATE opengl32 ole32 windowscodecs dxguid thorvg user32 gdi32 dwmapi imm32 comdlg32 shell32)
+    target_include_directories(animate_picture_test PRIVATE "${minhook_SOURCE_DIR}/include" "${imgui_SOURCE_DIR}")
+    target_compile_definitions(animate_picture_test PRIVATE ANIMATE_VERSION="${ANIMATE_VERSION}")
+    add_test(NAME animate_picture COMMAND animate_picture_test)
     add_executable(nantrap_harness tests/nantrap_harness.cpp src/nantrap.cpp src/crashreport.cpp)
     add_test(NAME nantrap_harness COMMAND nantrap_harness)
 endif()
@@ -435,7 +578,7 @@ add_executable(tyrefallback_test tests/tyrefallback_test.cpp)
 add_test(NAME tyrefallback COMMAND tyrefallback_test)
 
 # --- lookup guard test ----------------------------------------------------------
-# The 45 clamped "nothing found" exits, the animation and NULL stubs (src/lookupguard.h); on
+# The 46 clamped "nothing found" exits, the animation and NULL stubs (src/lookupguard.h); on
 # Windows the clamp and animation stubs run on an executable page.
 add_executable(lookupguard_test tests/lookupguard_test.cpp)
 add_test(NAME lookupguard COMMAND lookupguard_test)
@@ -504,6 +647,11 @@ add_executable(unload_test tests/unload_test.cpp)
 target_compile_definitions(unload_test PRIVATE FROSTMOD_SRC="${CMAKE_SOURCE_DIR}/src")
 add_test(NAME unload COMMAND unload_test)
 
+# The Game Integration download: every guard in it, and the release that ships it. Reads sources.
+add_executable(gi_release_test tests/gi_release_test.cpp)
+target_compile_definitions(gi_release_test PRIVATE FROSTMOD_ROOT="${CMAKE_SOURCE_DIR}")
+add_test(NAME gi_release COMMAND gi_release_test)
+
 # --- live bike gfx.cfg test ----------------------------------------------------
 # The cfg parser, the key -> descriptor offsets, and the instruction bytes each offset was
 # read from (src/gfxcfg.h). A wrong offset is a float in the wrong field of a live vehicle on
@@ -551,16 +699,6 @@ add_test(NAME announceauth COMMAND announceauth_test)
 # serverconfig.h: an admin's frostserver.yaml is rewritten only when it names an older version.
 add_executable(serverconfig_test tests/serverconfig_test.cpp)
 add_test(NAME serverconfig COMMAND serverconfig_test)
-# physprofile.h is spoken by both halves too: FrostServer hands out the nonce and checks the
-# proof, FrostMod answers it.
-add_executable(physprofile_test tests/physprofile_test.cpp)
-add_test(NAME physprofile COMMAND physprofile_test)
-# barhold.h: the one physics fix a profile can list, as arithmetic on a bike's fields.
-add_executable(barhold_test tests/barhold_test.cpp)
-add_test(NAME barhold COMMAND barhold_test)
-# wetgrip.h: wet ground, the line and puddles as grip, and the stub into the slip function.
-add_executable(wetgrip_test tests/wetgrip_test.cpp)
-add_test(NAME wetgrip COMMAND wetgrip_test)
 
 # --- frostmod.exe --update trust (security report A13) ----------------------------
 # https on GitHub's release hosts only, and a Creste LLC Authenticode signature before the swap.
@@ -666,7 +804,7 @@ endif()
 
 # put the exe and dll next to each other so frostmod.exe finds frostmod.dll by
 # default. frostmod.exe + frostmod.dll coexist fine (different extensions).
-set_target_properties(frostmod frostmod_app frostserver frostserver_app mxbcoach setupfix animate PROPERTIES
+set_target_properties(frostmod frostmod_app frostserver frostserver_app mxbcoach setupfix animate mybikeswap PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(FROSTMOD_FIXES)
@@ -727,6 +865,13 @@ add_custom_command(TARGET frostmod POST_BUILD
             "$<TARGET_FILE:frostmod>" "$<TARGET_FILE_DIR:frostmod>/frostmod.dlo"
     VERBATIM
     COMMENT "Copying frostmod.dll -> frostmod.dlo (PiBoSo plugin)")
+# gi.dlo: the same bytes again, under the name that runs the game integration on its own
+# (src/standalone.h). This is what the mxb-mods download ships; MXB App keeps frostmod.dlo.
+add_custom_command(TARGET frostmod POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:frostmod>" "$<TARGET_FILE_DIR:frostmod>/gi.dlo"
+    VERBATIM
+    COMMENT "Copying frostmod.dll -> gi.dlo (standalone game integration)")
 
 if(FROSTMOD_FIXES)
     add_custom_command(TARGET frostmod_fixes POST_BUILD
@@ -757,3 +902,9 @@ add_custom_command(TARGET animate POST_BUILD
             "$<TARGET_FILE:animate>" "$<TARGET_FILE_DIR:animate>/animate.dlo"
     VERBATIM
     COMMENT "Copying animate.dll -> animate.dlo (PiBoSo plugin)")
+
+add_custom_command(TARGET mybikeswap POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:mybikeswap>" "$<TARGET_FILE_DIR:mybikeswap>/mybikeswap.dlo"
+    VERBATIM
+    COMMENT "Copying mybikeswap.dll -> mybikeswap.dlo (PiBoSo plugin)")

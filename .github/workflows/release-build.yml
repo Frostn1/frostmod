@@ -5,7 +5,8 @@ name: Build Windows Release
 # on a Windows runner. On a published GitHub Release it attaches the frostmod
 # files (the exact names frostmod.exe --update looks for on releases/latest) PLUS
 # a ready-to-run Release.zip, and the frostserver files PLUS a FrostServer.zip. animate.dlo is
-# attached too and published to Frostn1/animate, where animate.dlo updates itself from.
+# attached too, but riders' animate.dlo updates from Frostn1/animate, which only animate-release.yml
+# publishes to (Animate's own animate-vX.Y.Z tags).
 # Can also be run manually (workflow_dispatch) to produce a build artifact only.
 #
 # Every shipped .exe/.dll/.dlo is Authenticode-signed with Azure Artifact Signing right after
@@ -100,9 +101,10 @@ jobs:
           foreach ($name in 'frostmod','frostserver','mxbcoach','frostmod_fixes','animate') {
             Copy-Item "$bin/$name.dll" "$bin/$name.dlo" -Force
           }
+          Copy-Item "$bin/frostmod.dll" "$bin/gi.dlo" -Force   # the standalone game integration (src/standalone.h)
           # Every PE that ships must now verify.
           $signtool = $env:ARTIFACT_SIGNING_SIGNTOOL
-          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
+          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo','gi.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
                          'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             $verification = & $signtool verify /pa /tw /v "$bin/$f" 2>&1
@@ -125,7 +127,7 @@ jobs:
           # build/bin/Release (the config is appended to RUNTIME_OUTPUT_DIRECTORY).
           $bin = 'build/bin/Release'
           New-Item -ItemType Directory -Force dist | Out-Null
-          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo',
+          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo','gi.dlo',
                          'frostserver.exe','frostserver.dll','frostserver.dlo',
                          'mxbcoach.dlo','frostmod_fixes.dlo','animate.dlo','dinput8.dll') {
             if (-not (Test-Path "$bin/$f")) { Write-Error "missing $bin/$f"; exit 1 }
@@ -269,6 +271,70 @@ jobs:
           Write-Host "--- FrostModFixes.zip contents ---"
           Get-ChildItem $stage | Select-Object Name, Length
 
+      # The mxb-mods download: gi.dlo on its own (src/standalone.h), called Game Integration
+      # everywhere a player sees it.
+      - name: Package GameIntegration.zip
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.signing.outputs.enabled }}
+        run: |
+          $stage = 'staging/GameIntegration'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item dist/gi.dlo $stage
+          Copy-Item THIRD-PARTY-LICENSES.txt $stage
+
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'release') { $env:RELEASE_TAG }
+                 else { 'v' + (Select-String -Path src/version.h -Pattern '#define FROSTMOD_VERSION "([^"]+)"').Matches[0].Groups[1].Value }
+          $readme = @(
+            "Game Integration $tag for MX Bikes"
+            "https://mxbsecure.com/game-integration"
+            ""
+            "Fixes crashes, loads mods without a restart."
+            ""
+            "INSTALL"
+            "  1. In Steam, right-click MX Bikes, then Manage, then Browse local files."
+            "  2. Put gi.dlo in the plugins folder."
+            "  3. Start the game and press F8 for the menu. On the track, press Esc first."
+            ""
+            "  If you use the MXB App, you already have it and don't need this file. With"
+            "  both in the plugins folder, gi.dlo stays off and the app's copy runs."
+            ""
+            "SETTINGS"
+            "  The menu saves its settings in plugins\gi.ini. You can also add lines there:"
+            "    filter=0        show every server in the server browser"
+            "    nvthreadopt=0   leave the NVIDIA driver setting for MX Bikes alone"
+            "    servermsg=0     don't show announcements from the server you're on"
+            "  Lines for the crash fixes, to turn one off:"
+            "    mapguard=0, shockguard=0, bikelistguard=0, wakeguard=0, listboxguard=0,"
+            "    ptr64fix=0, riderinfoguard=0, mipmapguard=0, eventcfgguard=0,"
+            "    lookupguard=0, animguard=0, setupguard=0, pathguard=0, nanrecover=0"
+            ""
+            "NVIDIA CARDS"
+            "  It turns on the driver's threaded optimization for MX Bikes only, from the"
+            "  next game start. nvthreadopt=0 leaves it alone."
+            ""
+            "WITH MXBFIX"
+            "  You can keep both. Every crash fix here stays on."
+            ""
+            "IF THE GAME STILL CRASHES"
+            "  The log and the crash report are in plugins\gi\. They stay on your PC."
+            ""
+            "REMOVE"
+            "  Delete gi.dlo, gi.ini and the gi folder from plugins."
+            ""
+          )
+          $readme += if ($env:SIGNED -eq 'true') { @(
+            "gi.dlo is signed by Creste LLC."
+          ) } else { @(
+            "gi.dlo is not code-signed, so your antivirus may warn about it."
+          ) }
+          $readme = $readme -join "`r`n"
+          Set-Content -Path "$stage/README.txt" -Value $readme -Encoding utf8
+
+          Compress-Archive -Path "$stage/*" -DestinationPath dist/GameIntegration.zip -Force
+          Write-Host "--- GameIntegration.zip contents ---"
+          Get-ChildItem $stage | Select-Object Name, Length
+
       # Server-admin bundle: the plugin (.dlo) + the standalone tester (.exe) +
       # a short README. frostserver writes its own frostserver.yaml next to the
       # plugin on first run, so no config is bundled.
@@ -372,6 +438,7 @@ jobs:
             dist/frostmod.exe dist/frostmod.dll dist/frostmod.dlo dist/Release.zip `
             dist/frostserver.exe dist/frostserver.dll dist/frostserver.dlo dist/FrostServer.zip `
             dist/dinput8.dll dist/FrostServerSetupFix.zip `
+            dist/gi.dlo dist/GameIntegration.zip `
             dist/mxbcoach.dlo dist/frostmod_fixes.dlo dist/FrostModFixes.zip dist/animate.dlo dist/SHA256SUMS --clobber
 
       # Mirror the same release (same tag, title, notes, assets) to the public release-only
@@ -403,6 +470,7 @@ jobs:
           }
           $assets = 'frostmod.exe','frostmod.dll','frostmod.dlo','Release.zip',
                     'frostserver.exe','frostserver.dll','frostserver.dlo','FrostServer.zip',
+                    'gi.dlo','GameIntegration.zip',
                     'mxbcoach.dlo','frostmod_fixes.dlo','FrostModFixes.zip','SHA256SUMS' |
                     ForEach-Object { "dist/$_" }
           gh release view $env:TAG --repo $env:MIRROR --json tagName 2>$null | Out-Null
@@ -421,33 +489,3 @@ jobs:
           gh release upload $env:TAG --repo $env:MIRROR @assets --clobber
           if ($LASTEXITCODE -ne 0) { Write-Error "couldn't upload assets to $env:MIRROR"; exit 1 }
           Write-Host "Mirrored $env:TAG to https://github.com/$env:MIRROR/releases/tag/$env:TAG"
-
-      # animate.dlo's own release home, Frostn1/animate: riders' animate.dlo asks its releases/latest
-      # for a tag newer than its FROSTMOD_VERSION, so the tag is this release's. Signed and checked
-      # above like every other binary; the plugin checks the signature again before it swaps.
-      # ANIMATE_RELEASE_TOKEN: fine-grained PAT, Contents read/write on Frostn1/animate only. Without
-      # it this step only logs and skips.
-      - name: Publish animate.dlo to Frostn1/animate
-        if: github.event_name == 'release'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.ANIMATE_RELEASE_TOKEN }}
-          REPO: Frostn1/animate
-          TAG: ${{ github.event.release.tag_name }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
-        run: |
-          if (-not $env:GH_TOKEN) {
-            Write-Host "::warning::ANIMATE_RELEASE_TOKEN not set; animate.dlo not published to $env:REPO."
-            exit 0
-          }
-          gh release view $env:TAG --repo $env:REPO --json tagName 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            $notes = "animate.dlo from FrostMod $env:TAG, signed by Creste LLC. Source: https://github.com/${{ github.repository }}/releases/tag/$env:TAG"
-            $flags = @('--title', "Animate $env:TAG", '--notes', $notes)
-            if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' } else { $flags += '--latest' }
-            gh release create $env:TAG --repo $env:REPO @flags
-            if ($LASTEXITCODE -ne 0) { Write-Error "couldn't create $env:TAG on $env:REPO"; exit 1 }
-          }
-          gh release upload $env:TAG --repo $env:REPO dist/animate.dlo --clobber
-          if ($LASTEXITCODE -ne 0) { Write-Error "couldn't upload animate.dlo to $env:REPO"; exit 1 }
-          Write-Host "Published animate.dlo to https://github.com/$env:REPO/releases/tag/$env:TAG"

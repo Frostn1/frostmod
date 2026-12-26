@@ -87,7 +87,7 @@ constexpr const char* kConfigVersion = "# frostmod-filter v4";
 // 'regex' (both case-insensitive). Kept short on purpose.
 const char* kDefaultConfig =
     "# frostmod-filter v4\n"
-    "# FrostMod server filter - hide spam/ad servers from the online browser.\n"
+    "# Game integration server filter - hide spam/ad servers from the online browser.\n"
     "# Hidden if the name contains any 'names' entry or matches any 'regex'.\n"
     "hideUnjoinable: false   # ping '---' - unreliable at list time, keep off\n"
     "hideEmpty: false        # hide 0-player servers (many legit ones are just empty)\n"

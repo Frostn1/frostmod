@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.66.1")
+set(FROSTMOD_VERSION "0.66.2")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
@@ -191,6 +191,15 @@ target_link_libraries(frostmod PRIVATE minhook gdi32 user32 opengl32 winhttp dxg
 # Be explicit about MinHook's headers in case the target doesn't export them.
 target_include_directories(frostmod PRIVATE "${minhook_SOURCE_DIR}/include")
 set_target_properties(frostmod PROPERTIES OUTPUT_NAME "frostmod" PREFIX "")
+
+# The F8 menu: Dear ImGui (MIT, third_party/imgui, 1.91.9b), the same version, backends and look
+# as Spectra's F11 menu (fxmenu.dlo), drawn from the swap hook with the GL3 backend.
+set(IMGUI third_party/imgui)
+target_sources(frostmod PRIVATE
+    ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
+    ${IMGUI}/backends/imgui_impl_opengl3.cpp ${IMGUI}/backends/imgui_impl_win32.cpp)
+target_include_directories(frostmod PRIVATE ${IMGUI})
+target_link_libraries(frostmod PRIVATE dwmapi imm32)
 
 option(FROSTMOD_FIXES "Build frostmod_fixes.dlo (crash guards only)" ON)
 if(FROSTMOD_FIXES)
@@ -455,11 +464,6 @@ add_test(NAME refreshgate COMMAND refreshgate_test)
 # menu. A key that cannot be bound back again would strand the player without a menu.
 add_executable(hotkey_test tests/hotkey_test.cpp)
 add_test(NAME hotkey COMMAND hotkey_test)
-
-# --- the menu's pill row (src/menutabs.h) ---------------------------------------
-# The boxes the mouse hit-test reads are the ones both renderers draw.
-add_executable(menutabs_test tests/menutabs_test.cpp)
-add_test(NAME menutabs COMMAND menutabs_test)
 
 # --- the overlay font (src/fontbuild.h) -------------------------------------------
 # A GL error the game left pending must not cost the F8 menu its letters for the session.

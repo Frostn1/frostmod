@@ -665,6 +665,9 @@ constexpr uintptr_t RVA_MENU_GFX = 0x4CACC0;
 // the jumps to the CRT's fopen and fclose, the only ones any reader uses.
 constexpr uintptr_t RVA_VFS_OPEN = RVA_VFS_LOOKUP;
 constexpr int VFS_OPEN_FOPEN = 0x1D4, VFS_OPEN_FCLOSE = 0x37A;
+// vfs_close(int handle): frees the handle vfs_open gave (21e 0x158600, the same 0x670 back as vfs_open). Seen in
+// beta21g: open, close, open hands out the same handle again.
+constexpr uintptr_t RVA_VFS_CLOSE = 0x157F90;
 constexpr uintptr_t RVA_PAINT_TABLE   = 0xF4EDF8;  // qword: pointer to the paints table
 constexpr uintptr_t RVA_PAINT_COUNT   = 0x109DE88; // int32 paints count
 constexpr int       PAINT_STRIDE      = 0x18C;     // +0x00 bike index, +0x04 name

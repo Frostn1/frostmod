@@ -1,9 +1,10 @@
 // Which files a bike folder's sound needs (SoundSet in src/mybikeswap.cpp). Pure: no Win32, no files, so the host
-// tests run it (tests/mybikeswap_shadow_test.cpp).
+// tests run it (tests/mybikeswap_files_test.cpp).
 //
 // The game reads a bike's engine sound from its folder: sfx.cfg's engine block names an .scl (scl = engine.scl) and
 // the limiter's wav, and the .scl names the rest (Wav = ...). The other blocks (starter, transmission, gearbox,
-// brakes, tyres) come from the game's own effects\sounds. A sound set counts only when every file it needs opens.
+// brakes, tyres) come from the game's own effects\sounds. A sound mod may ship only some of these and lean on the
+// bike's .pkz for the rest, as the game reads a loose folder over a .pkz (SoundSet).
 #pragma once
 #include <string>
 #include <vector>
@@ -69,19 +70,26 @@ inline std::vector<std::string> SclFiles(const std::string& scl) {
     return out;
 }
 
-// Why the game would play this wav as silence, or null when it plays it. head: the file's first bytes (4 KB holds the
-// fmt chunk). The game plays plain PCM (format 1) of 8 or 16 bits, mono or stereo; 24 and 32 bits, float, and the
-// WAVE_FORMAT_EXTENSIBLE header that many editors write even for 16 bits come out silent (seen in the game, with
-// and without the plugin).
-inline const char* WavProblem(const std::string& head) {
-    const auto u16 = [&](size_t at) { return (unsigned)(unsigned char)head[at] | (unsigned)(unsigned char)head[at + 1] << 8; };
-    const auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
+// Why the game would play this wav as silence, or null when it plays it. read(at, n): up to n bytes of the file from
+// at, so the fmt chunk is found however big the chunks before it are (JUNK, bext, LIST). The game plays plain PCM
+// (format 1) of 8 or 16 bits, mono or stereo; 24 and 32 bits (integer or float) and the WAVE_FORMAT_EXTENSIBLE header
+// that many editors write even for 16 bits come out silent (seen in the game, with and without the plugin).
+template <class Read>
+const char* WavProblemIn(Read read) {
+    const auto u16 = [](const std::string& b, size_t at) {
+        return (unsigned)(unsigned char)b[at] | (unsigned)(unsigned char)b[at + 1] << 8;
+    };
+    const std::string head = read(0, 12);
     if (head.size() < 12 || head.compare(0, 4, "RIFF") || head.compare(8, 4, "WAVE")) return "is not a wav";
-    for (size_t at = 12; at + 8 <= head.size();) {
-        const size_t size = u32(at + 4);
-        if (!head.compare(at, 4, "fmt ")) {
-            if (at + 24 > head.size() || size < 16) return "is not a wav";
-            const unsigned tag = u16(at + 8), bits = u16(at + 22);
+    unsigned long long at = 12;
+    for (int chunks = 0; chunks < 256; ++chunks) {
+        const std::string h = read(at, 8);
+        if (h.size() < 8) break;
+        const unsigned long long size = u16(h, 4) | (unsigned long long)u16(h, 6) << 16;
+        if (!h.compare(0, 4, "fmt ")) {
+            const std::string f = read(at + 8, 16);
+            if (size < 16 || f.size() < 16) return "is not a wav";
+            const unsigned tag = u16(f, 0), bits = u16(f, 14);
             if (tag == 0xFFFE) return "has a WAVE_FORMAT_EXTENSIBLE header, which the game plays silent";
             if (tag == 3) return "is 32-bit float, which the game plays silent";
             if (tag != 1) return "is not PCM, which the game plays silent";
@@ -92,6 +100,11 @@ inline const char* WavProblem(const std::string& head) {
         at += 8 + size + (size & 1);
     }
     return "is not a wav";
+}
+
+// The same for a whole file held in memory.
+inline const char* WavProblem(const std::string& file) {
+    return WavProblemIn([&](unsigned long long at, size_t n) { return at < file.size() ? file.substr((size_t)at, n) : std::string(); });
 }
 
 }  // namespace mybikeswap

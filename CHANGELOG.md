@@ -50,13 +50,14 @@ FrostServer on any stock dedicated server.
   `.pkz`'s stock sound. Sound is no longer hidden: a swapped bike sounds as the bike it replaces does
   without the plugin (its sound mod, else stock), and a swap that ships its own sound keeps it. Other
   riders on that bike hear the sound mod too, as without the plugin; their look stays stock.
-  Your swapped bike is never silent and never a mix of two sounds: its engine sound is the swap's own when
-  every file its `sfx.cfg` and `.scl` name opens and plays, else the replaced bike's sound mod when all of
-  its files do, else the stock sound. The game plays only plain 8 or 16-bit PCM wavs: a 24-bit, 32-bit
-  float or WAVE_FORMAT_EXTENSIBLE wav (which many editors write even for 16 bits) is silent in the game,
-  with or without the plugin, so a set with one is passed over. `mybikeswap.log` says per bike which
-  sound was picked, from which folder, and each file that could not be used and why. Covered by
-  `mybikeswap_files_test`.
+  Your swapped bike is never silent: its engine sound is the swap's own, else the replaced bike's sound mod,
+  else the stock sound, each read as the game reads a loose folder over the bike's `.pkz`. A set that ships
+  only some files (no `sfx.cfg`, the stock limiter, stock wav names) takes the rest from the bike's folder
+  and its `.pkz` as before, and plays. A set is passed over only when a file it needs is nowhere, or a wav
+  is one the game plays silent: it plays only plain 8 or 16-bit PCM, so a 24 or 32-bit (integer or float)
+  or WAVE_FORMAT_EXTENSIBLE wav (which many editors write even for 16 bits) is silent in the game, with or
+  without the plugin. `mybikeswap.log` says per bike which sound was picked, from which folder, and each
+  file that could not be used and why. Covered by `mybikeswap_files_test`.
 - **My Bike Swap 1.0.6: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
   bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read

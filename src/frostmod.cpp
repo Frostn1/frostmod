@@ -6030,6 +6030,7 @@ void MenuAction(int d);                        // fwd (the actions, below)
 namespace gimenu {
 HWND   window = nullptr;
 bool   ready = false, cursorShown = false;
+HHOOK  hook = nullptr;
 float  scale = 0;
 ImFont* title = nullptr;
 using BindFn = void(APIENTRY*)(GLenum, GLuint);
@@ -6125,7 +6126,8 @@ static void Fonts(float s) {
     if (!title) title = io.FontDefault;
     if (ready) ImGui_ImplOpenGL3_DestroyFontsTexture();   // NewFrame uploads it again
     scale = s;
-    // The style's sizes are in 1080p pixels, like the fonts.
+    // The style's sizes are in 1080p pixels, like the fonts. From the defaults: ScaleAllSizes also scales what Style() leaves.
+    ImGui::GetStyle() = ImGuiStyle();
     Style();
     ImGui::GetStyle().ScaleAllSizes(s);
 }
@@ -6152,7 +6154,7 @@ static void Init(HWND hwnd) {
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     ImGui_ImplWin32_Init(hwnd); ImGui_ImplOpenGL3_Init("#version 130");
     window = hwnd;
-    SetWindowsHookExW(WH_GETMESSAGE, &MessageHook, nullptr, GetWindowThreadProcessId(hwnd, nullptr));
+    hook = SetWindowsHookExW(WH_GETMESSAGE, &MessageHook, nullptr, GetWindowThreadProcessId(hwnd, nullptr));
     bindFramebuffer = (BindFn)wglGetProcAddress("glBindFramebuffer");
     if (!bindFramebuffer) bindFramebuffer = (BindFn)wglGetProcAddress("glBindFramebufferEXT");
     bindBuffer = (BindFn)wglGetProcAddress("glBindBuffer");
@@ -6279,7 +6281,7 @@ void Frame(HDC hdc) {
     if (!hwnd || !GetClientRect(hwnd, &rc) || rc.bottom <= 0) return;
     if (!ready) Init(hwnd);
     const float s = std::clamp(rc.bottom / 1080.0f, 0.9f, 2.0f) * UiUserScale();
-    if (std::fabs(s / (scale > 0 ? scale : 1) - 1) > 0.01f) Fonts(s);
+    if (std::fabs(s - scale) > 0.01f) Fonts(s);   // scale starts at 0: the first frame always loads them
     // fxmenu's DrawFrame: reset the projection the way the game's HUD does (so Spectra's post pass runs
     // before the panel, not over it), then the GL3 backend with the draw framebuffer and unpack state
     // it does not cover put back.
@@ -12629,6 +12631,7 @@ static void TdDisableHooks(bool) {
     const MH_STATUS st = MH_DisableHook(MH_ALL_HOOKS);
     if (st != MH_OK && st != MH_ERROR_NOT_INITIALIZED)
         Log("[unload] MH_DisableHook(all) failed: %s", MH_StatusToString(st));
+    if (gimenu::hook) UnhookWindowsHookEx(gimenu::hook);   // the F8 menu's message hook
 }
 static void TdRevertPatches(bool) {
     guards::RevertTyreFallback(); // jumps into a stub that calls this dll

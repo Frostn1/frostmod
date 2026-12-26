@@ -6231,7 +6231,8 @@ static void Draw(int width, int height) {
     ImGui::TextUnformatted("Game Integration");
     ImGui::PopFont();
     const float ty = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y, th = ImGui::GetItemRectSize().y;
-    ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("v" FROSTMOD_VERSION).x);
+    // From the needed width, not the window's own edge: that would keep it at its widest.
+    ImGui::SameLine(st.WindowPadding.x + inner - ImGui::CalcTextSize("v" FROSTMOD_VERSION).x);
     ImGui::SetCursorPosY(ty + (th - ImGui::GetTextLineHeight()) * 0.5f);
     ImGui::TextDisabled("v" FROSTMOD_VERSION);
 

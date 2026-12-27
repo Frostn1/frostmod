@@ -1788,6 +1788,7 @@ static void InstallReplayGuard() {
     }
     Log("[replay] guard on: a replay seek that reads past its recording answers \"no such frame\" "
         "instead of the crash at +0x%X / +0x%X.", kRvaFault, kRvaFault2);
+}
 
 // ---- +0x157080: a path too long for the pkz lookup (sessionguards.h, pathwalk) ----------
 using FileOpenFn = int (*)(void* out, const char* path, void* r8, void* r9);

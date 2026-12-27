@@ -1,7 +1,8 @@
 name: CI
 
 # Build-only sanity check: compiles the x64 exe/dll/dlo on every push and PR so
-# breakage is caught before release time. Does NOT publish anything.
+# breakage is caught before release time. Does NOT publish anything; mybikeswap.dlo is kept
+# as a run artifact, which is what gets signed (mxb-app-src sign-local) for the mxb-mods upload.
 on:
   push:
     branches: [main]
@@ -40,7 +41,14 @@ jobs:
           # MSVC is a multi-config generator, so RUNTIME_OUTPUT_DIRECTORY .../bin
           # gets the config appended: build/bin/Release.
           $bin = 'build/bin/Release'
-          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo','mxbcoach.dlo') {
+          foreach ($f in 'frostmod.exe','frostmod.dll','frostmod.dlo','mxbcoach.dlo','mybikeswap.dlo') {
             if (-not (Test-Path "$bin/$f")) { Write-Error "missing $bin/$f"; exit 1 }
           }
           Get-ChildItem $bin
+
+      - name: Keep mybikeswap.dlo
+        uses: actions/upload-artifact@v4
+        with:
+          name: mybikeswap
+          path: build/bin/Release/mybikeswap.dlo
+          if-no-files-found: error

@@ -43,10 +43,13 @@ enum class Kind : int {
     ListBox,          // +0x1FED9E
     StackPointer,     // +0x2A42F0
     RiderInfo,        // +0x7A860, +0x7A8E0
-    MipMemory,        // +0x255F1F, +0x255EF0
+    MipMemory,        // +0x255F1F, +0x255EF0, +0x142750, +0x144DA8
     EventSettings,    // +0x715F3
-    NullObject,       // +0x2544A3, +0x290371
+    NullObject,       // +0x2544A3, +0x290371, +0x21C9D9, +0x1BB0CD, +0xE80B8
     Replay,           // +0x12CD79, +0x12CDAC
+    RaceOrder,        // +0x104A30
+    Sound,            // +0x288C40
+    TextureCache,     // +0x231F6E
     Count
 };
 constexpr int kKinds = (int)Kind::Count;
@@ -71,6 +74,9 @@ inline const KindInfo& Info(Kind k) {
         {"event-settings", "mxbikes.exe+0x715F3", "menu read the event settings after the event closed"},
         {"null-object",   "mxbikes.exe+0x290371", "a game object that was not there"},
         {"replay",        "mxbikes.exe+0x12CD79", "replay read past its recording"},
+        {"race-order",    "mxbikes.exe+0x104A30", "Straight Rhythm start order with three riders or more"},
+        {"sound",         "mxbikes.exe+0x288C40", "sound played with no sound channels"},
+        {"texture-cache", "mxbikes.exe+0x231F6E", "damaged texture in the game's cache"},
     };
     const int i = (int)k;
     return t[i >= 0 && i < kKinds ? i : 0];

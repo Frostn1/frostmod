@@ -2,11 +2,13 @@
 // file, the values a screen shows, and the screens themselves. docs/ANIMATE.md is the
 // creator's side. Pure C++, runs anywhere; tests/animate_test.cpp.
 //
-// A frost_custom<n> face (src/laptimer.h finds it among the game's texture uploads) is drawn on a
-// canvas the screen's own shape (`canvas = 232x256`), then stretched over the whole texture, so a
-// model whose screen UVs cover the full texture shows it unstretched whatever the texture's size.
+// A screen is any texture a section of animate.ini names by its picture (animate_print.h), or a
+// frost_custom<n> template (src/laptimer.h). It is drawn on a canvas the screen's own shape
+// (`canvas = 232x256`), then stretched over the whole texture, so a model whose screen UVs cover the
+// full texture shows it unstretched whatever the texture's size.
 #pragma once
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "animate_print.h"
 #include "laptimer.h"
 
 namespace animate {
@@ -23,9 +26,9 @@ namespace animate {
 using laptimer::Image;
 using laptimer::Rgba;
 
-enum Preset { P_WATCH, P_DASH, P_SINGLE, P_RIMS, P_NUMBER, P_LIGHTS };
-enum Pattern { L_CHASE, L_TWINKLE, L_CYCLE, L_ALLON, L_RPM };
-enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK };
+enum Preset { P_WATCH, P_DASH, P_SINGLE, P_RIMS, P_NUMBER, P_LIGHTS, P_LEADER };
+enum Pattern { L_CHASE, L_TWINKLE, L_CYCLE, L_ALLON, L_RPM, L_PULSE };
+enum Widget { W_LAP, W_LAST, W_PB, W_AVG, W_RPM, W_SPEED, W_GEAR, W_CLOCK, W_POS, W_GAP };
 
 /// One channel's screen, from its [channel<n>] section.
 struct Spec {
@@ -35,19 +38,56 @@ struct Spec {
     bool   mph = false;
     bool   glow = false;         // lit by itself, with a halo round it, in the game's light or not
     Rgba   bg{0, 0, 0, 255}, text{255, 255, 255, 255}, accent1{0, 255, 64, 255}, accent2{255, 176, 0, 255};
-    Pattern pattern = L_CHASE;   // preset = lights only
+    Pattern pattern = L_CHASE;   // preset = lights and leader
+    bool    patternSet = false;  // leader: steady unless the creator names a pattern
+    bool    always = false;      // leader, `when = always`: lit on every bike (to check the part); else on the race leader's only
     std::vector<int> strings;    // bulbs per string, in chase order; empty = one string of every cell
-    bool animated() const { return preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS; }
+    bool animated() const { return preset == P_RIMS || preset == P_NUMBER || preset == P_LIGHTS || preset == P_LEADER; }
     // lights: the template's own 512 x 256 pixels, so each bulb's cell lands where its UVs are
     int width() const { return preset == P_LIGHTS ? 512 : cw > 0 ? cw : preset == P_WATCH ? 232 : preset == P_NUMBER ? 512 : 256; }
-    int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : 128; }
+    int height() const { return preset == P_LIGHTS ? 256 : ch > 0 ? ch : preset == P_WATCH || preset == P_NUMBER ? 256 : preset == P_LEADER ? 64 : 128; }
+};
+
+/// Is a screen to be drawn again at `now` (ms)? `nextAt` is kept per screen. Telemetry comes 50 times a second and a
+/// face of pictures costs milliseconds to draw, so none is drawn on every frame of the game: 60 times a second, the
+/// slow glow of rims and plates 30. Due times step from the last one: lateness doesn't add up.
+inline bool Due(const Spec& s, uint64_t now, uint64_t* nextAt) {
+    if (now < *nextAt) return false;
+    const uint64_t next = *nextAt + (s.preset == P_RIMS || s.preset == P_NUMBER ? 33 : 16);
+    *nextAt = next > now ? next : now;
+    return true;
+}
+
+/// A screen on any texture: a section with a name of the creator's choosing.
+struct Screen {
+    std::string name;      // the section's
+    std::string texture;   // the texture's own name in the model, if known
+    Print print;           // its picture; worked out from `texture` when a hand-written section has none
+    int triangles = 0;     // the part's, which tells flat textures apart
+    std::string show = "lap";
+    int  turn = 0;         // quarter turns clockwise
+    bool mirror = false;
+    bool units = false;    // has its own units, over a face's
+    int  glow = -1;        // -1 unset: the face's own
+    Spec spec;             // for what `show` draws itself, with the section's colours
 };
 
 struct Config {
+    std::vector<Screen> screens;
     Spec spec[laptimer::kChannels + 1];   // index = channel
     bool on[laptimer::kChannels + 1] = {};  // has a [channel<n>] section: a screen without one is left alone
     bool update = true;   // [plugin] update = off: the rider keeps this animate.dlo as it is
+    bool paints = true;   // [plugin] paints = off: animated paints stand still on their first frame
 };
+
+/// Frostn1/animate's latest release tag, "animate-v1.2.3": newer than the running version? Any other
+/// tag (FrostMod's own vX.Y.Z among them) is never an Animate release.
+inline bool NewerRelease(const std::string& tag, const char* running) {
+    int a[3] = {}, b[3] = {};
+    if (std::sscanf(tag.c_str(), "animate-v%d.%d.%d", &a[0], &a[1], &a[2]) != 3) return false;
+    std::sscanf(running, "%d.%d.%d", &b[0], &b[1], &b[2]);
+    return std::lexicographical_compare(b, b + 3, a, a + 3);
+}
 
 inline bool ParseColour(const std::string& v, Rgba* out) {
     std::string s = v[0] == '#' ? v.substr(1) : v;
@@ -70,8 +110,8 @@ inline std::string Lower(std::string s) {
 }
 
 inline bool ParseWidget(const std::string& v, Widget* w) {
-    static const char* names[] = {"lap", "last", "pb", "avg", "rpm", "speed", "gear", "clock"};
-    for (int i = 0; i < 8; ++i)
+    static const char* names[] = {"lap", "last", "pb", "avg", "rpm", "speed", "gear", "clock", "pos", "gap"};
+    for (int i = 0; i < 10; ++i)
         if (v == names[i]) return *w = Widget(i), true;
     return false;
 }
@@ -85,14 +125,20 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
         else if (v == "rims") s.preset = P_RIMS;
         else if (v == "number") s.preset = P_NUMBER;
         else if (v == "lights") s.preset = P_LIGHTS;
+        else if (v == "leader") s.preset = P_LEADER;
         else return false;
         return true;
     }
     if (k == "pattern") {
-        static const char* names[] = {"chase", "twinkle", "cycle", "allon", "rpm"};
-        for (int i = 0; i < 5; ++i)
-            if (v == names[i]) return s.pattern = Pattern(i), true;
+        static const char* names[] = {"chase", "twinkle", "cycle", "allon", "rpm", "pulse"};
+        if (v == "steady") return s.pattern = L_ALLON, s.patternSet = true;
+        for (int i = 0; i < 6; ++i)
+            if (v == names[i]) return s.pattern = Pattern(i), s.patternSet = true;
         return false;
+    }
+    if (k == "when") {
+        s.always = v == "always";
+        return v == "always" || v == "lead";
     }
     if (k == "strings") {
         bool ok = true;
@@ -129,11 +175,40 @@ inline bool SpecKey(Spec& s, const std::string& k, const std::string& v) {
     return false;
 }
 
-/// Calls `section(name)` for each [name] (lower case, inside the brackets) and `key(k, v, raw)` for each
+/// What `show` draws itself, into `s`; false when it names a face or a picture instead. tach, gear and
+/// speed are faces in the download: this is what shows when the rider has deleted them.
+inline bool Builtin(const std::string& show, Spec& s) {
+    if (show == "lap") s.preset = P_WATCH;
+    else if (show == "dash") s.preset = P_DASH;
+    else if (show == "number") s.preset = P_NUMBER;
+    else if (show == "tach") s.preset = P_SINGLE, s.widget = W_RPM;
+    else if (show == "gear") s.preset = P_SINGLE, s.widget = W_GEAR;
+    else if (show == "speed") s.preset = P_SINGLE, s.widget = W_SPEED;
+    else if (show == "leader") s.preset = P_LEADER;
+    else return false;
+    return true;
+}
+/// The folder under packs\ of a face `show` names: the three with a word of their own, or the folder itself.
+inline std::string FaceFolder(const std::string& show) {
+    return show == "tach" ? "redline-tach" : show == "gear" ? "ignition-gear" : show == "speed" ? "hex-speed" : show;
+}
+inline std::string ShowWord(const std::string& folder) {
+    return folder == "redline-tach" ? "tach" : folder == "ignition-gear" ? "gear" : folder == "hex-speed" ? "speed" : folder;
+}
+inline bool IsPicture(const std::string& show) {
+    const std::string s = Lower(show), end = s.size() > 4 ? s.substr(s.size() - 4) : "";
+    return (end == ".png" || end == ".gif") && show.find_first_of("\\/:") == std::string::npos;
+}
+
+/// Without the three bytes Notepad's "UTF-8 with BOM" puts before the first line: with them that line is no [section].
+inline std::string NoBom(const std::string& text) { return text.compare(0, 3, "\xEF\xBB\xBF") ? text : text.substr(3); }
+
+/// Calls `section(name, raw)` for each [name] (lower case, inside the brackets) and `key(k, v, raw)` for each
 /// k = v under it; `;` starts a comment. Either returns false for a line it can't use, and that
 /// line goes into `bad`, so a typo shows in the log instead of silently.
 template <class S, class K>
-inline void Lines(const std::string& text, std::string* bad, S section, K key) {
+inline void Lines(const std::string& file, std::string* bad, S section, K key) {
+    const std::string text = NoBom(file);
     size_t at = 0;
     while (at <= text.size()) {
         size_t nl = text.find('\n', at);
@@ -146,36 +221,124 @@ inline void Lines(const std::string& text, std::string* bad, S section, K key) {
         if (line.empty()) continue;
         bool ok;
         const size_t eq = line.find('=');
-        if (line[0] == '[' && line.back() == ']') ok = section(Lower(Trim(line.substr(1, line.size() - 2))));
+        if (line[0] == '[' && line.back() == ']') ok = section(Lower(Trim(line.substr(1, line.size() - 2))), Trim(line.substr(1, line.size() - 2)));
         else ok = eq != std::string::npos &&
                   key(Lower(Trim(line.substr(0, eq))), Lower(Trim(line.substr(eq + 1))), Trim(line.substr(eq + 1)));
         if (!ok && bad) *bad += line + "\n";
     }
 }
 
-/// The ini text: [channel1]..[channel8], each with preset/widget/canvas/units and colours, and
-/// [plugin], the rider's own settings.
+/// A screen's own keys; the rest are a Spec's.
+inline bool ScreenKey(Screen& s, const std::string& k, const std::string& v, const std::string& raw) {
+    if (k == "texture") return s.texture = raw, !raw.empty();
+    if (k == "print") return ParsePrint(v, &s.print);
+    if (k == "triangles") return (s.triangles = std::atoi(v.c_str())) > 0;
+    if (k == "show") {
+        s.show = IsPicture(raw) ? raw : v;
+        Builtin(s.show, s.spec);
+        return !v.empty() && v.find("..") == std::string::npos && v.find_first_of("\\/:") == std::string::npos;
+    }
+    if (k == "turn") {
+        const int d = std::atoi(v.c_str());
+        s.turn = (d / 90 % 4 + 4) % 4;
+        return d % 90 == 0;
+    }
+    if (k == "mirror") return s.mirror = v == "on", v == "on" || v == "off";
+    const bool ok = SpecKey(s.spec, k, v);
+    if (ok && k == "units") s.units = true;
+    if (ok && k == "glow") s.glow = v == "on";
+    return ok;
+}
+
+/// The ini text: a section per screen, [channel1]..[channel8] for frost_custom templates, each with
+/// preset/widget/canvas/units and colours, and [plugin], the rider's own settings.
 inline Config Parse(const std::string& text, std::string* bad = nullptr) {
     Config c;
-    int chn = 0;   // -1: an unknown section, kPlugin: [plugin]
-    constexpr int kPlugin = laptimer::kChannels + 1;
+    int chn = 0;   // -1: an unknown section, kPlugin: [plugin], kScreen: the last of c.screens
+    constexpr int kPlugin = laptimer::kChannels + 1, kScreen = kPlugin + 1;
     Lines(text, bad,
-          [&](const std::string& s) {
+          [&](const std::string& s, const std::string& raw) {
               int n = 0;
-              chn = s == "plugin" ? kPlugin
-                  : std::sscanf(s.c_str(), "channel%d", &n) == 1 && n >= 1 && n <= laptimer::kChannels ? n : -1;
-              if (chn > 0 && chn != kPlugin) c.on[chn] = true;
+              const bool channel = std::sscanf(s.c_str(), "channel%d", &n) == 1;
+              chn = s == "plugin" ? kPlugin : !channel && !s.empty() ? kScreen : n >= 1 && n <= laptimer::kChannels ? n : -1;
+              if (chn == kScreen) c.screens.emplace_back(), c.screens.back().name = raw;
+              else if (chn > 0 && chn != kPlugin) c.on[chn] = true;
               return chn > 0;
           },
-          [&](const std::string& k, const std::string& v, const std::string&) {
+          [&](const std::string& k, const std::string& v, const std::string& raw) {
+              if (chn == kScreen) return ScreenKey(c.screens.back(), k, v, raw);
               if (chn == kPlugin) {
-                  if (k != "update" || (v != "on" && v != "off")) return false;
-                  c.update = v == "on";
+                  if ((k != "update" && k != "paints") || (v != "on" && v != "off")) return false;
+                  (k == "update" ? c.update : c.paints) = v == "on";
                   return true;
               }
               return chn > 0 && SpecKey(c.spec[chn], k, v);
           });
+    for (size_t i = 0; i < c.screens.size();) {
+        if (!c.screens[i].texture.empty() || c.screens[i].print.valid()) { ++i; continue; }
+        if (bad) *bad += "[" + c.screens[i].name + "] has no texture\n";
+        c.screens.erase(c.screens.begin() + i);
+    }
     return c;
+}
+
+/// `s` as a section of animate.ini.
+inline std::string SectionText(const Screen& s) {
+    std::string t = "[" + s.name + "]\n";
+    if (!s.texture.empty()) t += "texture = " + s.texture + "\n";
+    t += "show = " + s.show + "\n";
+    if (s.units) t += std::string("units = ") + (s.spec.mph ? "mph" : "kmh") + "\n";
+    if (s.turn) t += "turn = " + std::to_string(s.turn * 90) + "\n";
+    if (s.mirror) t += "mirror = on\n";
+    if (s.glow >= 0) t += std::string("glow = ") + (s.glow ? "on" : "off") + "\n";
+    if (s.print.valid()) t += "print = " + PrintText(s.print) + "\n";
+    if (s.triangles) t += "triangles = " + std::to_string(s.triangles) + "\n";
+    return t;
+}
+
+/// The ini with `s` in it: in place of the section of that name (keeping the keys the menu doesn't
+/// set, such as colours), or after everything else. Other sections stay as they were written.
+inline std::string WithScreen(const std::string& file, const Screen& s) {
+    const std::string text = NoBom(file);
+    std::string before, after, kept;
+    int at = 0;   // 0 before the section, 1 in it, 2 past it
+    for (size_t i = 0; i < text.size();) {
+        size_t nl = text.find('\n', i);
+        if (nl == std::string::npos) nl = text.size();
+        std::string line = text.substr(i, nl - i);
+        i = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string t = Trim(line.substr(0, line.find(';')));
+        if (!t.empty() && t[0] == '[' && t.back() == ']') {
+            const bool own = Lower(Trim(t.substr(1, t.size() - 2))) == Lower(s.name);
+            at = own && at == 0 ? 1 : at == 0 ? 0 : 2;
+            if (own) continue;
+        }
+        if (at == 1) {
+            const std::string k = Lower(Trim(t.substr(0, t.find('='))));
+            static const char* ours[] = {"texture", "show", "units", "turn", "mirror", "glow", "print", "triangles", ""};
+            bool set = false;
+            for (const char* o : ours) set |= k == o;
+            if (!set) kept += line + "\n";
+            continue;
+        }
+        (at == 0 ? before : after) += line + "\n";
+    }
+    while (before.size() > 1 && before[before.size() - 1] == '\n' && before[before.size() - 2] == '\n') before.pop_back();
+    return before + (before.empty() ? "" : "\n") + SectionText(s) + kept + (after.empty() ? "" : "\n") + after;
+}
+
+/// `src` as the screen's UVs need it: mirrored left to right first, then turned clockwise.
+inline void Turned(const Image& src, int quarters, bool mirror, Image& dst) {
+    const int W = src.w, H = src.h;
+    dst.init(quarters & 1 ? H : W, quarters & 1 ? W : H);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int mx = mirror ? W - 1 - x : x;
+            const int dx = quarters == 0 ? mx : quarters == 1 ? H - 1 - y : quarters == 2 ? W - 1 - mx : y;
+            const int dy = quarters == 0 ? y : quarters == 1 ? mx : quarters == 2 ? H - 1 - y : W - 1 - mx;
+            std::memcpy(&dst.px[(size_t(dy) * dst.w + dx) * 4], &src.px[(size_t(y) * W + x) * 4], 4);
+        }
 }
 
 /// Everything a screen can show; -1 / 0 where the game has not said yet.
@@ -188,6 +351,11 @@ struct Values {
     double chase = 0;                                 // lights, rpm pattern: how far the chase has run, in bulbs (faster with revs)
     std::string number;                               // the rider's race number, from the profile
     int    hour = -1, minute = -1;
+    int    pos = 0, of = 0;                           // place in the race classification; 0 = none yet
+    double gap = -1;                                  // seconds behind the leader, or, leading, ahead of P2; -1 = none
+    int    gapLaps = 0;                               // whole laps behind the leader (leading: P2's laps behind us)
+    bool   leader = false;                            // leading a race (race 1 or race 2) right now
+    bool   lit = false;                               // preset = leader: draw the light on (the plugin decides per bike)
 };
 
 /// The average of the valid laps finished this event.
@@ -214,6 +382,15 @@ inline std::string Tenths(double s) {
 inline std::string Gear(int g) { return g <= 0 ? "N" : std::to_string(g); }
 inline std::string Speed(const Values& v, bool mph) {
     return v.speed < 0 ? "-" : std::to_string(int(v.speed * (mph ? 2.23694f : 3.6f) + 0.5f));
+}
+/// "+1.4" behind the leader, "-1.4" ahead of P2 when leading, "+1L" a lap or more down; "-" for none.
+inline std::string Gap(const Values& v) {
+    const char sign = v.leader ? '-' : '+';
+    if (v.gapLaps > 0) return std::string(1, sign) + std::to_string(v.gapLaps) + "L";
+    if (v.gap < 0) return "-";
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%c%.1f", sign, v.gap);
+    return buf;
 }
 inline std::string Clock(const Values& v) {
     if (v.hour < 0) return "--:--";
@@ -258,6 +435,8 @@ inline const char* Label(Widget w, bool mph) {
         case W_SPEED: return mph ? "MPH" : "KMH";
         case W_GEAR: return "GEAR";
         case W_CLOCK: return "TIME";
+        case W_POS: return "POS";
+        case W_GAP: return "GAP";
         default: return "LAP";
     }
 }
@@ -271,6 +450,8 @@ inline std::string Value(Widget w, const Values& v, bool mph) {
         case W_SPEED: return Speed(v, mph);
         case W_GEAR: return Gear(v.gear);
         case W_CLOCK: return Clock(v);
+        case W_POS: return laptimer::Position(v.pos, v.of);
+        case W_GAP: return Gap(v);
         default: return Tenths(v.live);
     }
 }
@@ -371,6 +552,7 @@ inline const std::vector<float>& DigitField(const std::string& num, int w, int h
 /// soft outline breathes round them, and a gear change lifts them toward white. Low-key on purpose:
 /// the accents are muted and dimmed, the motion slow.
 inline void Number(Image& im, const Spec& s, const Values& v) {
+    if (v.number.empty()) return;   // none in the profile: DigitField's sizes come out negative and fill the plate
     const int W = im.w, H = im.h, cw = W / 3;
     const double kPi = 3.14159265358979, kStroke = 0.12;
     const double rev = Clamp01(v.redline > 0 ? double(v.rpm) / v.redline : 0), level = 0.12 + 0.88 * rev;
@@ -459,6 +641,39 @@ inline void Lights(Image& im, const Spec& s, const Values& v) {
         }
 }
 
+// ---- leader: the race leader's light, an LED band like SMX's on the fork tubes under the plate ----
+// The real ones (SuperMotocross, since 2023) are a green band on each fork tube, lit only on the
+// leader's bike, switched by the timing loops. The canvas is the band, u along it: LEDs every 8
+// pixels, brightest along the middle. Unlit it is dark smoked lens with a trace of its colour.
+
+/// How lit the band is at `x` (0..1 along it) at time `t`: steady, pulse, or chase.
+inline double LeaderLevel(const Spec& s, double t, double x) {
+    switch (s.patternSet ? s.pattern : L_ALLON) {
+        case L_PULSE: return 0.45 + 0.55 * (0.5 + 0.5 * std::sin(6.283185307 * 1.2 * t));   // 1.2 beats a second
+        case L_CHASE: {   // a bright run sweeping along the band once a second, the rest glowing low
+            const double d = Frac(x - t), w = 0.3;
+            return d < w ? 0.35 + 0.65 * std::sin(3.14159265 * d / w) : 0.35;
+        }
+        default: return 1.0;
+    }
+}
+
+inline void Leader(Image& im, const Spec& s, const Values& v) {
+    const int W = im.w, H = im.h;
+    const Rgba c = s.accent1, off = Mix(Rgba{16, 16, 18, 255}, c, 0.1);
+    for (int x = 0; x < W; ++x) {
+        const double lv = v.lit ? LeaderLevel(s, v.t, (x + 0.5) / W) : 0;
+        const bool seam = x % 8 == 7;   // between two LEDs
+        for (int y = 0; y < H; ++y) {
+            const double a = (y + 0.5) / H - 0.5, core = std::exp(-(a * a) / (0.18 * 0.18));
+            Rgba p = Mix(off, c, lv * (seam ? 0.55 : 1.0));
+            p = Mix(p, Rgba{255, 255, 255, 255}, lv * core * (seam ? 0.1 : 0.35));   // the diodes burn white-hot at the centre
+            uint8_t* q = &im.px[(size_t(y) * W + x) * 4];
+            q[0] = p.r, q[1] = p.g, q[2] = p.b, q[3] = 255;
+        }
+    }
+}
+
 /// The screen, row 0 = image top, at the spec's canvas size.
 inline void Draw(Image& im, const Spec& s, const Values& v) {
     const int W = s.width(), H = s.height();
@@ -485,6 +700,7 @@ inline void Draw(Image& im, const Spec& s, const Values& v) {
         case P_RIMS: Rims(im, s, v); break;
         case P_NUMBER: Number(im, s, v); break;
         case P_LIGHTS: Lights(im, s, v); break;
+        case P_LEADER: Leader(im, s, v); break;
         case P_SINGLE: {  // one widget filling the screen, its name under it
             const int bigH = H * 64 / 100;
             if (s.widget == W_RPM) {
@@ -547,7 +763,7 @@ inline Pack ParsePack(const std::string& text, std::string* bad = nullptr) {
         return *out = int(d + 0.5), true;
     };
     Lines(text, bad,
-          [&](const std::string& s) {
+          [&](const std::string& s, const std::string&) {
               inPack = s == "pack", l = nullptr;
               if (inPack) return true;
               const std::string kind = s.substr(0, s.find(' '));
@@ -658,8 +874,14 @@ inline int FrameIndex(const Layer& l, const Values& v, bool mph, double t) {
 }
 
 /// A pack's screen at its canvas size, row 0 = top. Without layers it is the built-in `preset`.
-inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
-    if (p.layers.empty()) return Draw(im, p.spec, v);
+/// `units`: 0 km/h, 1 mph, -1 the pack's own.
+inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int units = -1) {
+    const bool mph = units < 0 ? p.spec.mph : units == 1;
+    if (p.layers.empty()) {
+        Spec s = p.spec;
+        s.mph = mph;
+        return Draw(im, s, v);
+    }
     const int W = p.spec.width(), H = p.spec.height();
     im.init(W, H);
     im.fill(0, 0, W, H, p.spec.bg);
@@ -670,18 +892,18 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
                 Blit(im, l.pic, 0, 0, l.pic.w, l.pic.h, x, y, w, h);
                 break;
             case L_FRAMES: {
-                const int i = FrameIndex(l, v, p.spec.mph, t), cw = l.pic.w / l.cols, chh = l.pic.h / l.rows;
+                const int i = FrameIndex(l, v, mph, t), cw = l.pic.w / l.cols, chh = l.pic.h / l.rows;
                 Blit(im, l.pic, (i % l.cols) * cw, (i / l.cols) * chh, cw, chh, x, y, w, h);
                 break;
             }
             case L_TEXT: {
-                const std::string s = l.shows ? Value(l.show, v, p.spec.mph) : l.label;
+                const std::string s = l.shows ? Value(l.show, v, mph) : l.label;
                 const int k = laptimer::FitScale(s, w, h), tw = laptimer::TextCols(s) * k;
                 laptimer::Text(im, s, l.align < 0 ? x : l.align > 0 ? x + w - tw : x + (w - tw) / 2, y + (h - 7 * k) / 2, k, l.color);
                 break;
             }
             case L_BAR: {   // fills along its long side: left to right, or bottom up when taller than wide
-                const double val = l.show == W_RPM ? v.rpm : v.speed < 0 ? 0 : v.speed * (p.spec.mph ? 2.23694 : 3.6);
+                const double val = l.show == W_RPM ? v.rpm : v.speed < 0 ? 0 : v.speed * (mph ? 2.23694 : 3.6);
                 const double hi = l.max > 0 ? l.max : l.show == W_RPM ? (v.redline > 0 ? v.redline : 15000) : 150;
                 double f = val / hi;
                 f = f < 0 ? 0 : f > 1 ? 1 : f;
@@ -693,6 +915,395 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t) {
             }
         }
     }
+}
+
+// ---- the race: who leads, and which drawn light is whose ----
+
+/// A leader band's glow `dist` metres from the camera.
+///  - Three shells: the band swollen along its normals by `shell` metres, at `gain`. Past 2.5 m they grow with
+///    the distance, up to 4 times at 10 m.
+///  - A halo: 8 copies round each of 4 rings, `ring` screen pixels out (at 1080 lines), at `ringGain`, fading to
+///    almost nothing at the outer ring, each ring read from a blurrier mip, so the edge is soft. The rings
+///    are 3 px apart in the leader's own view and 4.5 px from 5 m (wider and brighter there, so the edge that
+///    shows past the leader's legs from behind is plain), less than the band is tall on screen at any distance
+///    it is seen from (11 px at 10 m), so the copies overlap into one soft patch. The halo other glowing parts get puts its copies a fixed 1-16 cm
+///    apart: on a thin band that tore into loose green pieces (70 px apart in the leader's own view at 0.7 m,
+///    blocks at 5 and 10 m).
+struct LegGlow { float shell[3], gain[3], ring[4], ringGain[4]; };
+inline LegGlow LeaderGlow(float dist) {
+    const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 4.0f);
+    // Past 2.5 m the halo widens and brightens, fully from 5 m: seen from behind only its edge shows beside
+    // the leader's legs and rear wheel, and it has to be plain there at 4-12 m. Nearer, the leader's own view.
+    const float t = (std::min)((std::max)(0.0f, (dist - 2.5f) / 2.5f), 1.0f);
+    const float w = 1.0f + 0.5f * t;
+    auto mix = [t](float nearV, float farV) { return nearV + (farV - nearV) * t; };
+    return {{0.008f * grow, 0.02f * grow, 0.04f * grow}, {0.9f, 0.55f, 0.3f}, {3 * w, 6 * w, 9 * w, 12 * w},
+            {mix(0.6f, 0.75f), mix(0.4f, 0.55f), mix(0.22f, 0.36f), mix(0.08f, 0.15f)}};
+}
+
+inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)
+
+struct V3 { float x = 0, y = 0, z = 0; };
+inline float Dist(V3 a, V3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+
+/// What the game says about the race: the classification in order and where everyone is.
+struct Race {
+    int session = -1, state = 0;
+    std::vector<int> order;        // race numbers, P1 first
+    std::vector<int> gapMs, gapLaps;   // per entry of `order`: behind the leader
+    struct Pos { int num; V3 at; float tp = -1; float yaw = kNoYaw; };   // tp: 0..1 along the centreline, -1 unknown; yaw: degrees from north
+    static constexpr float kNoYaw = -1000.0f;
+    std::vector<Pos> where;        // RaceTrackPosition, metres
+    int me = -1;                   // our race number: the entry at our telemetry position
+    int leader() const { return IsRace(session) && !order.empty() ? order[0] : -1; }
+    const V3* at(int num) const {
+        for (const Pos& p : where)
+            if (p.num == num) return &p.at;
+        return nullptr;
+    }
+    const Pos* pos(int num) const {
+        for (const Pos& p : where)
+            if (p.num == num) return &p;
+        return nullptr;
+    }
+    float trackPos(int num) const {
+        for (const Pos& p : where)
+            if (p.num == num) return p.tp;
+        return -1;
+    }
+};
+
+/// Which race number is ours. Another rider must never be taken for us: a client whose own rider
+/// is missing from RaceTrackPosition, with another rider 1.1 m away on the gate, took that rider's
+/// number when "us" was the nearest listed rider within 3 m.
+///  1. The game names our rider (EventInit) and every entry (RaceAddEntry): exactly one entry of
+///     our name is sure, and nothing overrides it.
+///  2. Else a position match: one RaceTrackPosition entry within kNear of our telemetry position
+///     (plus what we rode since the last pass: the two can be a sample apart), every other entry at
+///     least kApart further (two bikes' centres are never that close side by side), the same entry all the way through kHold metres
+///     of our own riding. A break starts the count again.
+///  3. Unsure: the last sure number stays (-1 if there never was one).
+/// The profile's race_number is not used: the server renumbers a rider whose number is taken.
+struct WhoAmI {
+    static constexpr float kNear = 0.4f, kApart = 0.6f, kHold = 15.0f;
+    enum How { NONE, NAME, PLACE };
+    std::string name;                                 // our rider's name, as EventInit gives it
+    std::vector<std::pair<int, std::string>> entries; // RaceAddEntry: number, name
+    int me = -1;
+    How how = NONE;
+    int cand = -1;                                    // the position match being held
+    float held = 0;                                   // metres we rode with it holding
+    V3 last;
+    bool lastOk = false;
+
+    static std::string Key(const std::string& s) {    // names compared trimmed, case-blind
+        size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t");
+        std::string k = a == std::string::npos ? "" : s.substr(a, b - a + 1);
+        for (char& c : k) c = char(std::tolower((unsigned char)c));
+        return k;
+    }
+    void byName() {
+        if (Key(name).empty()) return;
+        int found = -1, n = 0;
+        for (const auto& e : entries)
+            if (Key(e.second) == Key(name)) found = e.first, ++n;
+        if (n == 1) me = found, how = NAME;
+        else if (how == NAME) me = -1, how = NONE;   // our name gone or doubled: that number may be someone else's
+    }
+    void event(const std::string& riderName) { name = riderName, cand = -1, held = 0, lastOk = false; byName(); }
+    void clear() { entries.clear(), me = -1, how = NONE, cand = -1, held = 0, lastOk = false; }
+    void add(int num, const std::string& who) {
+        for (auto& e : entries)
+            if (e.first == num) { e.second = who; byName(); return; }
+        entries.push_back({num, who});
+        byName();
+    }
+    void remove(int num) {
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const std::pair<int, std::string>& e) { return e.first == num; }), entries.end());
+        byName();
+    }
+    /// One RaceTrackPosition pass with our telemetry position. Returns true when `me` changed.
+    bool sample(const std::vector<Race::Pos>& where, V3 ours) {
+        const int was = me;
+        if (how == NAME) return false;
+        float d1 = 1e9f, d2 = 1e9f;
+        int n1 = -1;
+        for (const Race::Pos& p : where) {
+            const float d = Dist(p.at, ours);
+            if (d < d1) d2 = d1, d1 = d, n1 = p.num;
+            else if (d < d2) d2 = d;
+        }
+        const float step = lastOk ? Dist(ours, last) : 0;
+        last = ours, lastOk = true;
+        const int c = d1 <= kNear + (std::min)(step, 1.0f) && d2 - d1 >= kApart ? n1 : -1;
+        if (c < 0 || c != cand) { cand = c, held = 0; return false; }
+        if (step < 5.0f) held += step;   // a jump (a reset to the pit) is not riding
+        if (held >= kHold && me != cand) me = cand, how = PLACE;
+        return me != was;
+    }
+};
+
+/// Our place, the gap, and whether we lead, into `v`.
+inline void Standing(const Race& r, Values& v) {
+    v.pos = v.of = 0, v.gap = -1, v.gapLaps = 0, v.leader = false;
+    if (r.me < 0) return;
+    for (size_t i = 0; i < r.order.size(); ++i) {
+        if (r.order[i] != r.me) continue;
+        v.pos = int(i) + 1, v.of = int(r.order.size());
+        v.leader = i == 0 && IsRace(r.session);
+        const size_t g = i == 0 ? 1 : i;   // leading: how far P2 is behind us
+        if (g < r.order.size() && g < r.gapMs.size()) {
+            v.gapLaps = g < r.gapLaps.size() ? r.gapLaps[g] : 0;
+            v.gap = r.gapMs[g] >= 0 ? r.gapMs[g] / 1000.0 : -1;
+        }
+        return;
+    }
+}
+
+/// The lights of `eye` round the anchor light `a`, taken to be rider `anchor`: each other light
+/// goes to the one rider whose distance from the anchor rider matches its distance from the anchor
+/// light (-1 when none or several do). Returns how many found a rider; `err` sums their misses.
+inline int MatchAround(const std::vector<V3>& eye, size_t a, const Race& r, int anchor, std::vector<int>& who, float* err) {
+    const V3* at = r.at(anchor);
+    who.assign(eye.size(), -1);
+    *err = 0;
+    if (!at) return 0;
+    int found = 0;
+    for (size_t k = 0; k < eye.size(); ++k) {
+        const float d = Dist(eye[k], eye[a]);
+        if (d < 0.3f) { who[k] = anchor; continue; }   // the anchor's light again (another pass)
+        const float tol = (std::max)(1.5f, 0.08f * d);
+        int best = -1, hits = 0;
+        float bestErr = tol;
+        for (const Race::Pos& p : r.where) {
+            if (p.num == anchor) continue;
+            const float e = std::fabs(Dist(p.at, *at) - d);
+            if (e < tol) ++hits;
+            if (e < bestErr) bestErr = e, best = p.num;
+        }
+        if (hits != 1) continue;
+        // The follow and chase cameras look along the anchor rider's way: a light further down the
+        // view (more -z) is a rider ahead on the track. A rider who is ahead but drawn behind, or the
+        // other way round, costs as much as a miss (a pair of riders is the same distance apart
+        // either way round; this tells them apart).
+        const float tpA = r.trackPos(anchor), tpB = r.trackPos(best);
+        if (tpA >= 0 && tpB >= 0 && std::fabs(eye[k].z - eye[a].z) > 3.0f) {
+            float dt = tpB - tpA;
+            dt -= std::floor(dt + 0.5f);   // round the lap: -0.5..0.5
+            if (std::fabs(dt) > 0.003f && (dt > 0) != (eye[k].z < eye[a].z)) { *err += tol; continue; }
+        }
+        who[k] = best, *err += bestErr, ++found;
+    }
+    return found;
+}
+
+/// Onboard, our own band in view under 1 m (`a`): each light by WHERE it is from ours, not only how far.
+/// Distance alone can't tell a gate apart: the middle of three riders 1.15 m apart has one at 1.15 m on
+/// each side, and with a 1.5 m tolerance the rider next to the edge one fits both neighbours.
+///  - Our band sits on our fork, straight ahead of our head: its place in the camera's space is the way the
+///    bike faces on screen, the head turned to look left, right or back too (the band is drawn then as well).
+///  - Our yaw (RaceTrackPosition, degrees from north) turns each rider's offset from us into that frame. The
+///    game's world is left-handed: facing +X (yaw 90) the rider at lower Z is on the right (seen in game).
+///  - Each light costs, against each rider, the miss in distance plus the miss in direction (as an arc at
+///    most kArc metres out: the direction is only known to some degrees). Lights go to riders one to one,
+///    the closest fit first. A light stays dark when no rider fits within reach, or when its second-best
+///    rider fits less than kSure worse: a wrong bike lit is worse than a dark one.
+/// Returns false, leaving `who` as it was, when it can't be used: no yaw for us, or our band so close
+/// below the head that it gives no direction.
+/// The core: lights against riders, given the bike's forward on screen (fx, fy: x right, y ahead of the
+/// camera) and the screen origin `o` the offsets are taken from: our own band, or (`fromHead`) the camera
+/// on our head, 0.35 m behind where the bands sit on their bikes. Fills `who`; returns how many lights
+/// were named and their summed cost.
+struct PlaceFit { int named = 0; float cost = 0; };
+inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, float fx, float fy, const Race& r, const Race::Pos& me, std::vector<int>& who) {
+    constexpr float kSure = 0.45f, kArc = 4.0f, kPi = 3.14159265f, kHeadToBand = 0.35f;
+    const float rx = fy, ry = -fx;   // the bike's right on screen
+    const float h = me.yaw * kPi / 180.0f, sh = std::sin(h), ch = std::cos(h);
+    static std::vector<float> px, py, pd;   // each rider's offset on screen; kept: no allocation per frame (static: the render thread only; a DLL locked to a rider has no TLS)
+    static std::vector<int> num;
+    static std::vector<char> taken, done;
+    const size_t n = r.where.size(), m = eye.size();
+    px.resize(n), py.resize(n), pd.resize(n), num.resize(n), taken.assign(n, 0);
+    for (size_t j = 0; j < n; ++j) {
+        const V3 d{r.where[j].at.x - me.at.x, r.where[j].at.y - me.at.y, r.where[j].at.z - me.at.z};
+        const float fwd = d.x * sh + d.z * ch + (fromHead ? kHeadToBand : 0.0f), right = d.x * ch - d.z * sh;
+        px[j] = fwd * fx + right * rx, py[j] = fwd * fy + right * ry;
+        pd[j] = std::sqrt(fwd * fwd + right * right), num[j] = r.where[j].num;
+        taken[j] = r.where[j].num == me.num;
+    }
+    who.assign(m, -1);
+    done.assign(m, 0);
+    if (!fromHead)
+        for (size_t k = 0; k < m; ++k)
+            if (Dist(eye[k], o) < 0.3f) who[k] = me.num, done[k] = 1;   // our own band (another pass)
+    auto cost = [&](size_t k, size_t j) {
+        const float dx = eye[k].x - o.x, dy = -(eye[k].z - o.z);
+        const float d = std::sqrt(dx * dx + dy * dy);
+        const float turn = std::fabs(std::atan2(dx * py[j] - dy * px[j], dx * px[j] + dy * py[j]));   // angle between the two
+        return std::fabs(d - pd[j]) + turn * (std::min)((std::min)(d, pd[j]), kArc);
+    };
+    PlaceFit fit;
+    for (;;) {   // the closest fit left first
+        float best = 1e9f;
+        size_t bk = m, bj = n;
+        for (size_t k = 0; k < m; ++k) {
+            if (done[k]) continue;
+            for (size_t j = 0; j < n; ++j)
+                if (!taken[j]) { const float c = cost(k, j); if (c < best) best = c, bk = k, bj = j; }
+        }
+        if (bk == m) break;
+        float second = 1e9f;   // the light's next rider, and the rider's next light
+        for (size_t j = 0; j < n; ++j)
+            if (!taken[j] && j != bj) second = (std::min)(second, cost(bk, j));
+        for (size_t k = 0; k < m; ++k)
+            if (!done[k] && k != bk && Dist(eye[k], eye[bk]) >= 0.3f) second = (std::min)(second, cost(k, bj));
+        if (best <= 0.8f + 0.08f * pd[bj] && second - best >= kSure) {
+            for (size_t k = 0; k < m; ++k)   // the same light drawn again (another pass) goes with it
+                if (!done[k] && Dist(eye[k], eye[bk]) < 0.3f) who[k] = num[bj], done[k] = 1, ++fit.named, fit.cost += best;
+            taken[bj] = 1;
+        } else {
+            done[bk] = 1;   // stays dark
+        }
+    }
+    return fit;
+}
+inline bool MatchByPlace(const std::vector<V3>& eye, size_t a, const Race& r, std::vector<int>& who) {
+    const Race::Pos* me = r.pos(r.me);
+    if (!me || me->yaw == Race::kNoYaw) return false;
+    const V3 o = eye[a];
+    const float fl = std::sqrt(o.x * o.x + o.z * o.z);
+    if (fl < 0.15f) return false;
+    FitByPlace(eye, o, false, o.x / fl, -o.z / fl, r, *me, who);
+    return true;
+}
+/// Onboard with our own band not drawn (or our bike not drawn at all): the way the bike faces on screen is
+/// solved from the lights. Each rider in turn is taken for the nearest light, which fixes the turn; the turn
+/// under which the most lights find a rider, at the least cost, wins. When another turn fits as well and
+/// names any light differently (the middle of a gate row looks the same turned round), every light stays dark.
+inline bool MatchFromHead(const std::vector<V3>& eye, const Race& r, std::vector<int>& who) {
+    const Race::Pos* me = r.pos(r.me);
+    if (!me || me->yaw == Race::kNoYaw || eye.empty()) return false;
+    constexpr float kPi = 3.14159265f;
+    size_t k0 = 0;
+    for (size_t k = 1; k < eye.size(); ++k)
+        if (Dist(eye[k], V3{}) < Dist(eye[k0], V3{})) k0 = k;
+    const float la = std::atan2(-eye[k0].z, eye[k0].x);   // the nearest light's angle on screen (x right, y ahead)
+    const float h = me->yaw * kPi / 180.0f, sh = std::sin(h), ch = std::cos(h);
+    static std::vector<int> w, best;
+    auto turnFor = [&](const Race::Pos& p) {
+        const float dx = p.at.x - me->at.x, dz = p.at.z - me->at.z;
+        const float fwd = dx * sh + dz * ch + 0.35f, right = dx * ch - dz * sh;
+        return la - std::atan2(fwd, right);   // turns the bike's (right, ahead) onto the screen
+    };
+    PlaceFit top;
+    float topTurn = 0;
+    for (const Race::Pos& p : r.where) {   // the best turn
+        if (p.num == me->num) continue;
+        const float turn = turnFor(p);
+        const PlaceFit f = FitByPlace(eye, V3{}, true, -std::sin(turn), std::cos(turn), r, *me, w);
+        if (f.named > top.named || (f.named == top.named && f.named > 0 && f.cost < top.cost)) top = f, topTurn = turn, best = w;
+    }
+    bool tie = false;
+    for (const Race::Pos& p : r.where) {   // another turn as good that names a light differently
+        if (p.num == me->num || top.named == 0 || tie) continue;
+        const float turn = turnFor(p);
+        float apart = std::fabs(turn - topTurn);
+        apart = std::fabs(apart - 2 * kPi * std::floor(apart / (2 * kPi) + 0.5f));
+        if (apart < 0.35f) continue;
+        const PlaceFit f = FitByPlace(eye, V3{}, true, -std::sin(turn), std::cos(turn), r, *me, w);
+        tie = f.named == top.named && f.cost <= top.cost + 0.45f && w != best;
+    }
+    if (top.named == 0) return false;
+    if (tie) who.assign(eye.size(), -1);
+    else who = best;
+    return true;
+}
+
+/// Which rider each light drawn this frame is on. `eye[k]` is where draw k put the light part, in
+/// the camera's space (the translation of its modelview). The light sits on the fork, so its
+/// matrix carries the rake and the steering: only distances are trusted, and they are the same in
+/// the camera's space as in the world. The light nearest the camera, within `nearMax` (the onboard,
+/// chase and follow cameras ride with one bike), is the anchor:
+///  - riding, it is our own bike, and every other light goes to the rider whose distance from us
+///    matches its distance from ours;
+///  - spectating (our bike not there), every rider is tried as the anchor, and the anchor is the one
+///    rider under whom more of the other lights find a rider than under any other; a tie names no one.
+/// A light no rider matches, or several do, gets -1.
+/// `onboard`: our own band was seen under 1 m from the camera a moment ago, so the camera is the
+/// onboard one (a chase camera never comes that close to our fork).
+inline void MatchLights(const std::vector<V3>& eye, const Race& r, std::vector<int>& who, float nearMax = 7.0f, bool onboard = false) {
+    who.assign(eye.size(), -1);   // into the caller's vector, and scratch kept: no allocation per frame
+    if (eye.empty()) return;
+    size_t a = 0;
+    for (size_t k = 1; k < eye.size(); ++k)
+        if (Dist(eye[k], V3{}) < Dist(eye[a], V3{})) a = k;
+    float err;
+    const V3* me = r.me >= 0 ? r.at(r.me) : nullptr;
+    // From the onboard camera our own band is under 1 m away, and not drawn at all when we look back
+    // or aside; from a chase or follow camera it is over 2 m. A nearest light 1 to 2 m out, or any light
+    // past 1 m while we ride onboard, is another rider's: the one rider that far from us.
+    const float first = Dist(eye[a], V3{});
+    if (me && first >= 1.0f && (first < 2.0f || onboard)) {
+        if (MatchFromHead(eye, r, who)) {   // where each light is, our band out of the picture
+            for (size_t k = 0; k < eye.size(); ++k)
+                if (who[k] == r.me) who[k] = -1;
+            return;
+        }
+        const float tol = 0.7f + 0.05f * first;   // the camera sits on our head, not on our position
+        int pick = -1, n = 0;
+        for (const Race::Pos& p : r.where)
+            if (p.num != r.me && std::fabs(Dist(p.at, *me) - first) < tol) pick = p.num, ++n;
+        if (n != 1) return;
+        MatchAround(eye, a, r, pick, who, &err);
+        for (size_t k = 0; k < eye.size(); ++k)
+            if (who[k] == r.me) who[k] = -1;   // our own band is never this far from the onboard camera
+        return;
+    }
+    if (first > nearMax) return;
+    if (me) {   // riding
+        MatchAround(eye, a, r, r.me, who, &err);
+        bool others = false;
+        for (size_t k = 0; k < eye.size(); ++k) others |= Dist(eye[k], eye[a]) >= 0.3f;
+        if (first < 1.0f && others) MatchByPlace(eye, a, r, who);   // ours under 1 m: the onboard camera, where it is says more
+        if (!others || first < 1.0f) return;   // only our light in view, or ours under 1 m: the onboard camera
+        // A chase or follow camera: a rider beside us can be nearer the camera than our own light. Ours is
+        // the light within reach under which the other lights find the most riders; a tie names no one.
+        int bestN = 0, ties = 0;
+        float bestErr = 1e9f;
+        static std::vector<int> w, bestWho;
+        for (size_t k = 0; k < eye.size(); ++k) {
+            bool again = Dist(eye[k], V3{}) > nearMax;
+            for (size_t j = 0; j < k && !again; ++j) again = Dist(eye[j], eye[k]) < 0.3f;   // the same light, another pass
+            if (again) continue;
+            const int n = MatchAround(eye, k, r, r.me, w, &err);
+            if (n == 0) continue;
+            if (n > bestN || (n == bestN && err < bestErr - 0.5f)) bestN = n, bestErr = err, bestWho = w, ties = 0;
+            else if (n == bestN && std::fabs(err - bestErr) <= 0.5f) ++ties;
+        }
+        if (bestN > 0) { if (ties) who.assign(eye.size(), -1); else who = bestWho; return; }
+        int inReach = 0;   // no other light fits round any: ours is the one light within reach, if there is one
+        for (size_t k = 0; k < eye.size(); ++k) inReach += Dist(eye[k], V3{}) <= nearMax && Dist(eye[k], eye[a]) >= 0.3f;
+        if (inReach) who.assign(eye.size(), -1);
+        return;
+    }
+    int bestN = 0, bestRider = -1, ties = 0;
+    float bestErr = 1e9f;
+    static std::vector<int> w, bestWho;
+    bestWho.assign(eye.size(), -1);
+    for (const Race::Pos& p : r.where) {
+        const int n = MatchAround(eye, a, r, p.num, w, &err);
+        if (n == 0) continue;
+        if (me && p.num == r.me) err -= 1.0f;   // riding: our own bike wins any close call
+        if (n > bestN || (n == bestN && err < bestErr - 0.5f)) bestN = n, bestErr = err, bestRider = p.num, bestWho = w, ties = 0;
+        else if (n == bestN && std::fabs(err - bestErr) <= 0.5f) ++ties;
+    }
+    if (bestRider < 0 || ties) { who.assign(eye.size(), -1); return; }
+    who = bestWho;
+}
+inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false) {
+    std::vector<int> who;
+    MatchLights(eye, r, who, nearMax, onboard);
+    return who;
 }
 
 /// Which channels another writer is feeding through the game integration's display block, from each

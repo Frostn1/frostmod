@@ -14,6 +14,7 @@
 #include "../src/gfxcfg.h"
 #include "../src/lookupguard.h"
 #include "../src/replayguard.h"
+#include "../src/crashguards.h"
 #include "../src/mapguard.h"
 #include "../src/nanrecover.h"
 #include "../src/offsets.h"
@@ -99,6 +100,17 @@ static void Coverage() {
     Covered("nanrecover reset", nanrecover::kRvaReset);
     Covered("replayguard seek", replayguard::kRvaSeek);
     Covered("replayguard decoder", replayguard::kRvaDecodeLo);
+    for (const auto& c : crashguards::kStubs) {
+        Covered(c.tag, c.rva);
+        for (const auto& w : c.win) if (w.bytes) Covered(c.tag, w.rva);
+        for (const auto& d : c.cell) if (d.rva) Covered(c.tag, d.rva);
+    }
+    for (uint32_t rva : {crashguards::kWeatherFn, crashguards::kCompressFn,
+                         crashguards::kCompressTestAt, crashguards::kAudioCloseFn,
+                         crashguards::kAudioFreeListAt, crashguards::kUploadFn, crashguards::kUploadLoopAt,
+                         crashguards::kCacheSite, crashguards::kFreadAt, crashguards::kCacheMiss,
+                         crashguards::kCacheEntryAt, crashguards::kCacheIndexAt})
+        Covered("crashguards", rva);
     for (const auto& c : tyrelog::kChecks) Covered(c.what, c.rva);
     for (const auto& s : gfxcfg::kSites) Covered("gfxcfg", s.rva);
     for (const auto& c : lookupguard::kClamps) {
@@ -142,7 +154,8 @@ static void Coverage() {
                             ptr64::kRvaDispatch, ptr64::kRvaJumpTable, ptr64::kRvaFixedSite, riderinfo::kRvaFn,
                             riderinfo::kRvaFill, riderinfo::kRvaCase, riderinfo::kRvaCaller, mipmap::kRvaBox,
                             mipmap::kRvaColumn, mipmap::kRvaRow, eventcfg::kRvaFn, eventcfg::kRvaSite,
-                            eventcfg::kRvaBack, eventcfg::kRvaCall, eventcfg::kRvaCallWin})
+                            eventcfg::kRvaBack, eventcfg::kRvaCall, eventcfg::kRvaCallWin, pathwalk::kRvaOpen,
+                            pathwalk::kRvaWalk, pathwalk::kRvaCall, pathwalk::kRvaNotFound})
             Covered("sessionguards", r);
     }
 }

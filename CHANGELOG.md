@@ -5,6 +5,12 @@
 FrostServer on any stock dedicated server.
 
 ### Added
+- **Animate 1.0.1 can be locked to one rider.** mxbsecure's plugin opens a copy of `animate.dlo`
+  locked to a GUID, for that rider only. A locked copy doesn't update itself.
+- **Animate 1.0.0: its own version and an in-game menu.** `animate.dlo` now has a version of its
+  own (file properties: Animate 1.0.0), released as `animate-vX.Y.Z` on Frostn1/animate and no
+  longer with every FrostMod tag. `Home` opens its menu, in the Spectra menu's look: the watch
+  faces as live previews, and switches for animated paints, screen glow and updates.
 - **All of FrostServer through `dinput8.dll`.** A stock dedicated server never loads plugins,
   so `dinput8.dll` beside `mxbikes.exe` now runs the whole of FrostServer on a `-dedicated`
   start, not only the server fixes. That covers `frostserver.yaml` with an on/off key per fix
@@ -15,8 +21,25 @@ FrostServer on any stock dedicated server.
 - **`api_bind`**: who can reach the HTTP API. It answers this PC only (`127.0.0.1`) until you
   set `'0.0.0.0'`, so an update opens no new port to the internet. `http: false` turns the API
   off.
+- **The game integration on its own: `gi.dlo`.** The same binary as `frostmod.dll`, dropped into
+  the game's `plugins` folder under the name `gi.dlo`, runs with no MXB App and no injector. Its
+  settings are `gi.ini` beside it (the same keys as `frostmod_radar.cfg`, which it reads until
+  `gi.ini` exists), the rest of its files go in `plugins\gi\`, and the server filter is on
+  unless `filter=0`. What only MXB App reads (session block, Game SDK feed, command files,
+  master list, protection log) stays off. Next to the app's `frostmod.dlo` it stands down and
+  says so in the log, so the copy the app keeps current is the one that runs. MXB App's install
+  names and files are unchanged. Releases attach `gi.dlo` and `GameIntegration.zip` (the same
+  file with a README for players), its file properties name `gi.dlo`, and its filter rules are
+  `plugins\gi\serverfilter.yaml`.
 
 ### Changed
+- **The in-game menu (F8) looks and works like Spectra's F11 menu.** It is the same kind of
+  window: smooth text, rounded glass panel, tabs (Mods, Bike, Overlay) across the top. Click a
+  tab or a row; on/off rows show Spectra's round switch. Every row keeps its key, which works
+  from any tab, and Tab or the arrow keys switch tabs. The window fits its text at every
+  overlay size, and a click on it no longer reaches the game. It is titled Game Integration.
+- Material shaders, Roost and dust, Video screen and Pet are no longer in the F8 menu: they
+  belong to Spectra and Animate. Their settings and saved values are unchanged.
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,
   their own counters, and their own API port: through `dinput8.dll` the API listens on the
   server's own game port unless `port` or `api_bind` sets one, and moves to the next free port
@@ -24,16 +47,57 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **0.66.1: the F8 menu has its text in the main menu again.** The game leaves a GL error pending there, which made the font build fail on most starts, so the menu showed empty boxes for the whole session.
+- **My Bike Swap 1.0.5: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
+  swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
+  bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read
+  from the real bike's `.pkz`. That name now reads the swap's own file, on your bike only; other riders
+  and the real bike are unchanged. The shadow-name rules are covered by a host test
+  (`mybikeswap_shadow_test`).
+  A swap with a plain `model.edf` now casts a shadow mesh made from that model (no textures, untextured
+  materials, no lower-detail copies), written into its bike-list entry under every name its `gfx.cfg`
+  shadow blocks ask for. So the shadow has the swap's outline and every part on it, also when the swap
+  ships no shadow mesh at all (`model.edf` and a `gfx.cfg` only, like many KTM swaps) and when its own
+  `model_s.edf` lacks parts added to the model only (handguards). Shadow blocks that no file can stand
+  in for by name now cast it too: a block naming `model.edf` itself or an `.hrc` that names it (the game
+  cast the textured model: a turquoise smear), an `.hrc` naming a shadow mesh the swap doesn't ship, or a
+  path such as `..\<bike>\model_shadow.edf` (both cast the stock bike's shadow). The entry gets its own
+  `gfx.cfg` with those blocks pointed at the made mesh. When no mesh can be made, the swap's own low model
+  is used, else the stock bike's. A locked `model.edf` is never made into one, nor is a model with no EXT
+  table (one object: such a swap draws without its handlebars and fork anyway). `mybikeswap.log` has one
+  line per swap saying which shadow it casts and why.
 - `frostserver.yaml` saved with a BOM (Notepad) or with an edited first line was replaced with
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.
 - The plugin no longer waits for the game's code on the game's thread.
+- **Straight Rhythm closed the game with three riders or more (`mxbikes.exe+0x104A30`).** The
+  start order of the head-to-head formats is sorted before each round, and the last loop of that
+  sort never ended once a third rider was in: it ran off the end of its list. It now stops at the
+  last rider and the round goes on. Off with `racesortfix=0`.
+- **Crash at the first menu sound when the game has no sound channels (`mxbikes.exe+0x288C40`).**
+  That happens when Windows gives the game none, with `max_sounds=0`, and after a display change
+  when no audio device answers. The game now runs on without that sound. Off with `soundguard=0`.
+- **Crash on a damaged texture cache (`mxbikes.exe+0x231F6E`).** A cache file that was cut short,
+  by a full disk for example, sent the game off the end of the texture. A damaged entry is now
+  dropped and the game makes it again from the original. A texture the game had no memory for
+  (`+0x142750`, `+0x144DA8`) is black instead of a crash. Off with `textureguard=0`.
+- **Three smaller ones:** the gear page with a rider whose menu animation is empty
+  (`mxbikes.exe+0xE80B8`), a model with no animations (`+0x21C9D9`), and weather set after the
+  event closed (`+0x1BB0CD`). Off with `crashguard=0`.
 - **Crash watching a replay (`mxbikes.exe+0x12CD79`, `+0x12CDAC`).** Moving a replay to a
   frame, the game decodes the recording forward using lengths read out of the recording
   itself, and checks none of them against its end. A record that does not fit walks the read
   off the recording and the game goes to desktop. A seek that does that now leaves the replay
   where it was and gets the game's own "no such frame" answer. 70 reports from 63 riders since
   October 15, 68 of them in a replay and 59 on a server. Off with `replayguard=0`.
+- **Crash on servers loading a setup (`msvcr90.dll+0x36EDE` under `mxbikes.exe+0x5DD91`).**
+  Loading a bike setup in some modes, the game builds the path of the series' setup file
+  with the series index taken from the bike index's slot, never set on that path. When the
+  bike's number is past the end of the series list the path is built from whatever follows the
+  list, and the string read runs off the end of memory. That index is now "no series" (-1,
+  the game's own value for it) when it is not a series, so no series setup is loaded instead.
+  An index that is a series is left alone. 53 reports from 36 riders, 50 of them on a server. Off
+  with `lookupguard=0`.
 
 ## 2026-12-07 - v0.66.0
 

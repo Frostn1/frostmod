@@ -24,6 +24,7 @@
 #include "lookupguard.h"
 #include "setupguard.h"
 #include "replayguard.h"
+#include "crashguards.h"
 
 namespace guards {
 
@@ -47,9 +48,14 @@ std::atomic<bool> listboxguard_on{true};
 std::atomic<bool> ptr64fix_on{true};
 std::atomic<bool> riderinfoguard_on{true};
 std::atomic<bool> replayguard_on{true};
+std::atomic<bool> racesortfix_on{true};
+std::atomic<bool> soundguard_on{true};
+std::atomic<bool> textureguard_on{true};
+std::atomic<bool> crashguard_on{true};
 std::atomic<bool> setupguard_on{true};
 std::atomic<bool> mipmapguard_on{true};
 std::atomic<bool> eventcfgguard_on{true};
+std::atomic<bool> pathguard_on{true};
 std::atomic<bool> lookupguard_on{true};
 std::atomic<bool> animguard_on{true};
 std::atomic<bool> nanrecover_on{true};
@@ -516,7 +522,7 @@ static uint8_t*              g_mgStubs = nullptr;       // kept after revert: a 
 static uintptr_t             g_mgMapFn = 0, g_mgUnmapFn = 0, g_mgBindFn = 0;   // where this build has them
 static uint8_t               g_mgMapOrig[mapguard::kCallLen], g_mgUnmapOrig[mapguard::kCallLen];
 
-static mapguard::Verdict MgClassify(const void* p, size_t size, mapguard::Region* bad) {
+static mapguard::Verdict MgQuery(const void* p, size_t size, mapguard::Region* bad) {
     return mapguard::Classify((uintptr_t)p, size, [](uintptr_t a, mapguard::Region* r) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (!VirtualQuery((const void*)a, &mbi, sizeof(mbi))) return false;
@@ -524,6 +530,35 @@ static mapguard::Verdict MgClassify(const void* p, size_t size, mapguard::Region
         r->state = mbi.State; r->protect = mbi.Protect;
         return true;
     }, bad);
+}
+
+// Write one byte in every page of [p, p + size), and say whether all of them took it. A RAM
+// buffer gets its own byte back. A fresh glMapBuffer mapping gets a 0: 0x22AC50 orphaned the
+// buffer first, so the contents are undefined until the game writes, and reading from
+// write-combined memory is slow. No C++ objects here: the SEH frame needs that.
+static bool MgPagesWritable(uint8_t* p, size_t size, bool keepBytes) {
+    __try {
+        uint8_t* const end = p + size;
+        for (uint8_t* q = p; q < end; q = (uint8_t*)(((uintptr_t)q | 0xFFF) + 1)) {
+            volatile uint8_t* b = q;
+            *b = keepBytes ? *b : 0;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// VirtualQuery has to work out how far a region's attributes run, which on a big heap segment or
+// a driver mapping cost ~80 us per map (Test Lab, Hawkstone, 2 maps a frame). Touching each page
+// asks the one question that matters, can the game write here, for a few us. Only a pointer that
+// fails is described by VirtualQuery, for the verdict and the log.
+static mapguard::Verdict MgClassify(void* p, size_t size, mapguard::Path path, mapguard::Region* bad) {
+    if (!p) return mapguard::Verdict::Null;
+    if ((uintptr_t)p + size < (uintptr_t)p) return MgQuery(p, size, bad);   // wraps: Classify says so
+    if (MgPagesWritable((uint8_t*)p, size, path != mapguard::Path::GlMap)) return mapguard::Verdict::Ok;
+    const mapguard::Verdict v = MgQuery(p, size, bad);
+    return v == mapguard::Verdict::Ok ? mapguard::Verdict::NotWritable : v;
 }
 
 // Which of 0x22AC50's paths this record takes right now (same three ints the game tests).
@@ -557,12 +592,12 @@ static void* MgMap(void* vb) {
     const size_t size = mapguard::BufferBytes(*(const int32_t*)(rec + mapguard::kVbCount),
                                               *(const int32_t*)(rec + mapguard::kVbStride));
     mapguard::Region bad{};
-    const mapguard::Verdict v = forced ? mapguard::Verdict::Forced : MgClassify(p, size, &bad);
+    const mapguard::Path path = MgPath(rec);
+    const mapguard::Verdict v = forced ? mapguard::Verdict::Forced : MgClassify(p, size, path, &bad);
     if (v == mapguard::Verdict::Ok) return p;
 
     // Whatever path the game is on, a bad pointer is never handed to the flush: it writes
     // into our scratch, and MgUnmap does the right thing with that for the path.
-    const mapguard::Path path = MgPath(rec);
     MgSlot* s = size ? MgSlotFor(vb, size) : nullptr;
     const unsigned n = g_mgFired.fetch_add(1, std::memory_order_relaxed) + 1;
     const unsigned k = ++g_mgKindFired[mapguard::KindIndex(path, v)];
@@ -1449,7 +1484,7 @@ static void SessionGuardsTick() {
 // ===========================================================================
 // LOOKUP GUARD  -  empty lookups, a NaN animation phase and two NULL objects (lookupguard.h)
 //
-// 45 "nothing found" exits whose index is clamped to the list (lookupguard=0), the animation
+// 46 "nothing found" exits whose index is clamped to the list (lookupguard=0), the animation
 // sampler behind +0x2686C0 (animguard=0), and two NULL reads given the game's own skip and
 // failure paths (lookupguard=0). Each site's bytes are checked before anything is written; a
 // site that does not match is left alone and the rest still go in. Hand-written patches like
@@ -1574,7 +1609,13 @@ static void LookupGuardTick() {
     for (size_t i = 0; i < kSlots; ++i) {
         uint32_t n = 0;
         if (!SsgDue(g_lgPage, kCountBase + 4 * i, &g_lgLogged[i], &n)) continue;
-        if (i < kClampCount) {
+        if (i < kClampCount && kClamps[i].none == -1) {
+            ProtCatch(protection::Kind::BadText);
+            Log("[lookup] the online setup load at +0x%X had a bike index where its series index "
+                "should be, past the end of the series list: loaded no series setup instead of "
+                "the crash at msvcr90.dll+0x36EDE. %u so far.", kClamps[i].rva, n);
+            frostmod::crash::Note("online setup load with no series (%u so far)", n);
+        } else if (i < kClampCount) {
             ProtCatch(protection::Kind::BadText);
             Log("[lookup] a %s lookup at +0x%X found no match and its index was never set: used "
                 "the first %s instead. %u so far.", ListName(kClamps[i].stride), kClamps[i].rva,
@@ -1747,6 +1788,333 @@ static void InstallReplayGuard() {
     }
     Log("[replay] guard on: a replay seek that reads past its recording answers \"no such frame\" "
         "instead of the crash at +0x%X / +0x%X.", kRvaFault, kRvaFault2);
+
+// ---- +0x157080: a path too long for the pkz lookup (sessionguards.h, pathwalk) ----------
+using FileOpenFn = int (*)(void* out, const char* path, void* r8, void* r9);
+static FileOpenFn             g_origFileOpen = nullptr;
+static std::atomic<uint32_t>  g_pwRefused{0};
+
+static int hkFileOpen(void* out, const char* path, void* r8, void* r9) {
+    if (!sessionguards::pathwalk::Refuse(path)) return g_origFileOpen(out, path, r8, r9);
+    // What the game does for a file it cannot find: out's first dword is 0, the answer is 1.
+    if (out) *(volatile int32_t*)out = 0;
+    const uint32_t n = g_pwRefused.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        char head[96] = {}, tail[96] = {};
+        memcpy(head, path, 80);
+        const size_t len = sessionguards::pathwalk::BoundedLen(path, 4096);
+        memcpy(tail, path + (len > 80 ? len - 80 : 0), len > 80 ? 80 : len);
+        Log("[pathguard] refused a %s%zu-character path: the game's pkz lookup (+0x157080) loops "
+            "forever on anything over %zu and the game freezes. It now gets 'file not found'. %u so "
+            "far. Starts '%s' ... ends '%s'", len >= 4096 ? ">=" : "", len,
+            sessionguards::pathwalk::kWalkSafe, n, head, tail);
+        frostmod::crash::Note("refused a %zu-character file path (pkz lookup loop, %u so far)", len, n);
+    }
+    return sessionguards::pathwalk::kNotFound;
+}
+
+static void InstallPathGuard() {
+    using namespace sessionguards::pathwalk;
+    if (!SsgMxbOnly("pathguard")) return;
+    if (!pathguard_on.load()) { Log("[pathguard] guard off by config (pathguard=0)"); return; }
+    if (g_origFileOpen || g_unloading.load()) return;
+    if (!CodeMatches(kRvaOpen, kOpen, kOpenLen) || !CodeMatches(kRvaWalk, kWalk, kWalkLen) ||
+        !CodeMatches(kRvaCall, kCall, kCallLen)) {
+        Log("[pathguard] guard not applied: the bytes at +0x%llX are not the file open we expect "
+            "(game updated?). Nothing patched.", (unsigned long long)kRvaOpen);
+        return;
+    }
+    if (!InstallHook((void*)Code(kRvaOpen), (void*)&hkFileOpen, (void**)&g_origFileOpen,
+                     "fileOpen(0x1572b0)")) {
+        g_origFileOpen = nullptr;
+        return;
+    }
+    Log("[pathguard] on: a file path of %zu characters or more gets 'file not found' instead of the "
+        "pkz lookup that never returns on one (fn +0x%llX, the loop in +0x%llX).",
+        kMaxPath, (unsigned long long)kRvaOpen, (unsigned long long)kRvaWalk);
+}
+
+// ===========================================================================
+// CRASH GUARDS  -  the beta21g crashes that had no guard (crashguards.h has each one's story)
+//
+// Four stubs written over whole instructions like the lookup guard's, one call redirected and
+// one stub around the texture cache's read, and four functions hooked at their entry. Every
+// window is checked byte for byte first; one that does not match leaves that guard off and the
+// rest still go in. The stubs are reverted at unload and their page is kept, for a thread that
+// may be on its way through.
+// ===========================================================================
+static uint8_t*  g_cgPage = nullptr;              // the stubs, their counters, then the cache's two stubs
+static constexpr size_t kCgCacheOff = 0x200, kCgFreadOff = 0x300, kCgPageBytes = 0x400;
+static_assert(crashguards::kPageBytes <= kCgCacheOff, "the stubs and their counters fit");
+struct CgPatch { uintptr_t at; uint8_t orig[16]; uint8_t len; };
+static CgPatch   g_cgPatch[crashguards::kStubCount + 2] = {};   // [kStubCount] the cache stub, then fread
+static uint32_t  g_cgLogged[crashguards::kStubCount] = {};
+
+static bool CgPatchIn(size_t slot, uintptr_t at, const uint8_t* bytes, size_t len) {
+    CgPatch& p = g_cgPatch[slot];
+    memcpy(p.orig, (const void*)at, len);
+    if (!LgWrite(at, bytes, len)) return false;
+    p.at = at;
+    p.len = (uint8_t)len;
+    return true;
+}
+
+static void CrashGuardsRevert() {
+    for (CgPatch& p : g_cgPatch) {
+        if (!p.at) continue;
+        LgWrite(p.at, p.orig, p.len);
+        p.at = 0;
+    }
+}
+
+static bool CgPage() {
+    if (g_cgPage) return true;
+    g_cgPage = (uint8_t*)AllocNear(g_base + 0x150000, kCgPageBytes, PAGE_EXECUTE_READWRITE);
+    if (!g_cgPage) { Log("[crash] no page for the stubs: the guards that need one stay off"); return false; }
+    memset(g_cgPage, 0xCC, kCgPageBytes);
+    memset(g_cgPage + crashguards::kCountBase, 0, crashguards::kPageBytes - crashguards::kCountBase);
+    return true;
+}
+
+static void InstallCrashStubs() {
+    using namespace crashguards;
+    for (size_t i = 0; i < kStubCount; ++i) {
+        const StubSite& c = kStubs[i];
+        const std::atomic<bool>& on = i == kSortStub ? racesortfix_on : i == kSoundStub ? soundguard_on : crashguard_on;
+        if (!on.load()) { Log("[crash] %s: off by config", c.tag); continue; }
+        if (g_cgPatch[i].at || g_unloading.load() || !CgPage()) continue;
+        const uintptr_t at = Code(c.rva);
+        bool ok = at != 0;
+        for (const Window& w : c.win) ok = ok && (!w.bytes || CodeMatches(w.rva, w.bytes, w.len));
+        uint64_t cell[2] = {};
+        for (int k = 0; k < 2 && ok; ++k) {
+            if (!c.cell[k].rva) continue;
+            cell[k] = (uint64_t)(uintptr_t)SsgCell(c.cell[k].rva, c.cell[k].dispAt, c.cell[k].len, k == 0 ? 8 : 4);
+            ok = cell[k] != 0;
+        }
+        uint8_t* stub = g_cgPage + i * kSlot;
+        uint8_t patch[16];
+        if (!ok || !BuildSitePatch(at, (uintptr_t)stub, c.len, patch)) {
+            Log("[crash] %s: the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", c.tag, c.rva);
+            continue;
+        }
+        c.build(stub, (uintptr_t)stub, at - c.rva, (uint64_t)(uintptr_t)(g_cgPage + kCountBase + 4 * i), cell);
+        FlushInstructionCache(GetCurrentProcess(), stub, kSlot);
+        g_cgLogged[i] = *(volatile const uint32_t*)(g_cgPage + kCountBase + 4 * i);
+        if (CgPatchIn(i, at, patch, c.len)) Log("[crash] %s: on (at +0x%X, the crash at %s).", c.tag, c.rva, c.crash);
+    }
+}
+
+static void CrashGuardsTick() {
+    using namespace crashguards;
+    if (!g_cgPage) return;
+    for (size_t i = 0; i < kStubCount; ++i) {
+        uint32_t n = 0;
+        if (!SsgDue(g_cgPage, kCountBase + 4 * i, &g_cgLogged[i], &n)) continue;
+        ProtCatch(i == kSortStub ? protection::Kind::RaceOrder : i == kSoundStub ? protection::Kind::Sound
+                                                                                 : protection::Kind::NullObject);
+        Log("[crash] %s: %s, instead of the crash at %s. %u so far.", kStubs[i].tag, kStubs[i].did, kStubs[i].crash, n);
+        frostmod::crash::Note("%s guard, %s (%u so far)", kStubs[i].tag, kStubs[i].crash, n);
+    }
+}
+
+// The audio close frees the channel list and keeps its count. When the reopen after a display
+// change finds no device, everything that asks "are there channels?" must hear no.
+using AudioCloseFn = int (*)();
+static AudioCloseFn       g_origAudioClose = nullptr;
+static void* volatile*    g_auList = nullptr;
+static void* volatile*    g_auChans = nullptr;
+static volatile int32_t*  g_auCount = nullptr;
+
+static int hkAudioClose() {
+    const int rc = g_origAudioClose();
+    if (rc != 0) return rc;   // there was no OpenAL: nothing was freed
+    *g_auCount = 0;
+    *g_auList = nullptr;
+    *g_auChans = nullptr;
+    return rc;
+}
+
+static void InstallAudioClose() {
+    using namespace crashguards;
+    if (!soundguard_on.load() || g_origAudioClose || g_unloading.load()) return;
+    if (!g_cgPatch[kSoundStub].at) return;   // the play job would read the NULL list
+    void* list  = SsgCell(kAudioFreeListAt, 3, 7, 8);
+    void* chans = SsgCell(kAudioFreeChansAt, 3, 7, 8);
+    void* count = SsgCell(kSoundCountAt, 3, 7, 4);
+    if (!list || !chans || !count || !CodeMatches(kAudioCloseFn, kAudioCloseWin, sizeof(kAudioCloseWin)) ||
+        !CodeMatches(kAudioFreeListAt, kAudioFreeList, sizeof(kAudioFreeList)) ||
+        !CodeMatches(kAudioFreeChansAt, kAudioFreeChans, sizeof(kAudioFreeChans))) {
+        Log("[crash] audio close: the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", kAudioCloseFn);
+        return;
+    }
+    g_auList = (void* volatile*)list; g_auChans = (void* volatile*)chans; g_auCount = (volatile int32_t*)count;
+    if (!InstallHook((void*)Code(kAudioCloseFn), (void*)&hkAudioClose, (void**)&g_origAudioClose, "audioClose(0x2875b0)"))
+        g_origAudioClose = nullptr;
+}
+
+using WeatherFn = int (*)(int world, const float* weather);
+static WeatherFn             g_origWeather = nullptr;
+static std::atomic<uint32_t> g_cgWeather{0};
+
+static int hkWeather(int world, const float* weather) {
+    if (weather) return g_origWeather(world, weather);
+    const uint32_t n = g_cgWeather.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        Log("[crash] weather: the game set world %d's weather from an event that is gone, the crash at "
+            "mxbikes.exe+0x%X. The weather stays as it was. %u so far.", world, crashguards::kWeatherFault, n);
+        frostmod::crash::Note("weather set with no event (%u so far)", n);
+    }
+    ProtCatch(protection::Kind::NullObject);
+    return crashguards::kWeatherNoWorld;
+}
+
+static void InstallWeatherGuard() {
+    using namespace crashguards;
+    if (!crashguard_on.load() || g_origWeather || g_unloading.load()) return;
+    if (!CodeMatches(kWeatherFn, kWeatherWin, sizeof(kWeatherWin))) {
+        Log("[crash] weather: the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", kWeatherFn);
+        return;
+    }
+    if (!InstallHook((void*)Code(kWeatherFn), (void*)&hkWeather, (void**)&g_origWeather, "worldWeather(0x1bb0a0)"))
+        g_origWeather = nullptr;
+}
+
+// ---- textures: no memory for the image, a cache file cut short -----------------------------
+using CompressFn = void (*)(const uint8_t* rgba, int w, int h, uint8_t* blocks, int flags);
+static CompressFn            g_origCompress = nullptr;
+static std::atomic<uint32_t> g_cgNoImage{0};
+
+static void hkCompress(const uint8_t* rgba, int w, int h, uint8_t* blocks, int flags) {
+    if (rgba && blocks) { g_origCompress(rgba, w, h, blocks, flags); return; }
+    if (blocks) memset(blocks, 0, crashguards::BlockBytes(w, h, flags));
+    const uint32_t n = g_cgNoImage.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        Log("[texture] a %dx%d texture had no memory for its %s: %s instead of the crash at "
+            "mxbikes.exe+0x%X. %u so far.", w, h, rgba ? "compressed copy" : "image",
+            blocks ? "it is black" : "left out", rgba ? crashguards::kCompressFault2 : crashguards::kCompressFault, n);
+        frostmod::crash::Note("texture %dx%d with no memory for it (%u so far)", w, h, n);
+    }
+    ProtCatch(protection::Kind::MipMemory);
+}
+
+using FreadFn = size_t (*)(void* to, size_t size, size_t count, void* file);
+static FreadFn               g_cgFread = nullptr;
+static std::atomic<uint32_t> g_cgBadCache{0}, g_cgBadUpload{0};
+
+/// The cache's fread. Short: what did not arrive is zeroed, so the chain in it cannot add up.
+static size_t hkCacheFread(void* to, size_t size, size_t count, void* file) {
+    if (!to) return 0;   // no memory for it; the check after this says "not in the cache"
+    const size_t got = g_cgFread(to, size, count, file);
+    if (got < count) memset((uint8_t*)to + got * size, 0, (count - got) * size);
+    return got;
+}
+
+/// After that read: 1 when the entry is whole. One that is not loses its name, so no later search
+/// finds it, and its size, so the rewritten cache file does not carry it along.
+static int CacheCheck(uint8_t* entry) {
+    using namespace crashguards;
+    int32_t w, h;
+    uint32_t size;
+    const uint8_t* data;
+    memcpy(&w, entry + kEntryWidth, 4);
+    memcpy(&h, entry + kEntryHeight, 4);
+    memcpy(&size, entry + kEntrySize, 4);
+    memcpy(&data, entry + kEntryData, 8);
+    if (ChainOk(data, size, w, h)) return 1;
+    const uint32_t n = g_cgBadCache.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        char name[101] = {};
+        memcpy(name, entry, 100);
+        Log("[texture] the cached copy of '%s' (%dx%d, %u bytes) is damaged: the game makes it again "
+            "from the original, instead of the crash at mxbikes.exe+0x%X. %u so far.", name, w, h, size, kUploadFault, n);
+        frostmod::crash::Note("damaged texture cache entry dropped (%u so far)", n);
+    }
+    entry[0] = 0;
+    memset(entry + kEntrySize, 0, 4);
+    ProtCatch(protection::Kind::TextureCache);
+    return 0;
+}
+
+using UploadFn = int (*)(uint32_t* out, int w, int h, int maxW, int maxH, const uint8_t* data, int wrap,
+                         int mips, int format, int plain);
+static UploadFn g_origUpload = nullptr;
+
+static bool SafeRead32(const uint8_t* p, uint32_t* out) {
+    __try { memcpy(out, p, 4); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static int hkUpload(uint32_t* out, int w, int h, int maxW, int maxH, const uint8_t* data, int wrap, int mips,
+                    int format, int plain) {
+    using namespace crashguards;
+    const uint32_t block = UploadBlock(format);
+    const Upload u = PlanUpload(data, w, h, maxW, maxH, mips != 0, block, SafeRead32);
+    if (u.what == Upload::Whole) return g_origUpload(out, w, h, maxW, maxH, data, wrap, mips, format, plain);
+    const uint32_t n = g_cgBadUpload.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        Log("[texture] a %dx%d texture's mip level %d is damaged: %s, instead of the crash at "
+            "mxbikes.exe+0x%X. %u so far.", w, h, u.badLevel,
+            u.what == Upload::OneLevel ? "shown without its smaller sizes" : "shown grey", kUploadFault, n);
+        frostmod::crash::Note("damaged texture %dx%d, level %d (%u so far)", w, h, u.badLevel, n);
+    }
+    ProtCatch(protection::Kind::TextureCache);
+    return u.what == Upload::OneLevel ? g_origUpload(out, u.w, u.h, 0, 0, data + u.at, wrap, 0, format, plain)
+                                      : g_origUpload(out, 4, 4, 0, 0, StandInData(block), wrap, 0, format, plain);
+}
+
+static void InstallTextureGuard() {
+    using namespace crashguards;
+    if (!textureguard_on.load()) { Log("[texture] guard off by config (textureguard=0)"); return; }
+    if (g_unloading.load()) return;
+    if (!g_origCompress) {
+        if (!CodeMatches(kCompressFn, kCompressWin, sizeof(kCompressWin)) ||
+            !CodeMatches(kCompressTestAt, kCompressTest, sizeof(kCompressTest)))
+            Log("[texture] the compressor at +0x%X is not what we expect (game updated?). Left alone.", kCompressFn);
+        else if (!InstallHook((void*)Code(kCompressFn), (void*)&hkCompress, (void**)&g_origCompress, "texCompress(0x142640)"))
+            g_origCompress = nullptr;
+    }
+    if (!g_origUpload) {
+        if (!CodeMatches(kUploadFn, kUploadWin, sizeof(kUploadWin)) || !CodeMatches(kUploadLoopAt, kUploadLoop, sizeof(kUploadLoop)))
+            Log("[texture] the upload at +0x%X is not what we expect (game updated?). Left alone.", kUploadFn);
+        else if (!InstallHook((void*)Code(kUploadFn), (void*)&hkUpload, (void**)&g_origUpload, "texUpload(0x231d30)"))
+            g_origUpload = nullptr;
+    }
+    const size_t cache = kStubCount, fread = kStubCount + 1;
+    if (g_cgPatch[cache].at) return;
+    const uintptr_t site = Code(kCacheSite), call = Code(kFreadAt);
+    if (!site || !call || !CodeMatches(kCacheReadWinAt, kCacheReadWin, sizeof(kCacheReadWin)) ||
+        !CodeMatches(kCacheEntryAt, kCacheEntry, sizeof(kCacheEntry)) ||
+        !CodeMatches(kCacheMiss, kCacheMissBytes, sizeof(kCacheMissBytes)) ||
+        !CodeMatches(kCacheIndexAt, kCacheIndex, sizeof(kCacheIndex))) {
+        Log("[texture] the cache read at +0x%X is not what we expect (game updated?). Left alone.", kFreadAt);
+        return;
+    }
+    if (!CgPage()) return;
+    uint8_t* cs = g_cgPage + kCgCacheOff;
+    uint8_t* fs = g_cgPage + kCgFreadOff;
+    BuildCache(cs, (uintptr_t)cs, site - kCacheSite, (uint64_t)(uintptr_t)&CacheCheck);
+    Emit e{fs, 0, (uintptr_t)fs};
+    e.jmpAbs((uint64_t)(uintptr_t)&hkCacheFread);
+    FlushInstructionCache(GetCurrentProcess(), g_cgPage, kCgPageBytes);
+    int32_t rel = 0;
+    memcpy(&rel, (const void*)(call + 1), 4);
+    g_cgFread = (FreadFn)(call + 5 + (intptr_t)rel);
+    uint8_t patch[16], toFread[5];
+    if (!BuildSitePatch(site, (uintptr_t)cs, kCacheLen, patch) || !BuildSitePatch(call, (uintptr_t)fs, 5, toFread)) return;
+    toFread[0] = 0xE8;   // still a call
+    // The check first: without it a zeroed read would only move the crash.
+    if (CgPatchIn(cache, site, patch, kCacheLen) && CgPatchIn(fread, call, toFread, sizeof(toFread)))
+        Log("[texture] on: a cached texture that is cut short or garbled is made again from the original, "
+            "and an upload never leaves its data (the crash at mxbikes.exe+0x%X).", kUploadFault);
+}
+
+static void InstallCrashGuards() {
+    if (!SsgMxbOnly("crash")) return;
+    InstallCrashStubs();
+    InstallAudioClose();
+    InstallWeatherGuard();
+    InstallTextureGuard();
 }
 
 static void InstallSessionGuardsImpl() {
@@ -1760,6 +2128,8 @@ static void InstallSessionGuardsImpl() {
     InstallLookupGuard();
     InstallSetupBanGuard();
     InstallReplayGuard();
+    InstallPathGuard();
+    InstallCrashGuards();
 }
 
 // ===========================================================================
@@ -2123,6 +2493,7 @@ void Tick() {
     ShockGuardTick();
     SessionGuardsTick();
     LookupGuardTick();
+    CrashGuardsTick();
 }
 
 bool NanRecoverInstall(const uint8_t* sim_step) { return NrInstall(sim_step); }
@@ -2156,7 +2527,7 @@ bool NanRecoverLive() { return g_nrLive.load(std::memory_order_relaxed); }
 unsigned TerrainGuardedCount() { return g_terrainGuarded.load(std::memory_order_relaxed); }
 
 void RevertTyreFallback() { TyreFallbackRevert(); }
-void RevertLookupGuard() { LookupGuardRevert(); }
+void RevertLookupGuard() { LookupGuardRevert(); CrashGuardsRevert(); }
 void RevertMapGuard() { MgRevert(); }
 void RevertShockGuard() { SgRevert(); }
 

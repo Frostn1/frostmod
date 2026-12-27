@@ -14,6 +14,7 @@ identity, the payload layouts, the mods folder, and which features are ported at
 |------|-----|-------------|-------|
 | **PiBoSo plugin** (recommended) | Drop `frostmod.dlo` in the game's `plugins` folder (or run `frostmod.exe --install-plugin`) | game calls `Startup()` | Loaded by the game at startup — before the one-time mods scan — with no injector, no `CreateRemoteThread`, no SteamStub timing race. |
 | **Injected** | Run `frostmod.exe` | `DllMain` | Fallback / dev loop. Streams the log to a console, watches the mods folder, re-injects on relaunch. |
+| **Standalone** | The same binary as `gi.dlo` in `plugins` (the mxb-mods download) | game calls `Startup()` | Full plugin mode with no MXB App: settings in `gi.ini` beside it, files in `plugins\gi\`, the app-only outputs off. Stands down beside the app's `frostmod.dlo`. See `src/standalone.h`. |
 | **Session plugin** | The same binary, copied into `plugins` as `frostmod_session.dlo` (MXB App does this) | game calls `Startup()` | Publishes the session and nothing else — no hooks, no overlay, no offsets. Safe to load *beside* the injected copy. |
 
 Both of the first two paths call `EnsureInit()`, which starts `Init()` **exactly once**

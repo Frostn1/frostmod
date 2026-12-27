@@ -43,8 +43,10 @@ RVA_TRK_LOAD_ENTER                 0x0bb510
 lookupguard+0xbc27c                0x0bc27c
 RVA_BIKE_APPLY                     0x0e4560
 lookupguard+0xe4e3c                0x0e4e3c
+crashguards.kClockSite             0x0e80b4
 lookupguard+0xe8b7d                0x0e8b7d
 RVA_CONTENT_INIT                   0x0ef130
+crashguards.kSortSite              0x104a47
 RVA_GHS_CLOSE                      0x11d6b0
 RVA_GHS_LOAD                       0x11da30
 RVA_GHS_SAVE                       0x11dd90
@@ -52,6 +54,9 @@ riderinfo.kRvaDispatch             0x120c40
 nanrecover.kRvaJob                 0x124a1a
 replayguard.kRvaDecodeLo           0x12c1a0
 replayguard.kRvaSeek               0x12d410
+crashguards.kCompressFn            0x142640
+pathwalk.kRvaWalk                  0x157080
+pathwalk.kRvaOpen                  0x1572b0
 RVA_SCAN_FOLDER                    0x158570
 RVA_REGISTRY_RESET                 0x158cd0
 RVA_MOUNT_ONE_PKZ                  0x15a370
@@ -62,6 +67,7 @@ setupguard.kRvaValidator           0x198ad0
 riderinfo.kRvaFill                 0x19a850
 shockguard.kRvaCall                0x1a2f33
 riderinfo.kRvaFn                   0x1b4530
+crashguards.kWeatherFn             0x1bb0a0
 RVA_TRACK_SLOT_ACCESSOR            0x1bb5b0
 RVA_SIM_STEP                       0x1be3e0
 shockguard.kRvaCurveFn             0x1e5c20
@@ -73,10 +79,13 @@ RVA_TERRAIN_FAULT2                 0x1f217c
 listbox.kRvaAdd                    0x1fd380
 listbox.kRvaDraw                   0x1fef10
 listbox.kRvaSite                   0x1ff00c
+crashguards.kAnimListSite          0x21c9d2
 lookupguard.kAnimSite              0x22033a
 mapguard.kRvaBindFn                0x229640
 mapguard.kRvaMapFn                 0x22aed0
 mapguard.kRvaUnmapFn               0x22af40
+crashguards.kUploadFn              0x231d30
+crashguards.kUploadLoopAt          0x231f68
 mapguard.kRvaWalker                0x240a10
 mapguard.kRvaMapCall               0x240d1c
 lookupguard.kNull1Site             0x2544e3
@@ -84,8 +93,13 @@ mipmap.kRvaColumn                  0x256040
 mipmap.kRvaRow                     0x2560b0
 mipmap.kRvaBox                     0x256120
 mipmap.kRvaFaultWrite              0x25619f
+crashguards.kCacheSite             0x2579e8
 ridercheck.kRvaReadI32             0x2836f0
+inputguards.kRvaPeerAddr           0x284500
 fairsend.kRvaWriterInit            0x2837f0
+crashguards.kAudioCloseFn          0x2875b0
+crashguards.kSoundCountAt          0x2880fc
+crashguards.kSoundSite             0x288c36
 lookupguard.kNull2Site             0x2903b1
 serverrejoin.kRvaEntityRemove      0x298ca0
 serverrejoin.kRvaRemoveWalk        0x298cf9
@@ -96,7 +110,9 @@ fairsend.kRvaCandidatesLea         0x29ca7d
 fairsend.kRvaBuilderCallRet        0x29d710
 ridercheck.kRvaHub                 0x29f460
 ridercheck.kRvaCase                0x2a054d
+inputguards.kRvaWorldData          0x2a0747
 RVA_MP_MSG_HANDLER                 0x2a1360
+inputguards.kRvaConnless           0x2a0f20
 ptr64.kRvaCallee21e                0x2a42f0
 ptr64.kRvaCallee                   0x2a4570
 antifreeze.kRvaSite                0x2aab4b

@@ -42,7 +42,7 @@ static int LoadReg(const uint8_t* b, size_t n) {
 }
 
 static void TestTable() {
-    CHECK(kClampCount == 45, "45 clamp sites (%zu)", kClampCount);
+    CHECK(kClampCount == 46, "46 clamp sites (%zu)", kClampCount);
     uint32_t prev = 0;
     bool sawRoc = false;
     for (size_t i = 0; i < kClampCount; ++i) {
@@ -63,7 +63,7 @@ static void TestTable() {
             } else {
                 CHECK(c.back == c.rva + c.len, "site %X: back after the site", c.rva);
             }
-            if (c.rva != 0x41B42)   // the bike-list entry is a consumer: no loop of its own
+            if (c.rva != 0x41B42 && c.rva != 0x5D073)   // consumers: no loop of their own
             CHECK(c.cmpRva && c.cmpRva < c.rva && c.rva - c.cmpRva < 0x40 && (c.cmpLen == 6 || c.cmpLen == 7),
                   "site %X: the loop's cmp just before", c.rva);
         } else {
@@ -71,6 +71,17 @@ static void TestTable() {
         }
     }
     CHECK(sawRoc, "the .roc track exit +0x62E66 is in the table");
+    // The online setup load: series index from the bike's slot, -1 ("no series") when out of range.
+    // Every other site clamps to 0.
+    size_t nones = 0;
+    for (size_t i = 0; i < kClampCount; ++i) {
+        if (kClamps[i].none == 0) continue;
+        ++nones;
+        CHECK(kClamps[i].rva == 0x5D073 && kClamps[i].none == -1 && kClamps[i].reg == 5 &&
+                  LoadReg(kClamps[i].bytes, 7) == 5 && kClamps[i].stride == 0x234 && kClamps[i].count == 0x0F3DC98,
+              "+0x5D073: mov ebp, [rsp+0xb8] against the series count, -1 when out of range");
+    }
+    CHECK(nones == 1, "one site uses -1 (%zu)", nones);
     // The two consumers.
     CHECK(kClamps[1].rva == 0x2075D && kClamps[1].clampFirst && kClamps[1].reg == 9 && kClamps[1].bytes[0] == 0x4d &&
           kClamps[1].bytes[1] == 0x69 && kClamps[1].count == 0x109DECC, "trainer loader 2: clamp r9d, then imul r9, r9, 0x608");
@@ -151,6 +162,15 @@ static void TestClampLive() {
     CHECK(run(6) == 0 && *hits == 1, "count itself: clamped to 0, counted");
     CHECK(run(-2147483647 - 1) == 0 && *hits == 2, "INT_MIN: clamped");
     CHECK(run(0x7A3B1C) == 0 && *hits == 3, "junk: clamped");
+    // The same site with none = -1 (+0x5D073): in range untouched, out of range -1.
+    c.none = -1;
+    std::memset(stub, 0xCC, 0x100);
+    BuildClamp(stub, (uintptr_t)stub, base, c, base + 0x1004);
+    FlushInstructionCache(GetCurrentProcess(), mem, 0x2000);
+    *hits = 0;
+    CHECK(run(0) == 0 && run(5) == 5 && *hits == 0, "none=-1, in range: untouched, not counted");
+    CHECK(run(6) == -1 && *hits == 1, "none=-1, count itself: -1, counted");
+    CHECK(run(0x7A3B1C) == -1 && *hits == 2, "none=-1, junk: -1");
     VirtualFree(mem, 0, MEM_RELEASE);
 }
 

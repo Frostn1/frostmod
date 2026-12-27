@@ -638,28 +638,17 @@ int main() {
         const std::vector<int> who = MatchLights(eye, r);
         CHECK(who[0] != 3 && who[1] != 1, "the nearest light is not taken for ours (%d %d)", who[0], who[1]);
     }
-    // The leader band's glow: swollen shells (one smooth ring), small in the leader's own view (0.7 m), growing
-    // without a jump to 4 times at 10 m; a halo whose copies are at most 3 px apart, so they always overlap.
+    // The glow stays a line: round a 170 x 14 mm strip it is over twice as long as wide at any distance
+    // (the first one was as wide as it was tall: a ball), it fades outwards and grows without a jump.
     {
-        const LegGlow own = LeaderGlow(0.7f), far = LeaderGlow(10.0f), farther = LeaderGlow(30.0f);
-        CHECK(own.shell[0] < own.shell[1] && own.shell[1] < own.shell[2] && own.shell[2] <= 0.04f, "own view: shells 8 mm to 4 cm (%.3f)", own.shell[2]);
-        CHECK(std::fabs(far.shell[2] - 4 * own.shell[2]) < 1e-6f && farther.shell[2] == far.shell[2], "10 m: 4 times, and no bigger past it (%.3f)", far.shell[2]);
-        float jump = 0, last = LeaderGlow(0.1f).shell[2];
-        for (float d = 0.2f; d < 40.0f; d += 0.1f) jump = (std::max)(jump, LeaderGlow(d).shell[2] - last), last = LeaderGlow(d).shell[2];
-        CHECK(jump < 0.002f, "the glow grows smoothly with distance (largest step %.4f m per 0.1 m)", jump);
-        const LegGlow two = LeaderGlow(2.5f), five = LeaderGlow(5.0f);
-        for (int r = 0; r < 4; ++r) {
-            CHECK(own.ring[r] - (r ? own.ring[r - 1] : 0) <= 3.0f && own.ring[r] == two.ring[r] && own.ringGain[r] == two.ringGain[r],
-                  "halo ring %d %.0f px out: 3 px or less past the one inside, unchanged up to 2.5 m (the leader's own view)", r, own.ring[r]);
-            CHECK(far.ring[r] - (r ? far.ring[r - 1] : 0) <= 4.5f && far.ring[r] == five.ring[r] && far.ringGain[r] > own.ringGain[r],
-                  "halo ring %d from 5 m: %.1f px out, 4.5 px or less past the one inside, brighter (%.2f)", r, far.ring[r], far.ringGain[r]);
+        float last = GlowOfLeader(0.1f).shell[3];
+        for (float d = 0.2f; d < 40.0f; d += 0.1f) {
+            const LeaderGlow g = GlowOfLeader(d);
+            CHECK((0.170f + 2 * g.shell[3]) > 2.2f * (0.014f + 2 * g.shell[3]), "at %.1f m the glow is a line, not a ball (%.3f m out)", d, g.shell[3]);
+            for (int r = 1; r < 4; ++r) CHECK(g.shell[r] > g.shell[r - 1] && g.gain[r] < g.gain[r - 1], "at %.1f m shell %d is wider and fainter than the one inside", d, r);
+            CHECK(g.shell[3] - last < 0.001f, "at %.1f m the glow grows smoothly", d);
+            last = g.shell[3];
         }
-        for (const LegGlow& g : {own, far})
-            CHECK(g.ringGain[0] > g.ringGain[1] && g.ringGain[1] > g.ringGain[2] && g.ringGain[2] > g.ringGain[3] && g.ringGain[3] <= 0.15f,
-                  "the halo fades out to its edge (outer ring %.2f)", g.ringGain[3]);
-        float ringJump = 0;
-        for (float d = 0.2f; d < 40.0f; d += 0.1f) ringJump = (std::max)(ringJump, LeaderGlow(d).ring[3] - LeaderGlow(d - 0.1f).ring[3]);
-        CHECK(ringJump < 0.3f, "the halo widens smoothly with distance (largest step %.2f px per 0.1 m)", ringJump);
     }
     // A full gate (run 1224-091931: a, c, b 1.15 m apart, P1 #7): distance alone gave the middle seat a rider
     // 1.15 m on each side, and the edge seat's 1.3 m light fit both neighbours inside 1.5 m, so the leader

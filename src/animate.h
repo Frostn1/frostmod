@@ -919,26 +919,13 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int un
 
 // ---- the race: who leads, and which drawn light is whose ----
 
-/// A leader band's glow `dist` metres from the camera.
-///  - Three shells: the band swollen along its normals by `shell` metres, at `gain`. Past 2.5 m they grow with
-///    the distance, up to 4 times at 10 m.
-///  - A halo: 8 copies round each of 4 rings, `ring` screen pixels out (at 1080 lines), at `ringGain`, fading to
-///    almost nothing at the outer ring, each ring read from a blurrier mip, so the edge is soft. The rings
-///    are 3 px apart in the leader's own view and 4.5 px from 5 m (wider and brighter there, so the edge that
-///    shows past the leader's legs from behind is plain), less than the band is tall on screen at any distance
-///    it is seen from (11 px at 10 m), so the copies overlap into one soft patch. The halo other glowing parts get puts its copies a fixed 1-16 cm
-///    apart: on a thin band that tore into loose green pieces (70 px apart in the leader's own view at 0.7 m,
-///    blocks at 5 and 10 m).
-struct LegGlow { float shell[3], gain[3], ring[4], ringGain[4]; };
-inline LegGlow LeaderGlow(float dist) {
-    const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 4.0f);
-    // Past 2.5 m the halo widens and brightens, fully from 5 m: seen from behind only its edge shows beside
-    // the leader's legs and rear wheel, and it has to be plain there at 4-12 m. Nearer, the leader's own view.
-    const float t = (std::min)((std::max)(0.0f, (dist - 2.5f) / 2.5f), 1.0f);
-    const float w = 1.0f + 0.5f * t;
-    auto mix = [t](float nearV, float farV) { return nearV + (farV - nearV) * t; };
-    return {{0.008f * grow, 0.02f * grow, 0.04f * grow}, {0.9f, 0.55f, 0.3f}, {3 * w, 6 * w, 9 * w, 12 * w},
-            {mix(0.6f, 0.75f), mix(0.4f, 0.55f), mix(0.22f, 0.36f), mix(0.08f, 0.15f)}};
+/// A leader light's glow `dist` metres from the camera: the part itself, swollen along its normals by `shell`
+/// metres and drawn at `gain`, each shell fading out to its edge. So the glow always has the light's own
+/// shape: a soft line round an LED strip. Past 2.5 m it grows a little, or the line is under a pixel wide.
+struct LeaderGlow { float shell[4], gain[4]; };
+inline LeaderGlow GlowOfLeader(float dist) {
+    const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 1.6f);
+    return {{0.003f * grow, 0.007f * grow, 0.012f * grow, 0.018f * grow}, {0.9f, 0.6f, 0.4f, 0.25f}};
 }
 
 inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)

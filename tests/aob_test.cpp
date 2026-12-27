@@ -139,7 +139,8 @@ static void Coverage() {
                             ptr64::kRvaDispatch, ptr64::kRvaJumpTable, ptr64::kRvaFixedSite, riderinfo::kRvaFn,
                             riderinfo::kRvaFill, riderinfo::kRvaCase, riderinfo::kRvaCaller, mipmap::kRvaBox,
                             mipmap::kRvaColumn, mipmap::kRvaRow, eventcfg::kRvaFn, eventcfg::kRvaSite,
-                            eventcfg::kRvaBack, eventcfg::kRvaCall, eventcfg::kRvaCallWin})
+                            eventcfg::kRvaBack, eventcfg::kRvaCall, eventcfg::kRvaCallWin, pathwalk::kRvaOpen,
+                            pathwalk::kRvaWalk, pathwalk::kRvaCall, pathwalk::kRvaNotFound})
             Covered("sessionguards", r);
     }
 }

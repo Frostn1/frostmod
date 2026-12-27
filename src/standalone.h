@@ -18,6 +18,7 @@ constexpr char kPluginFileName[]      = "gi.dlo";
 constexpr char kSettingsFileName[]    = "gi.ini";
 constexpr char kFolderName[]          = "gi";   // plugins\gi\: the log, filter rules and data
 constexpr char kLogFileName[]         = "gi.log";
+constexpr char kFilterFileName[]      = "serverfilter.yaml";  // the server filter's rules
 constexpr char kAppPluginFileName[]   = "frostmod.dlo";       // what MXB App installs
 constexpr char kAppPointerFileName[]  = "frostmod.dir";       // and what it writes beside it
 constexpr char kAppSettingsFileName[] = "frostmod_radar.cfg"; // the settings file the app edits

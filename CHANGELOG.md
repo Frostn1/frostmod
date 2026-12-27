@@ -28,13 +28,16 @@ FrostServer on any stock dedicated server.
   unless `filter=0`. What only MXB App reads (session block, Game SDK feed, command files,
   master list, protection log) stays off. Next to the app's `frostmod.dlo` it stands down and
   says so in the log, so the copy the app keeps current is the one that runs. MXB App's install
-  names and files are unchanged.
+  names and files are unchanged. Releases attach `gi.dlo` and `GameIntegration.zip` (the same
+  file with a README for players), its file properties name `gi.dlo`, and its filter rules are
+  `plugins\gi\serverfilter.yaml`.
 
 ### Changed
-- **The in-game menu (F8) has tabs.** A row of pills across the top (Mods, Bike, Overlay)
-  picks what shows under it; Tab or the arrow keys switch, and so does a click on a pill. A
-  click on a row runs it. Every row keeps its key, which works from any tab, and on/off rows
-  show a switch. The menu is titled Game Integration.
+- **The in-game menu (F8) looks and works like Spectra's F11 menu.** It is the same kind of
+  window: smooth text, rounded glass panel, tabs (Mods, Bike, Overlay) across the top. Click a
+  tab or a row; on/off rows show Spectra's round switch. Every row keeps its key, which works
+  from any tab, and Tab or the arrow keys switch tabs. The window fits its text at every
+  overlay size, and a click on it no longer reaches the game. It is titled Game Integration.
 - Material shaders, Roost and dust, Video screen and Pet are no longer in the F8 menu: they
   belong to Spectra and Animate. Their settings and saved values are unchanged.
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,
@@ -44,6 +47,7 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **0.66.1: the F8 menu has its text in the main menu again.** The game leaves a GL error pending there, which made the font build fail on most starts, so the menu showed empty boxes for the whole session.
 - **My Bike Swap 1.0.5: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock
   bike's shadow: the name its `gfx.cfg` gives the shadow (`model_shadow.edf`, `250xf_s.edf`) was read

@@ -47,7 +47,7 @@ The name in brackets is yours to pick. One section per screen, as many as you wa
 | Key | Values |
 | --- | --- |
 | `texture` | your texture's own name |
-| `show` | `lap`, `dash`, `tach`, `gear`, `speed`, `number`, a face's folder in `packs\`, or the file name of a PNG or GIF beside the ini |
+| `show` | `lap`, `dash`, `tach`, `gear`, `speed`, `number`, `leader`, a face's folder in `packs\`, or the file name of a PNG or GIF beside the ini |
 | `units` | `kmh`, `mph` |
 | `turn` | `90`, `180`, `270`: clockwise |
 | `mirror` | `on`, `off` |
@@ -89,17 +89,76 @@ units = mph
 
 | Key | Values | Default |
 | --- | --- | --- |
-| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright<br>`lights`: strings of bulbs, one bulb per 16 x 16 cell of the template, see `pattern` and `strings` | `watch` |
-| `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock` | `lap` |
-| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, number `512x256`, others `256x128`; lights is always `512x256` |
-| `pattern` | lights only. The bulbs go red, green, blue, amber along each string, and an unlit bulb keeps a dim glow of its colour<br>`chase`: every third bulb lit, stepping 8 times a second<br>`twinkle`: every bulb lit, each going out for about a quarter of its own 1 to 3 second rhythm<br>`cycle`: every bulb red, green, blue, then amber, 2 seconds each<br>`allon`: every bulb lit<br>`rpm`: the chase, faster and brighter as the revs rise | `chase` |
+| `preset` | `watch`: running lap, PB, average lap<br>`dash`: rev bar with rpm, gear, speed, running lap<br>`single`: one `widget` filling the screen<br>`rims`: glowing rings on the rims that chase round and close into one ring with the speed, `accent1` to `accent2`. UVs: front rim in the top half, rear in the bottom, u once round the wheel, the top of each half on the outer edge<br>`number`: the rider's race number (from their profile) on three plates, filling with the rpm, a neon outline in `accent1`, a white flash on each gear change. UVs: three equal columns, front plate, left, right, each unstretched and upright<br>`lights`: strings of bulbs, one bulb per 16 x 16 cell of the template, see `pattern` and `strings`<br>`leader`: a race leader light, lit only on the bike leading the race, see [Leader lights](#leader-lights) | `watch` |
+| `widget` | `lap`, `last`, `pb`, `avg`, `rpm` (number and bar), `speed`, `gear`, `clock`, `pos` (place in the race, `P2/12`), `gap` (behind the leader, `+1.4`; leading, ahead of P2, `-0.9`; `+1L` a lap or more down) | `lap` |
+| `canvas` | `WxH`, 16 to 2048 each | watch `232x256`, number `512x256`, leader `256x64`, others `256x128`; lights is always `512x256` |
+| `pattern` | lights only. The bulbs go red, green, blue, amber along each string, and an unlit bulb keeps a dim glow of its colour<br>`chase`: every third bulb lit, stepping 8 times a second<br>`twinkle`: every bulb lit, each going out for about a quarter of its own 1 to 3 second rhythm<br>`cycle`: every bulb red, green, blue, then amber, 2 seconds each<br>`allon`: every bulb lit<br>`rpm`: the chase, faster and brighter as the revs rise<br>leader only: `steady`, `pulse` (1.2 beats a second) or `chase` (a bright run sweeping along the band once a second) | lights `chase`, leader `steady` |
+| `when` | leader only. `lead`: lit on the race leader's bike only. `always`: lit on every bike, to check the part | `lead` |
 | `strings` | lights only: bulbs per string, in chase order, `20, 5, 5, 26`. UVs: keep the template at 512 x 256 and put each bulb on the middle of one cell, 32 across and 14 rows between the bands; bulb 0 is the top-left cell under the band, then left to right, row after row, one string straight after another | one string of all 448 cells |
 | `units` | `kmh`, `mph` | `kmh` |
 | `background` | hex colour | `000000` |
 | `text` | hex colour: the main value | `FFFFFF` |
-| `accent1` | hex colour: PB, the gear, labels | `00FF40` |
+| `accent1` | hex colour: PB, the gear, labels; the leader light's colour | `00FF40` |
 | `accent2` | hex colour: average lap, units, the rev bar past the shift point | `FFB000` |
 | `glow` | `on`: the screen lights itself, bright at night and in shade, with a halo round it. `\` turns every glow off and on in game. With Graphics Overhaul the halo is its bloom | `off` |
+
+## Leader lights
+
+Real SuperMotocross bikes carry a green LED band on each fork tube, just under the front number plate,
+and only the race leader's is lit: the timing loops switch it as the lead changes. `show = leader` is
+the same light for a model.
+
+1. **The part.** Model the band as its own faces on the steer part (so it turns with the fork), with a
+   texture of its own, painted to look like the fork round it: that is how the band looks when it is
+   dark, and how riders without Animate see it. UV the band over the whole picture, u along it. Put it in
+   every level of detail (`steer`, `steerb`, `steerc`): a leader is mostly seen from 10 to 30 m away,
+   where the game draws the lower levels.
+2. **The screen.** In the game, `Home` > **Make a screen**, click the band, choose **the leader light**,
+   **Save**. Or by hand:
+
+   ```ini
+   [leader light]
+   texture = leader_band
+   show = leader
+   glow = on
+   ```
+
+   `pattern` (`steady`, `pulse`, `chase`), `accent1` (`00FF40`, SMX green) and `when` work here too.
+   A band taller than 64 px of texture takes its size in `canvas` (for example `canvas = 256x128`).
+   With `glow = on` a leader light gets a soft light round it, wider than the fork leg, out to 30 m,
+   growing with the distance up to 4 times its size at 10 m.
+3. **In a race** (race 1 and race 2), the band lights on the bike in P1 and shows its own texture on
+   every other bike, whoever's bike it is: yours when you lead, the rider ahead when they do. It is off in
+   practice, qualifying and testing, where nobody leads. `when = always` lights it on every bike, which is
+   how to check the part. With a `frost_custom` template and `[channel<n>] preset = leader`, the dark band
+   is drawn as a dark lens instead.
+
+All bikes of one model share one texture, so the plugin switches each bike's light as the game draws
+it: it matches each drawn band to a rider. Onboard, a band under 1 m from the camera is yours, and every
+other band goes to the rider at that distance AND in that direction from you (your band shows which way
+your bike faces on screen, also with the head turned; the game gives every rider's heading), one band per
+rider, so a full gate row is told apart. When your own bike isn't drawn, the way you face is worked out
+from the other bands; where that could be either way round, they stay dark. With a chase camera, yours is the band the others fit round best,
+and when you watch, the rider you follow is the anchor; there bands are matched by distance and by who is
+ahead on the track. That works from
+the onboard, chase and follow cameras, which ride with one bike. From a TV camera far from every bike,
+or when two riders can't be told apart, the bands stay dark rather than light the wrong bike.
+Your own race number comes from the game's entry list: the entry with your rider's name. If no
+single entry has it, Animate takes the rider listed right under you (within 0.4 m, nobody else close)
+once that has held over 15 m of riding, and until then keeps the last number it was sure of; another
+rider is never taken for you because they stand next to you.
+`plugins\animate.log` writes a `leader:` line every 2 s in a race when a bike has a leader light: who leads, your race number, and each
+band drawn with whose it is and whether it is lit.
+
+What riders see, from a two-client race on Scherer CT (WP 7448 fork with the band):
+
+- The game moves P1 only when a rider crosses a timing line (finish or split). Riding ahead between
+  lines, or the leader going to the pit, leaves the light where it is.
+- Your own band is lit when you lead, but the number plate hides it from your onboard camera; the
+  riders beside and behind you see it.
+- Each screen lights the bike its own game puts in P1. After a rider rejoined during the race
+  countdown on mxbserver, one client moved P1 and the other kept the old order.
+- Riders without Animate see the band's own texture on every bike.
 
 ## 4. Animation packs
 

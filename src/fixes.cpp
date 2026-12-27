@@ -82,6 +82,9 @@ void ResetConfigDefaults() {
     guards::soundguard_on.store(true);
     guards::textureguard_on.store(true);
     guards::crashguard_on.store(true);
+    guards::positionguard_on.store(true);
+    guards::textguard_on.store(true);
+    guards::memguard_on.store(true);
     guards::setupguard_on.store(true);
     guards::mipmapguard_on.store(true);
     guards::eventcfgguard_on.store(true);
@@ -113,6 +116,9 @@ void ReadConfig() {
         else if (sscanf_s(line, "soundguard=%d", &value) == 1) guards::soundguard_on.store(value != 0);
         else if (sscanf_s(line, "textureguard=%d", &value) == 1) guards::textureguard_on.store(value != 0);
         else if (sscanf_s(line, "crashguard=%d", &value) == 1) guards::crashguard_on.store(value != 0);
+        else if (sscanf_s(line, "positionguard=%d", &value) == 1) guards::positionguard_on.store(value != 0);
+        else if (sscanf_s(line, "textguard=%d", &value) == 1) guards::textguard_on.store(value != 0);
+        else if (sscanf_s(line, "memguard=%d", &value) == 1) guards::memguard_on.store(value != 0);
         else if (sscanf_s(line, "setupguard=%d", &value) == 1) guards::setupguard_on.store(value != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &value) == 1) guards::mipmapguard_on.store(value != 0);
         else if (sscanf_s(line, "eventcfgguard=%d", &value) == 1) guards::eventcfgguard_on.store(value != 0);

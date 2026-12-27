@@ -84,6 +84,22 @@ FrostServer on any stock dedicated server.
 - **Three smaller ones:** the gear page with a rider whose menu animation is empty
   (`mxbikes.exe+0xE80B8`), a model with no animations (`+0x21C9D9`), and weather set after the
   event closed (`+0x1BB0CD`). Off with `crashguard=0`.
+- **Crash when Windows has no memory left for the game (`MSVCR90.dll+0x1E359`,
+  `mxbikes.exe+0x257EF6`, `+0x25619F`, `+0x2697E0`).** With a small or switched-off page file, a
+  big track or a lot of bikes could close the game with RAM to spare. When Windows says no, the
+  game now gets that memory from a temporary file, which is gone when the game closes, or waits a
+  moment and asks again. The log says how much was left. Off with `memguard=0`.
+- **Crash on a position that is not a number (`mxbikes.exe+0x1EED1C`, `+0x263815`, `+0x246C3B`).**
+  The grooves, the ground's height and the track's light are now answered as "outside the track"
+  for a bike or part whose position is broken. Off with `positionguard=0`.
+- **Crash in the menu right after leaving a server (`mxbikes.exe+0x20A2EC`, `MSVCR90.dll+0x3EC13`).**
+  The menu drew or searched text that was being replaced. It now works on its own copy, and text
+  that is gone is not drawn. Off with `textguard=0`.
+- **Eight more, all off with `crashguard=0`:** a menu model with fewer parts than its map names
+  (`+0x2453A6`), a game controller that is gone (`+0x295A68`), a dash picture that is not in its
+  strip, on Wolf Creek Mx (`+0x21E1E0`), a bike with more pictures than room (`+0x1D360`), track
+  lines that are not loaded (`+0x1EC68F`, `+0x1EE3A5`, `+0x1F338D`), and a piece of ground that
+  arrives for a track that is closed (`+0x1F6460`).
 - **Crash watching a replay (`mxbikes.exe+0x12CD79`, `+0x12CDAC`).** Moving a replay to a
   frame, the game decodes the recording forward using lengths read out of the recording
   itself, and checks none of them against its end. A record that does not fit walks the read

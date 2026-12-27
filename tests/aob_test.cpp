@@ -15,6 +15,7 @@
 #include "../src/lookupguard.h"
 #include "../src/replayguard.h"
 #include "../src/crashguards.h"
+#include "../src/spillmem.h"
 #include "../src/mapguard.h"
 #include "../src/nanrecover.h"
 #include "../src/offsets.h"
@@ -109,7 +110,11 @@ static void Coverage() {
                          crashguards::kCompressTestAt, crashguards::kAudioCloseFn,
                          crashguards::kAudioFreeListAt, crashguards::kUploadFn, crashguards::kUploadLoopAt,
                          crashguards::kCacheSite, crashguards::kFreadAt, crashguards::kCacheMiss,
-                         crashguards::kCacheEntryAt, crashguards::kCacheIndexAt})
+                         crashguards::kCacheEntryAt, crashguards::kCacheIndexAt, crashguards::kGrooveFn,
+                         crashguards::kHeightFn, crashguards::kLightFn, crashguards::kPieceFn,
+                         crashguards::kTextWidthFn, crashguards::kTextLineAt, crashguards::kTextDrawCall,
+                         crashguards::kListFindFn, crashguards::kListFindWinAt, crashguards::kListFindLoopAt,
+                         crashguards::kShrinkFn, spillmem::kMallocFn, spillmem::kReallocFn, spillmem::kFreeFn})
         Covered("crashguards", rva);
     for (const auto& c : tyrelog::kChecks) Covered(c.what, c.rva);
     for (const auto& s : gfxcfg::kSites) Covered("gfxcfg", s.rva);

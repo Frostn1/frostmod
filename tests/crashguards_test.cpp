@@ -6,7 +6,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <vector>
+#if defined(__SSE__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -65,6 +69,18 @@ static void TestTables() {
     CHECK(kWeatherFn + 20 + Rel32(kWeatherWin + 16) == 0x1BB175, "a bad world index returns 1");
     CHECK(kCacheReadWinAt + 6 == kFreadAt && kFreadAt + 5 + Rel32(kCacheReadWin + 7) == 0x2AB166, "call fread");
     CHECK(kCacheReadWinAt + 19 == kCacheSite && kCacheSite + kCacheLen == kCacheBack, "the cache site");
+    CHECK(kNodeSite + 8 + Rel32(kNodeWin + 8) == kNodeNone && kNodeSite + 8 == kNodeBack, "-1: no matching node");
+    CHECK(kPadSite + 8 == kPadBack && kDashSite + 9 == kDashBack, "back right after the site");
+    CHECK(kBikePicLoop + 31 == kBikePicSite && kBikePicSite + 10 == kBikePicDone &&
+          kBikePicDone + (int8_t)kBikePicWin[40] == kBikePicLoop, "the picture loop");
+    CHECK(0x2284 + kBikePicMax * 0x50 <= 0x28D8 && 0x2284 + (kBikePicMax + 1) * 0x50 > 0x28D8, "20 fit before the next field");
+    CHECK(kLineFn + 7 + (int8_t)kLineWin[6] == kLineNone && kLineFn + 17 == kLineSite && kLineSite + 9 == kLineNone, "a bad line number");
+    CHECK(kLineSite + 9 + Rel32(kLineWin + 22) == 0x1EC680, "and where a good one goes on");
+    CHECK(kLineIdFn + 7 + (int8_t)kLineIdWin[6] == kLineIdNone && kLineIdFn + 17 == kLineIdSite && kLineIdSite + 6 == kLineIdBack, "line ids");
+    CHECK(kLineFn + 14 + Rel32(kLineWin + 10) == kLineIdFn + 17 + Rel32(kLineIdWin + 13), "both read the same lines");
+    CHECK(kCentreSite + 6 == kCentreBack, "the centre line");
+    CHECK(kTextLineAt + sizeof(kTextLine) == kTextDrawCall + 5 &&
+          kTextDrawCall + 5 + Rel32(kTextLine + sizeof(kTextLine) - 4) == kTextDrawFn, "the call that draws the text");
 }
 
 // ---- the texture chain ---------------------------------------------------------------------------
@@ -226,7 +242,7 @@ static void Kept(const char* what, const Regs& a, const Regs& b, uint32_t may) {
     const uint64_t *x = &a.rax, *y = &b.rax;
     for (int i = 0; i < 15; ++i) CHECK((may >> i & 1) || x[i] == y[i], "%s: register %d changed", what, i);
 }
-enum { RAX = 1, RCX = 2, RDX = 4, RSI = 32, R8 = 128, R9 = 256, R10 = 512, R11 = 1024, R14 = 8192 };
+enum { RAX = 1, RCX = 2, RDX = 4, RBP = 16, RSI = 32, R8 = 128, R9 = 256, R10 = 512, R11 = 1024, R14 = 8192 };
 
 static void TestSort() {
     Rig rig(kSortSite);
@@ -316,6 +332,138 @@ static void TestSound() {
     CHECK(go(nullptr, 32) == kSoundNone && *rig.hits == 3, "no list");
 }
 
+static void TestNode() {
+    Rig rig(kNodeSite);
+    BuildNode(rig.stub, (uintptr_t)rig.stub, rig.base, rig.Counter(), nullptr);
+    rig.Exit(kNodeBack); rig.Exit(kNodeNone);
+    uint64_t model[4] = {0, 0, 0xFFFFFFFF00000003ull, 0x1234};   // [+0x10] three nodes, [+0x18] the nodes
+    auto go = [&](int32_t node, const void* m) {
+        Regs r = Fresh();
+        r.rax = (uint64_t)(int64_t)node; r.r13 = (uint64_t)(uintptr_t)m;
+        const Regs in = r;
+        const uint32_t at = rig.Run(r);
+        Kept("node", in, r, 0);
+        return at;
+    };
+    CHECK(go(0, model) == kNodeBack && go(2, model) == kNodeBack && *rig.hits == 0, "nodes it has");
+    CHECK(go(-1, model) == kNodeNone && *rig.hits == 0, "no matching node: the game's own answer, not counted");
+    CHECK(go(3, model) == kNodeNone && *rig.hits == 1 && go(900, model) == kNodeNone && *rig.hits == 2, "nodes it does not");
+    CHECK(go(0, nullptr) == kNodeNone && *rig.hits == 3, "no model");
+    model[3] = 0;
+    CHECK(go(0, model) == kNodeNone && *rig.hits == 4, "no nodes");
+}
+
+static void TestPad() {
+    Rig rig(kPadSite);
+    int32_t disp; std::memcpy(&disp, kPadWin + 4, 4);
+    const uint64_t cell[2] = {(uint64_t)(int64_t)disp, 0};
+    BuildPad(rig.stub, (uintptr_t)rig.stub, rig.base, rig.Counter(), cell);
+    rig.Exit(kPadBack); rig.Exit(kPadNext);
+    uint64_t devs[2] = {0x4444, 0};
+    for (int i = 0; i < 2; ++i) {
+        Regs r = Fresh();
+        r.r15 = (uint64_t)(uintptr_t)devs - (uint64_t)(int64_t)disp; r.rdi = 8ull * (uint64_t)i;
+        const Regs in = r;
+        const uint32_t at = rig.Run(r);
+        CHECK(at == (i ? kPadNext : kPadBack) && r.rcx == devs[i] && *rig.hits == (uint32_t)i, "device %d", i);
+        Kept("pad", in, r, RCX);
+    }
+}
+
+static void TestDash() {
+    Rig rig(kDashSite);
+    BuildDash(rig.stub, (uintptr_t)rig.stub, rig.base, rig.Counter(), nullptr);
+    rig.Exit(kDashBack); rig.Exit(kDashEnd);
+    uint64_t sheet[4] = {0, 640, 64, 0x9999};                    // [+8] 640 wide, [+0x18] pixels
+    auto go = [&](int32_t frame, int32_t width) {
+        Regs r = Fresh();
+        r.r14 = (uint64_t)(uintptr_t)sheet; r.r11 = (uint32_t)width;
+        std::memcpy(r.frame + 0x88, &frame, 4);
+        const Regs in = r;
+        const uint32_t at = rig.Run(r);
+        Kept("dash", in, r, RAX | RBP | (at == kDashBack ? R11 : 0));
+        if (at == kDashBack) CHECK((uint32_t)r.r11 == (uint32_t)(frame * width), "frame %d starts at %d", frame, frame * width);
+        return at;
+    };
+    CHECK(go(0, 64) == kDashBack && go(9, 64) == kDashBack && go(0, 640) == kDashBack && *rig.hits == 0, "frames of the strip");
+    CHECK(go(10, 64) == kDashEnd && go(-1, 64) == kDashEnd && go(0, 641) == kDashEnd && go(INT32_MAX, 64) == kDashEnd && *rig.hits == 4, "frames past it");
+    CHECK(go(INT32_MAX, INT32_MAX) == kDashEnd, "nothing wraps round");
+    sheet[3] = 0;
+    CHECK(go(0, 64) == kDashEnd && *rig.hits == 6, "no pixels");
+}
+
+static void TestBikePic() {
+    Rig rig(kBikePicSite);
+    BuildBikePic(rig.stub, (uintptr_t)rig.stub, rig.base, rig.Counter(), nullptr);
+    rig.Exit(kBikePicLoop); rig.Exit(kBikePicDone);
+    for (int32_t count : {1, 5, 20, 21, 70000}) {
+        const uint32_t before = *rig.hits;
+        int shown = 0;
+        uint32_t at = kBikePicLoop;
+        while (at == kBikePicLoop && shown < 100) {
+            ++shown;
+            Regs r = Fresh();
+            r.r12 = 0; r.rax = (uint64_t)(uintptr_t)&count - 0x2280; r.rdi = (uint64_t)shown;
+            const Regs in = r;
+            at = rig.Run(r);
+            Kept("bike pictures", in, r, 0);
+        }
+        CHECK(at == kBikePicDone && shown == (count > 20 ? 20 : count), "count %d: %d let go", count, shown);
+        CHECK(*rig.hits - before == (count > 20 ? 1u : 0u), "counted once when it was cut");
+    }
+}
+
+static void TestLines() {
+    Rig rig(kLineSite);
+    const uint64_t cell[2] = {rig.base + kLineNone + 0x100, 0};
+    BuildLine(rig.stub, (uintptr_t)rig.stub, rig.base, rig.Counter(), cell);
+    rig.Exit(kLineNone); rig.Exit(kLineNone + 0x100);
+    uint64_t line[8] = {}, table[2] = {(uint64_t)(uintptr_t)line, 0};
+    auto go = [&](uint64_t i) {
+        Regs r = Fresh();
+        r.rax = (uint64_t)(uintptr_t)table; r.rcx = i;
+        const Regs in = r;
+        const uint32_t at = rig.Run(r);
+        CHECK(r.rcx == table[i], "the line itself is handed on");
+        Kept("line", in, r, RCX);
+        return at;
+    };
+    line[6] = 5;
+    CHECK(go(0) == kLineNone + 0x100 && *rig.hits == 0, "loaded: on into the lookup");
+    CHECK(go(1) == kLineNone && *rig.hits == 1, "empty slot");
+    line[6] = 0;
+    CHECK(go(0) == kLineNone && *rig.hits == 2, "a line without its data");
+
+    Rig id(kLineIdSite);
+    BuildLineId(id.stub, (uintptr_t)id.stub, id.base, id.Counter(), nullptr);
+    id.Exit(kLineIdBack); id.Exit(kLineIdNone);
+    line[0] = 0xAAAA00000042ull;
+    for (int i = 0; i < 2; ++i) {
+        Regs r = Fresh();
+        r.rcx = (uint64_t)(uintptr_t)table; r.rax = (uint64_t)i;
+        const Regs in = r;
+        const uint32_t at = id.Run(r);
+        CHECK(at == (i ? kLineIdNone : kLineIdBack) && (i || r.rcx == 0x42) && *id.hits == (uint32_t)i, "id %d", i);
+        Kept("line id", in, r, RAX | RCX);
+    }
+
+    Rig c(kCentreSite);
+    BuildCentre(c.stub, (uintptr_t)c.stub, c.base, c.Counter(), nullptr);
+    c.Exit(kCentreBack); c.Exit(kCentreOut);
+    uint64_t obj[2] = {0, 0x6666};
+    for (int i = 0; i < 2; ++i) {
+        Regs r = Fresh();
+        r.rbx = (uint64_t)(uintptr_t)obj;
+        const Regs in = r;
+        const uint32_t at = c.Run(r);
+        CHECK(at == (i ? kCentreOut : kCentreBack) && (uint32_t)r.rdx == 0 && r.rax == obj[1] && *c.hits == (uint32_t)i, "centre line %d", i);
+        CHECK(!i || (Rel32(r.frame + 0x50) == 0 && Rel32(r.frame + 0x54) == 0), "the origin");
+        CHECK(std::memcmp(in.frame, r.frame, 0x50) == 0 && std::memcmp(in.frame + 0x58, r.frame + 0x58, 0x300) == 0, "only those two");
+        Kept("centre", in, r, RAX | RDX);
+        obj[1] = 0;
+    }
+}
+
 static const void* g_checked;
 static int g_answer;
 static int GAMECALL FakeCheck(const void* entry) { g_checked = entry; return g_answer; }
@@ -352,15 +500,75 @@ static void TestCache() {
 }
 #endif
 
+// ---- 13, 14: indexes from positions -----------------------------------------------------------------
+template <class T> static void Put(uint8_t* p, size_t off, T v) { std::memcpy(p + off, &v, sizeof(v)); }
+
+static void TestPositions() {
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    CHECK(Trunc(2.9f) == 2 && Trunc(-2.9f) == -2 && Trunc(nan) == INT32_MIN && Trunc(-inf) == INT32_MIN &&
+          Trunc(3e9f) == INT32_MIN && Trunc(-2147483648.0f) == INT32_MIN && Trunc(2147483520.0f) == 2147483520, "cvttss2si");
+#if defined(__SSE__) || defined(_M_X64)
+    for (float f : {0.0f, 1.5f, -1.5f, 1e9f, -1e9f, 4e9f, -4e9f, nan, inf, -inf})
+        CHECK(Trunc(f) == _mm_cvttss_si32(_mm_set_ss(f)), "as the processor does it (%f)", (double)f);
+#endif
+    uint8_t g[0x30] = {};
+    Put(g, 0, 0.5f); Put(g, 0x10, 100); Put(g, 0x20, (const void*)g);
+    CHECK(!GrooveOutside(g, 0, 0) && !GrooveOutside(g, 49.9f, 3) && !GrooveOutside(g, 50.0f, 3) && !GrooveOutside(g, 99.9f, 0) &&
+          !GrooveOutside(g, -0.4f, 0), "on the track, and one lap on");
+    CHECK(GrooveOutside(g, nan, 0) && GrooveOutside(g, 0, nan) && GrooveOutside(g, inf, 0) && GrooveOutside(g, 100.0f, 0) &&
+          GrooveOutside(g, -0.5f, 0) && GrooveOutside(g, 1e30f, 0), "outside");
+    Put(g, 0, 0.0f); CHECK(GrooveOutside(g, 1, 0) && GrooveOutside(g, 0, 0), "cells of no length");
+    Put(g, 0, 0.5f); Put(g, 0x10, 0); CHECK(GrooveOutside(g, 0, 0), "no cells");
+    Put(g, 0x10, 5); Put(g, 0x20, (const void*)nullptr); CHECK(GrooveOutside(g, 0, 0), "no data");
+
+    uint8_t h[0x30] = {};
+    Put(h, 0, 257); Put(h, 4, 129); Put(h, 0x10, (const void*)h); Put(h, 0x18, 512.0f); Put(h, 0x1c, 256.0f); Put(h, 0x24, -10.0f); Put(h, 0x2c, 20.0f);
+    CHECK(!HeightOutside(h, -10, 20) && !HeightOutside(h, 502, 276) && !HeightOutside(h, 100, 100) && !HeightOutside(h, 9999, 9999), "inside, and past the end");
+    CHECK(HeightOutside(h, nan, 30) && HeightOutside(h, 30, nan) && HeightOutside(h, -13, 30) && HeightOutside(h, 30, 17), "NaN, or before the start");
+    Put(h, 0x18, 0.0f); CHECK(HeightOutside(h, -10, 30), "a map with no width");
+
+    uint8_t l[0x60] = {};
+    const float corner[3] = {0, 0, 0};
+    Put(l, 0x18, 10); Put(l, 0x1c, 5); Put(l, 0x20, 8); Put(l, 0x48, (const void*)l);
+    for (int i = 0; i < 3; ++i) { Put(l, 0x24 + 4 * i, 2.0f); Put(l, 0x50 + 4 * i, 3.0f); }
+    CHECK(!LightOutside(l, corner), "in the grid");
+    Put(l, 0x50, 1e6f); CHECK(!LightOutside(l, corner), "past the end: the game answers that itself");
+    Put(l, 0x50, -500.0f); CHECK(LightOutside(l, corner), "before the start");
+    Put(l, 0x50, nan); CHECK(LightOutside(l, corner), "NaN");
+
+    std::vector<uint8_t> t(0x800);
+    auto tp = t.data();
+    Put(tp, 0x740, 1000); Put(tp, 0x744, 700); Put(tp, 0x790, 256); Put(tp, 0x794, 256); Put(tp, 0x798, 4); Put(tp, 0x79c, 3);
+    for (size_t off : {0x7a8, 0x750, 0x748, 0x7b0, 0x7e8}) Put(tp, off, (const void*)tp);
+    std::vector<int> seen(1000 * 700);
+    for (int i = 0; i < 12; ++i) {
+        const Piece p = FindPiece(tp, i);
+        CHECK(p.ok && p.last < seen.size(), "piece %d", i);
+        const int w = i % 4 == 3 ? 1000 - 768 : 256;
+        for (uint64_t a = p.first; a + (uint64_t)w - 1 <= p.last; a += 1000) for (int x = 0; x < w; ++x) ++seen[a + (uint64_t)x];
+    }
+    bool once = true; for (int n : seen) once = once && n == 1;
+    CHECK(once, "the twelve pieces cover the ground exactly once");
+    CHECK(!FindPiece(tp, 12).ok && !FindPiece(tp, -1).ok && !FindPiece(tp, INT32_MAX).ok, "no such piece");
+    Put(tp, 0x7a8, (const void*)nullptr); CHECK(!FindPiece(tp, 0).ok, "the ground is gone");
+    CHECK(ImageBytes(3, 2, 4) == 24 && ImageBytes(-3, 2, 4) == 0 && ImageBytes(65536, 65536, 4) == (size_t)1 << 34, "image sizes");
+}
+
 int main() {
     TestTables();
     TestChain();
+    TestPositions();
 #ifdef GAMECALL
     TestSort();
     TestClock();
     TestAnimList();
     TestSound();
     TestCache();
+    TestNode();
+    TestPad();
+    TestDash();
+    TestBikePic();
+    TestLines();
 #endif
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("crashguards: all checks passed\n");

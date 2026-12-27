@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "animate_print.h"
+#include "dyncam.h"
 #include "laptimer.h"
 
 namespace animate {
@@ -1292,6 +1293,25 @@ inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, f
     MatchLights(eye, r, who, nearMax, onboard);
     return who;
 }
+
+/// Whether the camera is the onboard one, for MatchLights. Two signs, each held kHoldMs (our band is not
+/// drawn when we look back):
+///  - our own light drawn under 1 m from the camera (a chase camera never comes that close to our fork);
+///  - the camera itself at our head: a draw of the world (model = identity) has the camera's eye in its
+///    modelview, within dyncam::kFirstPersonM of our telemetry position (EyeOnBike). A bike with no leader
+///    light of its own has only this sign: without it the leader's light 3-5 m out was taken for ours and
+///    past 7 m for nobody's, dark from 2 m on.
+struct Onboard {
+    static constexpr uint64_t kHoldMs = 10000;
+    uint64_t at = 0;
+    void seen(uint64_t now) { at = now; }
+    bool on(uint64_t now) const { return at && now - at < kHoldMs; }
+    /// A draw's modelview, column-major as glGetFloatv gives it; `me`: our telemetry position.
+    static bool EyeOnBike(const float* mv, V3 me) {
+        const float bike[3] = {me.x, me.y, me.z};
+        return dyncam::EyeToBike(mv, bike) < dyncam::kFirstPersonM;
+    }
+};
 
 /// Which channels another writer is feeding through the game integration's display block, from each
 /// channel's seqlock count: a channel whose count moved in the last `kHoldMs` is live. Counts seen

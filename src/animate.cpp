@@ -1397,6 +1397,17 @@ template <class Draw> void Glow(Face& f, Draw draw) {
 struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // area: the viewport's, to tell the main view from shadow maps   // area: the viewport's, to tell the main view from shadow maps
 std::vector<Sight> g_sights, g_lastSights;   // this frame's leader lights as drawn; last frame's, judged
 bool g_leaderGate = false;                    // the draws are hooked: lights are switched bike by bike
+// The onboard camera seen from the camera itself (animate::Onboard): while asked for, each draw's modelview
+// until one has its eye at our head. Asked for one frame in 8: a glGet per draw.
+bool g_eyeWant = false, g_eyeOnBike = false;
+animate::V3 g_eyeBike;
+void LookForEye() {
+    float mv[16], pr[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    if (!animate::Onboard::EyeOnBike(mv, g_eyeBike)) return;
+    glGetFloatv(GL_PROJECTION_MATRIX, pr);
+    if (dyncam::WorldProjection(pr, nullptr)) g_eyeOnBike = true, g_eyeWant = false;   // not a shadow map or the sky cube
+}
 
 bool LeaderLit(const Face& f) {
     float mv[16], pr[16];
@@ -1430,6 +1441,7 @@ void BindUnit0(GLuint tex) {
 }
 
 template <class Draw> void Drawn(GLsizei n, Draw draw) {
+    if (g_eyeWant) LookForEye();
     const Bound b = BoundNow(n);
     GLuint off = 0;
     if (b.leader && !LeaderLit(*b.leader)) {
@@ -1662,6 +1674,7 @@ void Frame() {
         ownFilled = race.me >= 0 && !race.at(race.me) && g_mePosOk;
         if (ownFilled) race.where.push_back({race.me, g_mePos, -1, g_meYaw});
         teleYaw = g_meYaw;
+        g_eyeBike = g_mePos;
     }
     bool leaders = false;
     for (const Face& f : g_faces) leaders |= f.leader;
@@ -1675,14 +1688,17 @@ void Frame() {
         eye.clear(), at.clear();
         for (size_t k = 0; k < g_sights.size(); ++k)
             if (g_sights[k].area == area) eye.push_back(g_sights[k].eye), at.push_back(k);
-        static uint64_t onboardAt = 0;   // our own band last seen under 1 m: the onboard camera
+        static animate::Onboard onboard;   // our own band last seen under 1 m, or the camera at our head
+        if (g_eyeOnBike) onboard.seen(now);
+        static unsigned eyeFrames = 0;
+        g_eyeOnBike = false, g_eyeWant = onTrack && leaders && ++eyeFrames % 8 == 0;
         // off the track (the pits, spectating) none of the bikes drawn is ours, whatever our entry says
         const int me = race.me;
         if (!onTrack) race.me = -1;
-        animate::MatchLights(eye, race, who, 7.0f, onboardAt && now - onboardAt < 10000);
+        animate::MatchLights(eye, race, who, 7.0f, onboard.on(now));
         race.me = me;
         for (size_t j = 0; j < eye.size(); ++j)
-            if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboardAt = now;
+            if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboard.seen(now);
         const int lead = race.leader();
         for (size_t j = 0; j < at.size(); ++j) g_sights[at[j]].num = who[j], g_sights[at[j]].lit = lead >= 0 && who[j] == lead;
         static uint64_t nextLog = 0;
@@ -1702,9 +1718,9 @@ void Frame() {
                 how = g_who.how;
             }
             const animate::Race::Pos* mine = race.pos(race.me);
-            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
+            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders, camera %s; lights drawn %zu:%s", race.session, lead, race.me,
                 how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
-                mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), g_sights.size(), seen.c_str());
+                mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), onboard.on(now) ? "onboard" : "not onboard", g_sights.size(), seen.c_str());
         }
         g_lastSights.swap(g_sights);
         g_sights.clear();

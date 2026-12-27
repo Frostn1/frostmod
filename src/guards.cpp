@@ -25,6 +25,7 @@
 #include "setupguard.h"
 #include "replayguard.h"
 #include "crashguards.h"
+#include "spillmem.h"
 
 namespace guards {
 
@@ -52,6 +53,9 @@ std::atomic<bool> racesortfix_on{true};
 std::atomic<bool> soundguard_on{true};
 std::atomic<bool> textureguard_on{true};
 std::atomic<bool> crashguard_on{true};
+std::atomic<bool> positionguard_on{true};
+std::atomic<bool> textguard_on{true};
+std::atomic<bool> memguard_on{true};
 std::atomic<bool> setupguard_on{true};
 std::atomic<bool> mipmapguard_on{true};
 std::atomic<bool> eventcfgguard_on{true};
@@ -1838,14 +1842,14 @@ static void InstallPathGuard() {
 // ===========================================================================
 // CRASH GUARDS  -  the beta21g crashes that had no guard (crashguards.h has each one's story)
 //
-// Four stubs written over whole instructions like the lookup guard's, one call redirected and
-// one stub around the texture cache's read, and four functions hooked at their entry. Every
+// Stubs written over whole instructions like the lookup guard's, one call redirected and one
+// stub around the texture cache's read, and the rest are functions hooked at their entry. Every
 // window is checked byte for byte first; one that does not match leaves that guard off and the
 // rest still go in. The stubs are reverted at unload and their page is kept, for a thread that
 // may be on its way through.
 // ===========================================================================
 static uint8_t*  g_cgPage = nullptr;              // the stubs, their counters, then the cache's two stubs
-static constexpr size_t kCgCacheOff = 0x200, kCgFreadOff = 0x300, kCgPageBytes = 0x400;
+static constexpr size_t kCgCacheOff = 0x500, kCgFreadOff = 0x600, kCgPageBytes = 0x700;
 static_assert(crashguards::kPageBytes <= kCgCacheOff, "the stubs and their counters fit");
 struct CgPatch { uintptr_t at; uint8_t orig[16]; uint8_t len; };
 static CgPatch   g_cgPatch[crashguards::kStubCount + 2] = {};   // [kStubCount] the cache stub, then fread
@@ -1890,6 +1894,12 @@ static void InstallCrashStubs() {
         uint64_t cell[2] = {};
         for (int k = 0; k < 2 && ok; ++k) {
             if (!c.cell[k].rva) continue;
+            if (c.cell[k].raw) {
+                int32_t disp = 0;
+                memcpy(&disp, (const void*)(at + (c.cell[k].rva - c.rva) + c.cell[k].dispAt), 4);
+                cell[k] = (uint64_t)(int64_t)disp;
+                continue;
+            }
             cell[k] = (uint64_t)(uintptr_t)SsgCell(c.cell[k].rva, c.cell[k].dispAt, c.cell[k].len, k == 0 ? 8 : 4);
             ok = cell[k] != 0;
         }
@@ -1999,6 +2009,23 @@ static void hkCompress(const uint8_t* rgba, int w, int h, uint8_t* blocks, int f
     ProtCatch(protection::Kind::MipMemory);
 }
 
+/// The image the game shrinks after unpacking it. It asked for the memory twice and looked at neither answer.
+using ShrinkFn = void (*)(int sw, int sh, const uint8_t* from, int dw, int dh, uint8_t* to, int bytes);
+static ShrinkFn              g_origShrink = nullptr;
+static std::atomic<uint32_t> g_cgNoShrink{0};
+
+static void hkShrink(int sw, int sh, const uint8_t* from, int dw, int dh, uint8_t* to, int bytes) {
+    if (from && to) { g_origShrink(sw, sh, from, dw, dh, to, bytes); return; }
+    if (to) memset(to, 0, crashguards::ImageBytes(dw, dh, bytes));
+    const uint32_t n = g_cgNoShrink.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        Log("[texture] a %dx%d image had no memory to be unpacked in: %s instead of the crash at "
+            "mxbikes.exe+0x%X. %u so far.", sw, sh, to ? "it is black" : "left out", crashguards::kShrinkFault, n);
+        frostmod::crash::Note("image %dx%d with no memory for it (%u so far)", sw, sh, n);
+    }
+    ProtCatch(protection::Kind::MipMemory);
+}
+
 using FreadFn = size_t (*)(void* to, size_t size, size_t count, void* file);
 static FreadFn               g_cgFread = nullptr;
 static std::atomic<uint32_t> g_cgBadCache{0}, g_cgBadUpload{0};
@@ -2075,6 +2102,12 @@ static void InstallTextureGuard() {
         else if (!InstallHook((void*)Code(kCompressFn), (void*)&hkCompress, (void**)&g_origCompress, "texCompress(0x142640)"))
             g_origCompress = nullptr;
     }
+    if (!g_origShrink) {
+        if (!CodeMatches(kShrinkFn, kShrinkWin, sizeof(kShrinkWin)))
+            Log("[texture] the resize at +0x%X is not what we expect (game updated?). Left alone.", kShrinkFn);
+        else if (!InstallHook((void*)Code(kShrinkFn), (void*)&hkShrink, (void**)&g_origShrink, "imageResize(0x269500)"))
+            g_origShrink = nullptr;
+    }
     if (!g_origUpload) {
         if (!CodeMatches(kUploadFn, kUploadWin, sizeof(kUploadWin)) || !CodeMatches(kUploadLoopAt, kUploadLoop, sizeof(kUploadLoop)))
             Log("[texture] the upload at +0x%X is not what we expect (game updated?). Left alone.", kUploadFn);
@@ -2110,12 +2143,313 @@ static void InstallTextureGuard() {
             "and an upload never leaves its data (the crash at mxbikes.exe+0x%X).", kUploadFault);
 }
 
+// ---- positions that are not numbers, and ground that is not there -----------------------------
+using GrooveFn = int (*)(const uint8_t* grid, int* side, float x, float z, double* depth);
+using HeightFn = int (*)(const uint8_t* map, float x, float z, float* out);
+using LightFn  = float (*)(const uint8_t* grid, int at, const float* corner);
+using PieceFn  = int (*)(const uint8_t* track, const int32_t* piece, int which);
+static GrooveFn g_origGroove = nullptr;
+static HeightFn g_origHeight = nullptr;
+static LightFn  g_origLight = nullptr;
+static PieceFn  g_origPiece = nullptr;
+static std::atomic<uint32_t> g_cgGroove{0}, g_cgHeight{0}, g_cgLight{0}, g_cgPiece{0};
+
+/// One line in the log and the trail for a lookup that was answered "outside".
+static void CgOutside(std::atomic<uint32_t>& count, const char* what, uint32_t fault, float x, float z) {
+    ProtCatch(protection::Kind::PhysicsNan);
+    const uint32_t n = count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!sessionguards::ShouldLog(n)) return;
+    Log("[crash] %s asked for at (%g, %g), which is nowhere: answered as outside the track, instead of the "
+        "crash at mxbikes.exe+0x%X. %u so far.", what, (double)x, (double)z, fault, n);
+    frostmod::crash::Note("%s asked for at (%g, %g) (%u so far)", what, (double)x, (double)z, n);
+}
+
+static int hkGroove(const uint8_t* grid, int* side, float x, float z, double* depth) {
+    if (!side || !crashguards::GrooveOutside(grid, x, z)) return g_origGroove(grid, side, x, z, depth);
+    CgOutside(g_cgGroove, "a groove", crashguards::kGrooveFault, x, z);
+    return 1;
+}
+static int hkHeight(const uint8_t* map, float x, float z, float* out) {
+    if (!crashguards::HeightOutside(map, x, z)) return g_origHeight(map, x, z, out);
+    CgOutside(g_cgHeight, "the ground's height", crashguards::kHeightFault, x, z);
+    return 1;
+}
+static float hkLight(const uint8_t* grid, int at, const float* corner) {
+    if (!crashguards::LightOutside(grid, corner)) return g_origLight(grid, at, corner);
+    CgOutside(g_cgLight, "the light", crashguards::kLightFault, crashguards::At<float>(grid, 0x50), crashguards::At<float>(grid, 0x58));
+    return 0.0f;
+}
+
+/// Whether the ground is still in memory where the piece goes: its first and last cell in each layer.
+static bool PieceThere(const uint8_t* track, const crashguards::Piece& p) {
+    using crashguards::At;
+    __try {
+        volatile uint32_t sum = 0;
+        for (const uint64_t cell : {p.first, p.last}) {
+            sum += *(const volatile uint32_t*)(At<const uint8_t*>(track, 0x7a8) + cell * 4);
+            sum += *(const volatile uint16_t*)(At<const uint8_t*>(track, 0x748) + cell * 2);
+            sum += *(const volatile uint16_t*)(At<const uint8_t*>(track, 0x750) + cell * 2);
+        }
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+static int hkPiece(const uint8_t* track, const int32_t* piece, int which) {
+    if (!piece) return g_origPiece(track, piece, which);   // it says so itself
+    const crashguards::Piece p = crashguards::FindPiece(track, which);
+    if (p.ok && PieceThere(track, p)) return g_origPiece(track, piece, which);
+    const uint32_t n = g_cgPiece.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (sessionguards::ShouldLog(n)) {
+        Log("[crash] piece %d of the ground came in for a track that %s: ignored, instead of the crash at "
+            "mxbikes.exe+0x%X. %u so far.", which, p.ok ? "is closed" : "has no such piece", crashguards::kPieceFault, n);
+        frostmod::crash::Note("piece %d of the ground ignored (%u so far)", which, n);
+    }
+    ProtCatch(protection::Kind::NullObject);
+    return 1;
+}
+
+template <class Fn>
+static void CgHook(uint32_t rva, const uint8_t* win, size_t len, Fn hook, Fn* orig, const char* tag) {
+    if (*orig || g_unloading.load()) return;
+    if (!CodeMatches(rva, win, len)) {
+        Log("[crash] %s: the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", tag, rva);
+        return;
+    }
+    if (!InstallHook((void*)Code(rva), (void*)hook, (void**)orig, tag)) *orig = nullptr;
+}
+
+static void InstallPositionGuards() {
+    using namespace crashguards;
+    if (positionguard_on.load()) {
+        CgHook(kGrooveFn, kGrooveWin, sizeof(kGrooveWin), &hkGroove, &g_origGroove, "groove(0x1eecb0)");
+        CgHook(kHeightFn, kHeightWin, sizeof(kHeightWin), &hkHeight, &g_origHeight, "groundHeight(0x263750)");
+        CgHook(kLightFn, kLightWin, sizeof(kLightWin), &hkLight, &g_origLight, "trackLight(0x246b70)");
+    } else {
+        Log("[crash] position guard off by config (positionguard=0)");
+    }
+    if (crashguard_on.load())
+        CgHook(kPieceFn, kPieceWin, sizeof(kPieceWin), &hkPiece, &g_origPiece, "groundPiece(0x1f6340)");
+}
+
+// ---- text that is gone ------------------------------------------------------------------------
+using TextWidthFn = int (*)(float* width, int font, float size, const char* text);
+using TextDrawFn  = int (*)(int font, float x, float y, float size, int colour, const char* text);
+using ListFindFn  = int (*)(const uint8_t* list, const char* name);
+static TextWidthFn g_origTextWidth = nullptr;
+static TextDrawFn  g_origTextDraw = nullptr;
+static ListFindFn  g_origListFind = nullptr;
+static std::atomic<uint32_t> g_cgText{0}, g_cgListFind{0};
+
+static void CgTextGone(std::atomic<uint32_t>& count, const char* what, const char* did) {
+    ProtCatch(protection::Kind::MenuText);
+    const uint32_t n = count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!sessionguards::ShouldLog(n)) return;
+    Log("[crash] %s was replaced while the menu used it: %s, instead of the crash at mxbikes.exe+0x%X. %u so far.",
+        what, did, crashguards::kTextFault, n);
+    frostmod::crash::Note("%s was gone (%u so far)", what, n);
+}
+
+/// The text to use in place of `text`: a copy nothing else writes to, or `text` itself when it is
+/// long and all there. False, and an empty text, when it cannot be read.
+static bool SteadyText(const char* text, char* copy, const char** use) {
+    using namespace crashguards;
+    __try {
+        size_t i = 0;
+        for (; i < kTextCopy; ++i)
+            if (!(copy[i] = ((const volatile char*)text)[i])) { *use = copy; return true; }
+        for (; i < kTextMax; ++i)
+            if (!((const volatile char*)text)[i]) { *use = text; return true; }
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+    }
+    copy[0] = 0;
+    *use = copy;
+    return false;
+}
+static int hkTextWidth(float* width, int font, float size, const char* text) {
+    char copy[crashguards::kTextCopy];
+    const char* use = nullptr;
+    if (!SteadyText(text, copy, &use)) CgTextGone(g_cgText, "a text", "nothing was drawn");
+    return g_origTextWidth(width, font, size, use);
+}
+static int hkTextDraw(int font, float x, float y, float size, int colour, const char* text) {
+    char copy[crashguards::kTextCopy];
+    const char* use = nullptr;
+    if (!SteadyText(text, copy, &use)) CgTextGone(g_cgText, "a text", "nothing was drawn");
+    return g_origTextDraw(font, x, y, size, colour, use);
+}
+
+/// Every text the search is about to compare, read to its end. False when one is not there.
+static bool ListThere(const uint8_t* list) {
+    using crashguards::At;
+    __try {
+        const uint8_t* box = At<const uint8_t*>(list, 0x88);
+        const int32_t n = At<int32_t>(box, 0x4c8);
+        const uint8_t* texts = At<const uint8_t*>(box, 0x4e0);
+        const uint8_t* offs = At<const uint8_t*>(box, 0x4f0);
+        for (int32_t i = 0; i < n; ++i) {
+            const volatile char* t = (const volatile char*)texts + (intptr_t)At<int32_t>(offs, 4 * (size_t)i) + 4;
+            size_t k = 0;
+            while (k < crashguards::kTextMax && t[k]) ++k;
+            if (k == crashguards::kTextMax) return false;
+        }
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+static int hkListFind(const uint8_t* list, const char* name) {
+    if (ListThere(list)) return g_origListFind(list, name);
+    CgTextGone(g_cgListFind, "a menu list", "the search found nothing");
+    return 1;
+}
+
+static void InstallTextGuard() {
+    using namespace crashguards;
+    if (!textguard_on.load()) { Log("[crash] text guard off by config (textguard=0)"); return; }
+    if (g_unloading.load()) return;
+    if (!CodeMatches(kListFindLoopAt, kListFindLoop, sizeof(kListFindLoop)) || !CodeMatches(kListFindWinAt, kListFindWin, sizeof(kListFindWin)))
+        Log("[crash] list search: the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", kListFindFn);
+    else if (!g_origListFind && !InstallHook((void*)Code(kListFindFn), (void*)&hkListFind, (void**)&g_origListFind, "listFind(0x1fd3e0)"))
+        g_origListFind = nullptr;
+    // Both or neither: with only the width steadied the draw would read the same text next.
+    if (g_origTextWidth) return;
+    const uintptr_t call = Code(kTextDrawCall);
+    if (!call || !CodeMatches(kTextLineAt, kTextLine, sizeof(kTextLine)) || !CodeMatches(kTextWidthFn, kTextWidthWin, sizeof(kTextWidthWin))) {
+        Log("[crash] text: the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", kTextWidthFn);
+        return;
+    }
+    int32_t rel = 0;
+    memcpy(&rel, (const void*)(call + 1), 4);
+    if (!g_origTextDraw && !InstallHook((void*)(call + 5 + (intptr_t)rel), (void*)&hkTextDraw, (void**)&g_origTextDraw, "textDraw(0x20a0b0)"))
+        g_origTextDraw = nullptr;
+    if (g_origTextDraw && !InstallHook((void*)Code(kTextWidthFn), (void*)&hkTextWidth, (void**)&g_origTextWidth, "textWidth(0x20a280)"))
+        g_origTextWidth = nullptr;
+}
+
+// ===========================================================================
+// MEMGUARD  -  the game's malloc, realloc and free, with somewhere to go when Windows has no
+// memory left (spillmem.h has the story). The hooks only count; the frame tick does the logging,
+// because writing a log line can need memory itself.
+// ===========================================================================
+struct SpillOs {
+    void* (*mallocFn)(int) = nullptr;
+    void* (*reallocFn)(void*, int) = nullptr;
+    void (*freeFn)(void*) = nullptr;
+    size_t (*msizeFn)(void*) = nullptr;
+    wchar_t dir[MAX_PATH + 1] = {};
+    struct { HANDLE file, map; } open[spillmem::kMaxFiles] = {};
+    std::atomic<DWORD> error{0};
+    SRWLOCK lock = SRWLOCK_INIT;
+
+    void*  Malloc(int n) { return mallocFn(n); }
+    void*  Realloc(void* p, int n) { return reallocFn(p, n); }
+    void   Free(void* p) { freeFn(p); }
+    size_t Size(void* p) { return msizeFn ? msizeFn(p) : 0; }
+    void   Lock() { AcquireSRWLockExclusive(&lock); }
+    void   Unlock() { ReleaseSRWLockExclusive(&lock); }
+    void   Sleep(uint32_t ms) { ::Sleep(ms); }
+
+    void* Map(size_t bytes, int slot) {
+        ULARGE_INTEGER avail{};
+        if (!dir[0] || !GetDiskFreeSpaceExW(dir, &avail, nullptr, nullptr) || !spillmem::DiskOk(avail.QuadPart, bytes)) {
+            error.store(ERROR_DISK_FULL, std::memory_order_relaxed);
+            return nullptr;
+        }
+        wchar_t path[MAX_PATH + 40];
+        if (_snwprintf_s(path, _countof(path), _TRUNCATE, L"%sgi-mem-%lu-%d.tmp", dir, GetCurrentProcessId(), slot) < 0) return nullptr;
+        // Ours alone, kept in memory while there is room, and gone when its handle is, however the game ends.
+        HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (file == INVALID_HANDLE_VALUE) { error.store(GetLastError(), std::memory_order_relaxed); return nullptr; }
+        HANDLE map = CreateFileMappingW(file, nullptr, PAGE_READWRITE, (DWORD)((uint64_t)bytes >> 32), (DWORD)bytes, nullptr);
+        void* view = map ? MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, bytes) : nullptr;
+        if (!view) {
+            error.store(GetLastError(), std::memory_order_relaxed);
+            if (map) CloseHandle(map);
+            CloseHandle(file);
+            return nullptr;
+        }
+        open[slot].file = file;
+        open[slot].map = map;
+        return view;
+    }
+    void Unmap(void* view, int slot) {
+        UnmapViewOfFile(view);
+        CloseHandle(open[slot].map);
+        CloseHandle(open[slot].file);
+        open[slot].map = open[slot].file = nullptr;
+    }
+};
+static SpillOs g_spillOs;
+static spillmem::Allocator<SpillOs> g_spill(g_spillOs);
+
+static void* hkMalloc(int n) { return g_spill.Malloc(n); }
+static void* hkRealloc(void* p, int n) { return g_spill.Realloc(p, n); }
+static void  hkFree(void* p) { g_spill.Free(p); }
+
+static void InstallMemGuard() {
+    using namespace spillmem;
+    if (!memguard_on.load()) { Log("[memory] guard off by config (memguard=0)"); return; }
+    if (g_spillOs.mallocFn || g_unloading.load()) return;
+    if (!CodeMatches(kMallocFn, kMallocWin, sizeof(kMallocWin)) || !CodeMatches(kReallocFn, kReallocWin, sizeof(kReallocWin)) ||
+        !CodeMatches(kFreeFn, kFreeWin, sizeof(kFreeWin))) {
+        Log("[memory] the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", kMallocFn);
+        return;
+    }
+    if (!g_spillOs.dir[0]) {
+        const DWORD n = GetTempPathW(MAX_PATH + 1, g_spillOs.dir);
+        if (!n || n > MAX_PATH) g_spillOs.dir[0] = 0;
+    }
+    if (HMODULE crt = GetModuleHandleW(L"MSVCR90.dll"))
+        g_spillOs.msizeFn = (size_t(*)(void*))GetProcAddress(crt, "_msize");
+    // Free first, malloc last: no block of ours exists before free and realloc know them.
+    if (!g_spillOs.freeFn && !InstallHook((void*)Code(kFreeFn), (void*)&hkFree, (void**)&g_spillOs.freeFn, "gameFree(0x15aed0)")) {
+        g_spillOs.freeFn = nullptr;
+        return;
+    }
+    if (!g_spillOs.reallocFn && !InstallHook((void*)Code(kReallocFn), (void*)&hkRealloc, (void**)&g_spillOs.reallocFn, "gameRealloc(0x15aea0)")) {
+        g_spillOs.reallocFn = nullptr;
+        return;
+    }
+    if (!InstallHook((void*)Code(kMallocFn), (void*)&hkMalloc, (void**)&g_spillOs.mallocFn, "gameMalloc(0x15ae80)"))
+        g_spillOs.mallocFn = nullptr;
+}
+
+static void MemGuardTick() {
+    static uint32_t lastGiven = 0, lastFailed = 0;
+    const uint32_t given = g_spill.Spilled() + g_spill.Waited(), failed = g_spill.Failed();
+    if (given == lastGiven && failed == lastFailed) return;
+    const bool first = !lastGiven && !lastFailed;
+    bool due = first || failed != lastFailed;
+    for (uint64_t k = (uint64_t)lastGiven + 1; !due && k <= given; ++k) due = sessionguards::ShouldLog(k);
+    lastGiven = given;
+    lastFailed = failed;
+    ProtCatch(protection::Kind::OutOfMemory);
+    if (!due) return;
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    GlobalMemoryStatusEx(&ms);
+    Log("[memory] Windows had no memory left for the game (it asked for %d bytes). %u blocks came from temporary "
+        "files (%llu MB open now), %u after a short wait, %u could not be had%s. RAM free %llu of %llu MB, with the page "
+        "file %llu of %llu MB. A bigger page file stops this.",
+        g_spill.LastSize(), g_spill.Spilled(), (unsigned long long)(g_spill.Mapped() >> 20), g_spill.Waited(), failed,
+        failed ? (g_spillOs.error.load() == ERROR_DISK_FULL ? " (the drive is full too)" : " (no temporary file either)") : "",
+        (unsigned long long)(ms.ullAvailPhys >> 20), (unsigned long long)(ms.ullTotalPhys >> 20),
+        (unsigned long long)(ms.ullAvailPageFile >> 20), (unsigned long long)(ms.ullTotalPageFile >> 20));
+    frostmod::crash::Note("no memory from Windows: %u from files, %u after a wait, %u not at all; %llu MB left with the page file",
+                          g_spill.Spilled(), g_spill.Waited(), failed, (unsigned long long)(ms.ullAvailPageFile >> 20));
+}
+
 static void InstallCrashGuards() {
     if (!SsgMxbOnly("crash")) return;
+    InstallMemGuard();
     InstallCrashStubs();
     InstallAudioClose();
     InstallWeatherGuard();
     InstallTextureGuard();
+    InstallPositionGuards();
+    InstallTextGuard();
 }
 
 static void InstallSessionGuardsImpl() {
@@ -2495,6 +2829,7 @@ void Tick() {
     SessionGuardsTick();
     LookupGuardTick();
     CrashGuardsTick();
+    MemGuardTick();
 }
 
 bool NanRecoverInstall(const uint8_t* sim_step) { return NrInstall(sim_step); }

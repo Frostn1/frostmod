@@ -34,7 +34,7 @@
 namespace protection {
 
 enum class Kind : int {
-    PhysicsNan = 0,   // +0x1A29AE, +0x1F1923, +0x268480, +0x1EEA9C, +0x2469BB ...
+    PhysicsNan = 0,   // +0x1A29AE, +0x1F1923, +0x268480, +0x1EEA9C, +0x2469BB, +0x1EED1C, +0x263815 ...
     RenderBatch,      // +0x24085C, +0x2408C4, +0x240904
     BadText,          // msvcr90+0x36EDE (tyre fallback, trainer clean)
     TrainerClose,     // +0x11D753
@@ -45,11 +45,13 @@ enum class Kind : int {
     RiderInfo,        // +0x7A860, +0x7A8E0
     MipMemory,        // +0x255F1F, +0x255EF0, +0x142750, +0x144DA8
     EventSettings,    // +0x715F3
-    NullObject,       // +0x2544A3, +0x290371, +0x21C9D9, +0x1BB0CD, +0xE80B8
+    NullObject,       // +0x2544A3, +0x290371, +0x21C9D9, +0x1BB0CD, +0xE80B8, +0x2453A6 and the rest of crashguards.h
     Replay,           // +0x12CD79, +0x12CDAC
     RaceOrder,        // +0x104A30
     Sound,            // +0x288C40
     TextureCache,     // +0x231F6E
+    MenuText,         // +0x20A2EC, MSVCR90+0x3EC13
+    OutOfMemory,      // MSVCR90+0x1E359, +0x257EF6, +0x25619F, +0x2697E0
     Count
 };
 constexpr int kKinds = (int)Kind::Count;
@@ -77,6 +79,8 @@ inline const KindInfo& Info(Kind k) {
         {"race-order",    "mxbikes.exe+0x104A30", "Straight Rhythm start order with three riders or more"},
         {"sound",         "mxbikes.exe+0x288C40", "sound played with no sound channels"},
         {"texture-cache", "mxbikes.exe+0x231F6E", "damaged texture in the game's cache"},
+        {"menu-text",     "mxbikes.exe+0x20A2EC", "menu text replaced while it was drawn"},
+        {"out-of-memory", "MSVCR90.dll+0x1E359",  "Windows had no memory left for the game"},
     };
     const int i = (int)k;
     return t[i >= 0 && i < kKinds ? i : 0];

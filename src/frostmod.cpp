@@ -4945,6 +4945,9 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     if (!guards::soundguard_on.load()) fprintf(f, "soundguard=0\n");
     if (!guards::textureguard_on.load()) fprintf(f, "textureguard=0\n");
     if (!guards::crashguard_on.load()) fprintf(f, "crashguard=0\n");
+    if (!guards::positionguard_on.load()) fprintf(f, "positionguard=0\n");
+    if (!guards::textguard_on.load()) fprintf(f, "textguard=0\n");
+    if (!guards::memguard_on.load()) fprintf(f, "memguard=0\n");
     if (!guards::setupguard_on.load()) fprintf(f, "setupguard=0\n");
     if (!g_hwOn.load()) fprintf(f, "hangwatch=0\n");
     if (!guards::mipmapguard_on.load()) fprintf(f, "mipmapguard=0\n");
@@ -5018,6 +5021,9 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "soundguard=%d", &v) == 1) guards::soundguard_on.store(v != 0);
         else if (sscanf_s(line, "textureguard=%d", &v) == 1) guards::textureguard_on.store(v != 0);
         else if (sscanf_s(line, "crashguard=%d", &v) == 1) guards::crashguard_on.store(v != 0);
+        else if (sscanf_s(line, "positionguard=%d", &v) == 1) guards::positionguard_on.store(v != 0);
+        else if (sscanf_s(line, "textguard=%d", &v) == 1) guards::textguard_on.store(v != 0);
+        else if (sscanf_s(line, "memguard=%d", &v) == 1) guards::memguard_on.store(v != 0);
         else if (sscanf_s(line, "setupguard=%d", &v) == 1) guards::setupguard_on.store(v != 0);
         else if (sscanf_s(line, "hangwatch=%d", &v) == 1) g_hwOn.store(v != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &v) == 1) guards::mipmapguard_on.store(v != 0);

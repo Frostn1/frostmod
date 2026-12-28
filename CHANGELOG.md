@@ -70,6 +70,37 @@ FrostServer on any stock dedicated server.
   the defaults on the next start, turning every fix back on. It is now rewritten only when its
   first line names an older config version.
 - The plugin no longer waits for the game's code on the game's thread.
+- **Straight Rhythm closed the game with three riders or more (`mxbikes.exe+0x104A30`).** The
+  start order of the head-to-head formats is sorted before each round, and the last loop of that
+  sort never ended once a third rider was in: it ran off the end of its list. It now stops at the
+  last rider and the round goes on. Off with `racesortfix=0`.
+- **Crash at the first menu sound when the game has no sound channels (`mxbikes.exe+0x288C40`).**
+  That happens when Windows gives the game none, with `max_sounds=0`, and after a display change
+  when no audio device answers. The game now runs on without that sound. Off with `soundguard=0`.
+- **Crash on a damaged texture cache (`mxbikes.exe+0x231F6E`).** A cache file that was cut short,
+  by a full disk for example, sent the game off the end of the texture. A damaged entry is now
+  dropped and the game makes it again from the original. A texture the game had no memory for
+  (`+0x142750`, `+0x144DA8`, `+0x2697E0`) is black instead of a crash. Off with `textureguard=0`.
+- **Three smaller ones:** the gear page with a rider whose menu animation is empty
+  (`mxbikes.exe+0xE80B8`), a model with no animations (`+0x21C9D9`), and weather set after the
+  event closed (`+0x1BB0CD`). Off with `crashguard=0`.
+- **Crash on a position that is not a number (`mxbikes.exe+0x1EED1C`, `+0x263815`, `+0x246C3B`).**
+  The grooves, the ground's height and the track's light are now answered as "outside the track"
+  for a bike or part whose position is broken. Off with `positionguard=0`.
+- **Crash in the menu right after leaving a server (`mxbikes.exe+0x20A2EC`, `MSVCR90.dll+0x3EC13`).**
+  The menu drew or searched text that was being replaced. It now works on its own copy, and text
+  that is gone is not drawn. Off with `textguard=0`.
+- **Eight more, all off with `crashguard=0`:** a menu model with fewer parts than its map names
+  (`+0x2453A6`), a game controller that is gone (`+0x295A68`), a dash picture that is not in its
+  strip, on Wolf Creek Mx (`+0x21E1E0`), a bike with more pictures than room (`+0x1D360`), track
+  lines that are not loaded (`+0x1EC68F`, `+0x1EE3A5`, `+0x1F338D`), and a piece of ground that
+  arrives for a track that is closed (`+0x1F6460`).
+- **Crash watching a replay (`mxbikes.exe+0x12CD79`, `+0x12CDAC`).** Moving a replay to a
+  frame, the game decodes the recording forward using lengths read out of the recording
+  itself, and checks none of them against its end. A record that does not fit walks the read
+  off the recording and the game goes to desktop. A seek that does that now leaves the replay
+  where it was and gets the game's own "no such frame" answer. 70 reports from 63 riders since
+  October 15, 68 of them in a replay and 59 on a server. Off with `replayguard=0`.
 - **Crash on servers loading a setup (`msvcr90.dll+0x36EDE` under `mxbikes.exe+0x5DD91`).**
   Loading a bike setup in some modes, the game builds the path of the series' setup file
   with the series index taken from the bike index's slot, never set on that path. When the

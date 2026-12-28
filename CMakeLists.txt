@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.66.2")
+set(FROSTMOD_VERSION "0.66.3")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
@@ -582,6 +582,24 @@ add_test(NAME tyrefallback COMMAND tyrefallback_test)
 # Windows the clamp and animation stubs run on an executable page.
 add_executable(lookupguard_test tests/lookupguard_test.cpp)
 add_test(NAME lookupguard COMMAND lookupguard_test)
+
+# --- replay seek guard test ---------------------------------------------------
+# The seek's bytes and the fields it rewinds (src/replayguard.h); on Windows a seek that reads
+# past its buffer answers 1 under the guard, and a fault outside the range is not caught.
+add_executable(replayguard_test tests/replayguard_test.cpp)
+add_test(NAME replayguard COMMAND replayguard_test)
+
+# --- crash guards test --------------------------------------------------------
+# The beta21g crashes that had no guard (src/crashguards.h): the byte windows, the texture chain
+# rules, and each stub run register by register on an executable page.
+add_executable(crashguards_test tests/crashguards_test.cpp)
+add_test(NAME crashguards COMMAND crashguards_test)
+
+# --- out of memory test -------------------------------------------------------
+# The game's allocator with temporary files to fall back on (src/spillmem.h), on a fake heap:
+# which block goes back where, what a failed realloc leaves, and how long it waits.
+add_executable(spillmem_test tests/spillmem_test.cpp)
+add_test(NAME spillmem COMMAND spillmem_test)
 
 # --- quad-batch map guard test -------------------------------------------------
 # The two call sites rewritten, the map/unmap functions they reach, the GL pointers and flags

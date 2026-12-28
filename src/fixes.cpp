@@ -77,6 +77,14 @@ void ResetConfigDefaults() {
     guards::listboxguard_on.store(true);
     guards::ptr64fix_on.store(true);
     guards::riderinfoguard_on.store(true);
+    guards::replayguard_on.store(true);
+    guards::racesortfix_on.store(true);
+    guards::soundguard_on.store(true);
+    guards::textureguard_on.store(true);
+    guards::crashguard_on.store(true);
+    guards::positionguard_on.store(true);
+    guards::textguard_on.store(true);
+    guards::memguard_on.store(false);   // spillmem.h: failed its game test, off until it passes
     guards::setupguard_on.store(true);
     guards::mipmapguard_on.store(true);
     guards::eventcfgguard_on.store(true);
@@ -103,6 +111,14 @@ void ReadConfig() {
         else if (sscanf_s(line, "listboxguard=%d", &value) == 1) guards::listboxguard_on.store(value != 0);
         else if (sscanf_s(line, "ptr64fix=%d", &value) == 1) guards::ptr64fix_on.store(value != 0);
         else if (sscanf_s(line, "riderinfoguard=%d", &value) == 1) guards::riderinfoguard_on.store(value != 0);
+        else if (sscanf_s(line, "replayguard=%d", &value) == 1) guards::replayguard_on.store(value != 0);
+        else if (sscanf_s(line, "racesortfix=%d", &value) == 1) guards::racesortfix_on.store(value != 0);
+        else if (sscanf_s(line, "soundguard=%d", &value) == 1) guards::soundguard_on.store(value != 0);
+        else if (sscanf_s(line, "textureguard=%d", &value) == 1) guards::textureguard_on.store(value != 0);
+        else if (sscanf_s(line, "crashguard=%d", &value) == 1) guards::crashguard_on.store(value != 0);
+        else if (sscanf_s(line, "positionguard=%d", &value) == 1) guards::positionguard_on.store(value != 0);
+        else if (sscanf_s(line, "textguard=%d", &value) == 1) guards::textguard_on.store(value != 0);
+        else if (sscanf_s(line, "memguard=%d", &value) == 1) guards::memguard_on.store(value != 0);
         else if (sscanf_s(line, "setupguard=%d", &value) == 1) guards::setupguard_on.store(value != 0);
         else if (sscanf_s(line, "mipmapguard=%d", &value) == 1) guards::mipmapguard_on.store(value != 0);
         else if (sscanf_s(line, "eventcfgguard=%d", &value) == 1) guards::eventcfgguard_on.store(value != 0);

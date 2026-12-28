@@ -55,7 +55,7 @@ std::atomic<bool> textureguard_on{true};
 std::atomic<bool> crashguard_on{true};
 std::atomic<bool> positionguard_on{true};
 std::atomic<bool> textguard_on{true};
-std::atomic<bool> memguard_on{true};
+std::atomic<bool> memguard_on{false};   // failed its game test: spillmem.h
 std::atomic<bool> setupguard_on{true};
 std::atomic<bool> mipmapguard_on{true};
 std::atomic<bool> eventcfgguard_on{true};
@@ -2390,7 +2390,7 @@ static void  hkFree(void* p) { g_spill.Free(p); }
 
 static void InstallMemGuard() {
     using namespace spillmem;
-    if (!memguard_on.load()) { Log("[memory] guard off by config (memguard=0)"); return; }
+    if (!memguard_on.load()) { Log("[memory] guard off (memguard=1 turns it on)"); return; }
     if (g_spillOs.mallocFn || g_unloading.load()) return;
     if (!CodeMatches(kMallocFn, kMallocWin, sizeof(kMallocWin)) || !CodeMatches(kReallocFn, kReallocWin, sizeof(kReallocWin)) ||
         !CodeMatches(kFreeFn, kFreeWin, sizeof(kFreeWin))) {

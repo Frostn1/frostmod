@@ -80,15 +80,10 @@ FrostServer on any stock dedicated server.
 - **Crash on a damaged texture cache (`mxbikes.exe+0x231F6E`).** A cache file that was cut short,
   by a full disk for example, sent the game off the end of the texture. A damaged entry is now
   dropped and the game makes it again from the original. A texture the game had no memory for
-  (`+0x142750`, `+0x144DA8`) is black instead of a crash. Off with `textureguard=0`.
+  (`+0x142750`, `+0x144DA8`, `+0x2697E0`) is black instead of a crash. Off with `textureguard=0`.
 - **Three smaller ones:** the gear page with a rider whose menu animation is empty
   (`mxbikes.exe+0xE80B8`), a model with no animations (`+0x21C9D9`), and weather set after the
   event closed (`+0x1BB0CD`). Off with `crashguard=0`.
-- **Crash when Windows has no memory left for the game (`MSVCR90.dll+0x1E359`,
-  `mxbikes.exe+0x257EF6`, `+0x25619F`, `+0x2697E0`).** With a small or switched-off page file, a
-  big track or a lot of bikes could close the game with RAM to spare. When Windows says no, the
-  game now gets that memory from a temporary file, which is gone when the game closes, or waits a
-  moment and asks again. The log says how much was left. Off with `memguard=0`.
 - **Crash on a position that is not a number (`mxbikes.exe+0x1EED1C`, `+0x263815`, `+0x246C3B`).**
   The grooves, the ground's height and the track's light are now answered as "outside the track"
   for a bike or part whose position is broken. Off with `positionguard=0`.

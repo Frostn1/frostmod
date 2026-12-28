@@ -23,7 +23,9 @@
 // What it does not do: a PC with no commit left and no disk space left still closes the game, and
 // a DLL the game loads (the graphics driver, a plugin) has its own allocator.
 //
-// Off with `memguard=0`. No Win32 here: tests/spillmem_test.cpp runs the whole thing on a fake.
+// OFF unless `memguard=1`. Its game test (Dec 27, a memory limit on the whole game) failed: at the
+// limit the temporary file could not always be opened, and when it could, the graphics driver ran
+// out next and the game hung instead of closing. No Win32 here: tests/spillmem_test.cpp runs the whole thing on a fake.
 #pragma once
 #include <atomic>
 #include <cstddef>

@@ -602,6 +602,89 @@ int main() {
         who = MatchLights(eye, r, 7.0f, true);
         CHECK(who[0] == 41 && who[1] == 7, "onboard looking ahead: ours 0.7 m out, #7's 9.3 m out (%d %d)", who[0], who[1]);
     }
+    // A bike with no leader light of its own (PR #301, 2026-12-27): our band is never drawn, so it never said
+    // the camera is the onboard one, and #7's light was taken for ours 3-5 m out and for nobody's past 7 m:
+    // dark from 2 m on while #7 led. The camera itself says so now (Onboard::EyeOnBike on a draw of the world).
+    {
+        const float d2r = 3.14159265f / 180;
+        // the world's modelview for a camera at `cam` looking along `yaw` (degrees from north), column-major;
+        // `flipZ`: the game's GL world with z the other way round from the telemetry's
+        auto view = [&](V3 cam, float yaw, bool flipZ, float* m) {
+            const float s = std::sin(yaw * d2r), c = std::cos(yaw * d2r), z = flipZ ? -1.0f : 1.0f;
+            const float R[3][3] = {{c, 0, -s * z}, {0, 1, 0}, {s, 0, c * z}};   // rows: right, up, back
+            const float C[3] = {cam.x, cam.y, cam.z * z};
+            for (int r = 0; r < 3; ++r) {
+                for (int k = 0; k < 3; ++k) m[k * 4 + r] = R[r][k];
+                m[12 + r] = -(R[r][0] * C[0] + R[r][1] * C[1] + R[r][2] * C[2]);
+                m[3 + r * 4] = 0;
+            }
+            m[15] = 1;
+        };
+        // the light of a bike at (x, z) facing `byaw`, 0.6 m ahead of its centre, seen from `cam` looking along `look`
+        auto light = [&](V3 cam, float look, float x, float z, float byaw) {
+            const V3 band{x + 0.6f * std::sin(byaw * d2r), 0.45f, z + 0.6f * std::cos(byaw * d2r)};
+            const float fx = std::sin(look * d2r), fz = std::cos(look * d2r), dx = band.x - cam.x, dz = band.z - cam.z;
+            return V3{dx * fz - dz * fx, band.y - cam.y, -(dx * fx + dz * fz)};
+        };
+        const V3 head{0.0f, 1.15f, 0.25f}, chase{0.0f, 1.8f, -4.0f};   // we (#41) stand at the origin facing +Z
+        float m[16];
+        for (const bool flip : {false, true}) {
+            view(head, 0, flip, m);
+            CHECK(Onboard::EyeOnBike(m, {0, 0, 0}), "the camera on our head is onboard (z flipped %d)", flip);
+            view(head, 120, flip, m);
+            CHECK(Onboard::EyeOnBike(m, {0, 0, 0}), "the head turned is still onboard (z flipped %d)", flip);
+            view(chase, 0, flip, m);
+            CHECK(!Onboard::EyeOnBike(m, {0, 0, 0}), "a chase camera 4 m back is not onboard (z flipped %d)", flip);
+        }
+        view(head, 0, false, m);
+        m[0] = 2;   // not rigid: a scaled part, not the world
+        CHECK(!Onboard::EyeOnBike(m, {0, 0, 0}), "a matrix that is not rigid says nothing");
+        Onboard ob;
+        CHECK(!ob.on(1000), "nothing seen: not onboard");
+        view(head, 0, false, m);
+        if (Onboard::EyeOnBike(m, {0, 0, 0})) ob.seen(1000);
+        CHECK(ob.on(1000) && ob.on(1000 + Onboard::kHoldMs - 1) && !ob.on(1000 + Onboard::kHoldMs), "held for kHoldMs");
+        // #7 leads with a light, ahead of us at d (straight ahead, and stopped ahead to the left turned across
+        // the track, looked at with the head turned); our own bike carries none
+        for (const float d : {3.0f, 5.0f, 7.0f, 12.0f, 20.0f, 35.0f, 50.0f}) {
+            for (int pose = 0; pose < 2; ++pose) {
+                const float x = pose ? -0.5f * d : 0.0f, z = pose ? 0.866f * d : d, byaw = pose ? 90.0f : 0.0f, look = pose ? -30.0f : 0.0f;
+                Race r;
+                r.session = 6, r.me = 41, r.order = {7, 41};
+                r.where = {{41, {0, 0, 0}, -1, 0.0f}, {7, {x, 0, z}, -1, byaw}};
+                const std::vector<V3> eye = {light(head, look, x, z, byaw)};
+                std::vector<int> who = MatchLights(eye, r, 7.0f, ob.on(1500));
+                CHECK(who[0] == 7 && who[0] == r.leader(), "no light of ours, #7 leads %.0f m away (pose %d): #7's light lit (%d)", d, pose, who[0]);
+                r.order = {41, 7};   // #7 no longer leads: named, not lit
+                who = MatchLights(eye, r, 7.0f, ob.on(1500));
+                CHECK(who[0] == 7 && who[0] != r.leader(), "no light of ours, #7 P2 %.0f m away (pose %d): named #7, not lit (%d)", d, pose, who[0]);
+                r.order = {7, 41};   // the lead back
+                who = MatchLights(eye, r, 7.0f, ob.on(1500));
+                CHECK(who[0] == r.leader(), "no light of ours, #7 leads again %.0f m away (pose %d): lit again (%d)", d, pose, who[0]);
+                // a light of ours as well (drawn 0.7 m out): both named as before
+                const std::vector<V3> both = {light(head, look, 0, 0, 0), eye[0]};
+                if (pose == 0) {
+                    who = MatchLights(both, r, 7.0f, ob.on(1500));
+                    CHECK(who[0] == 41 && who[1] == 7, "both bikes with a light, #7 %.0f m away: ours and #7's (%d %d)", d, who[0], who[1]);
+                }
+            }
+        }
+        // two riders close together ahead, both with a light, side by side 1.2 m apart: never swapped, the
+        // leader's alone lit, whichever leads
+        for (const float d : {4.0f, 8.0f, 15.0f, 25.0f}) {
+            Race r;
+            r.session = 6, r.me = 41, r.order = {9, 7, 41};
+            r.where = {{41, {0, 0, 0}, -1, 0.0f}, {7, {-0.6f, 0, d}, -1, 0.0f}, {9, {0.6f, 0, d}, -1, 0.0f}};
+            const std::vector<V3> eye = {light(head, 0, -0.6f, d, 0), light(head, 0, 0.6f, d, 0)};
+            std::vector<int> who = MatchLights(eye, r, 7.0f, ob.on(1500));
+            CHECK((who[0] == 7 || who[0] == -1) && (who[1] == 9 || who[1] == -1), "side by side %.0f m out: not swapped (%d %d)", d, who[0], who[1]);
+            CHECK(who[0] != r.leader(), "side by side %.0f m out: #7's light not lit while #9 leads (%d)", d, who[0]);
+            r.order = {7, 9, 41};
+            who = MatchLights(eye, r, 7.0f, ob.on(1500));
+            CHECK(who[1] != r.leader(), "side by side %.0f m out: #9's light not lit while #7 leads (%d)", d, who[1]);
+            std::printf("no light of ours, #7 and #9 side by side %.0f m out: named %d %d\n", d, who[0], who[1]);
+        }
+    }
     // Spectating a bot race (we are in the pits, not drawn): the camera follows #3 from behind. Off the
     // track the plugin matches with no rider of ours (RunDeinit), whatever our entry says.
     {
@@ -638,28 +721,17 @@ int main() {
         const std::vector<int> who = MatchLights(eye, r);
         CHECK(who[0] != 3 && who[1] != 1, "the nearest light is not taken for ours (%d %d)", who[0], who[1]);
     }
-    // The leader band's glow: swollen shells (one smooth ring), small in the leader's own view (0.7 m), growing
-    // without a jump to 4 times at 10 m; a halo whose copies are at most 3 px apart, so they always overlap.
+    // The glow stays a line: round a 170 x 14 mm strip it is over twice as long as wide at any distance
+    // (the first one was as wide as it was tall: a ball), it fades outwards and grows without a jump.
     {
-        const LegGlow own = LeaderGlow(0.7f), far = LeaderGlow(10.0f), farther = LeaderGlow(30.0f);
-        CHECK(own.shell[0] < own.shell[1] && own.shell[1] < own.shell[2] && own.shell[2] <= 0.04f, "own view: shells 8 mm to 4 cm (%.3f)", own.shell[2]);
-        CHECK(std::fabs(far.shell[2] - 4 * own.shell[2]) < 1e-6f && farther.shell[2] == far.shell[2], "10 m: 4 times, and no bigger past it (%.3f)", far.shell[2]);
-        float jump = 0, last = LeaderGlow(0.1f).shell[2];
-        for (float d = 0.2f; d < 40.0f; d += 0.1f) jump = (std::max)(jump, LeaderGlow(d).shell[2] - last), last = LeaderGlow(d).shell[2];
-        CHECK(jump < 0.002f, "the glow grows smoothly with distance (largest step %.4f m per 0.1 m)", jump);
-        const LegGlow two = LeaderGlow(2.5f), five = LeaderGlow(5.0f);
-        for (int r = 0; r < 4; ++r) {
-            CHECK(own.ring[r] - (r ? own.ring[r - 1] : 0) <= 3.0f && own.ring[r] == two.ring[r] && own.ringGain[r] == two.ringGain[r],
-                  "halo ring %d %.0f px out: 3 px or less past the one inside, unchanged up to 2.5 m (the leader's own view)", r, own.ring[r]);
-            CHECK(far.ring[r] - (r ? far.ring[r - 1] : 0) <= 4.5f && far.ring[r] == five.ring[r] && far.ringGain[r] > own.ringGain[r],
-                  "halo ring %d from 5 m: %.1f px out, 4.5 px or less past the one inside, brighter (%.2f)", r, far.ring[r], far.ringGain[r]);
+        float last = GlowOfLeader(0.1f).shell[3];
+        for (float d = 0.2f; d < 40.0f; d += 0.1f) {
+            const LeaderGlow g = GlowOfLeader(d);
+            CHECK((0.170f + 2 * g.shell[3]) > 2.2f * (0.014f + 2 * g.shell[3]), "at %.1f m the glow is a line, not a ball (%.3f m out)", d, g.shell[3]);
+            for (int r = 1; r < 4; ++r) CHECK(g.shell[r] > g.shell[r - 1] && g.gain[r] < g.gain[r - 1], "at %.1f m shell %d is wider and fainter than the one inside", d, r);
+            CHECK(g.shell[3] - last < 0.001f, "at %.1f m the glow grows smoothly", d);
+            last = g.shell[3];
         }
-        for (const LegGlow& g : {own, far})
-            CHECK(g.ringGain[0] > g.ringGain[1] && g.ringGain[1] > g.ringGain[2] && g.ringGain[2] > g.ringGain[3] && g.ringGain[3] <= 0.15f,
-                  "the halo fades out to its edge (outer ring %.2f)", g.ringGain[3]);
-        float ringJump = 0;
-        for (float d = 0.2f; d < 40.0f; d += 0.1f) ringJump = (std::max)(ringJump, LeaderGlow(d).ring[3] - LeaderGlow(d - 0.1f).ring[3]);
-        CHECK(ringJump < 0.3f, "the halo widens smoothly with distance (largest step %.2f px per 0.1 m)", ringJump);
     }
     // A full gate (run 1224-091931: a, c, b 1.15 m apart, P1 #7): distance alone gave the middle seat a rider
     // 1.15 m on each side, and the edge seat's 1.3 m light fit both neighbours inside 1.5 m, so the leader

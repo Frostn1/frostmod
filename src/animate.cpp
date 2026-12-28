@@ -1131,7 +1131,7 @@ DrawRangeBV_t  g_oDrawRangeBV = nullptr;
 
 struct GlowGl {
     GLuint prog = 0;
-    GLint halo = -1, gain = -1, lod = -1, shell = -1, tint = -1;
+    GLint halo = -1, gain = -1, lod = -1, shell = -1, tint = -1, soft = -1;
     void(APIENTRY* use)(GLuint) = nullptr;
     void(APIENTRY* activeTexture)(GLenum) = nullptr;
     void(APIENTRY* uniform1f)(GLint, GLfloat) = nullptr;
@@ -1163,30 +1163,42 @@ bool GlowInit() {
         return false;
     // halo = (direction, radius in m). The shifted copies keep the part's own depth, so whatever is in front of it covers them.
     // shell (m) instead swells the part along its normals and pulls it towards the eye by twice that,
-    // so a bulb's light spills over the plastic it lies on; rim fades the shell out at its edges.
+    // so a bulb's light spills over the plastic it lies on; rim (to the power soft) fades the shell out at its edges.
     const char* vs =
         "uniform vec3 halo;\n"
         "uniform float shell;\n"
-        "varying float rim;\n"
+        "varying vec3 normal, view;\n"
         "void main() {\n"
         "    vec4 eye = gl_ModelViewMatrix * gl_Vertex;\n"
         "    vec3 n = normalize(gl_NormalMatrix * gl_Normal);\n"
         "    eye.xyz += n * shell - normalize(eye.xyz) * shell * 2.0;\n"
         "    gl_Position = shell > 0.0 ? gl_ProjectionMatrix * eye : ftransform();\n"
-        "    gl_Position.xy += halo.z >= 0.0 ? halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1])\n"
-        "                                    : halo.xy * -halo.z * vec2(1.0, gl_ProjectionMatrix[1][1] / gl_ProjectionMatrix[0][0]) * gl_Position.w;\n"
-        "    rim = shell > 0.0 ? abs(dot(n, normalize(eye.xyz))) : 1.0;\n"
+        "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
+        "    normal = n, view = eye.xyz;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
+    // soft > 1 is a leader light's strip: its fade is measured across the strip (u runs along it), or a strip
+    // seen from steeply above, as on your own bike, would lose its glow. It ends short of the strip's ends: end-on,
+    // their round caps showed as a ball.
     // squared and times the saturation: the dark background and grey or white paint stay unlit,
     // only the coloured light glows
     const char* fs =
         "uniform sampler2D tex;\n"
-        "uniform float gain, lod, tint;\n"
-        "varying float rim;\n"
+        "uniform float gain, lod, tint, shell, soft;\n"
+        "varying vec3 normal, view;\n"
         "void main() {\n"
         "    if (tint > 0.0) { gl_FragColor = vec4(0.13, 0.78, 1.0, tint); return; }\n"
         "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
+        "    vec3 to = normalize(view);\n"
+        "    if (soft > 1.0) {\n"
+        "        vec2 uv = gl_TexCoord[0].st;\n"
+        "        vec3 along = dFdx(view) * dFdy(uv).t - dFdy(view) * dFdx(uv).t;\n"
+        "        along /= max(length(along), 1e-9);\n"
+        "        to -= along * dot(to, along);\n"
+        "        to /= max(length(to), 1e-3);\n"
+        "    }\n"
+        "    float rim = shell > 0.0 ? pow(abs(dot(normalize(normal), to)), soft) : 1.0;\n"
+        "    if (soft > 1.0) rim *= smoothstep(0.04, 0.12, min(gl_TexCoord[0].s, 1.0 - gl_TexCoord[0].s));\n"
         "    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n"
         "    gl_FragColor = vec4(c * c * s * gain * rim, 1.0);\n"
         "}\n";
@@ -1199,7 +1211,7 @@ bool GlowInit() {
     programiv(prog, 0x8B82 /*GL_LINK_STATUS*/, &ok);
     if (!ok) return false;
     g_glow.halo = uniform(prog, "halo"), g_glow.gain = uniform(prog, "gain"), g_glow.lod = uniform(prog, "lod");
-    g_glow.shell = uniform(prog, "shell"), g_glow.tint = uniform(prog, "tint");
+    g_glow.shell = uniform(prog, "shell"), g_glow.tint = uniform(prog, "tint"), g_glow.soft = uniform(prog, "soft");
     g_glow.prog = prog;
     return true;
 }
@@ -1326,12 +1338,12 @@ template <class Draw> void Glow(Face& f, Draw draw) {
     g_glow.uniform1f(g_glow.shell, 0);
     // Graphics Overhaul draws the scene into its own HDR target and blooms what is over 1.0 there:
     // with it, the part's light goes in strong enough to bloom and the halo is left to its bloom.
-    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : f.bulbs ? 2.4f : 1.5f);   // a bulb burns bright at its core, its colour still showing
+    g_glow.uniform1f(g_glow.gain, g_overhaul ? 3.5f : f.bulbs || f.leader ? 2.4f : 1.5f);   // a bulb burns bright at its core, its colour still showing
     g_glow.uniform1f(g_glow.lod, 0);
     draw();
     // A halo costs 16 draws: only parts within 8 m get one, and only the first 8 of a frame
     // (about two bikes), which keeps a full gate of glowing bikes under 0.5 ms
-    // A leader light is there to be seen from the riders around: its halo reaches 30 m and keeps its size on screen.
+    // A leader light is there to be seen from the riders around: its glow reaches 30 m.
     const float reachHalo = f.leader ? 30.0f : 8.0f;
     const bool nearby = mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14] < reachHalo * reachHalo && g_halos < 8;
     g_halos += nearby;
@@ -1345,32 +1357,18 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         g_glow.uniform1f(g_glow.shell, shell[r] * away);
         draw();
     }
-    // A leader band is a thin ring on a fork leg: swollen shells round it and a halo of copies a few screen
-    // pixels apart make a soft light wider than the leg (animate::LeaderGlow). Not the shifted copies below:
-    // a fixed few cm apart, they tore the thin band into loose pieces.
-    const animate::LegGlow leg = animate::LeaderGlow(std::sqrt(mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14]));
-    for (int r = 0; r < 3 && nearby && !g_overhaul && f.leader; ++r) {
-        g_glow.uniform1f(g_glow.gain, leg.gain[r]);
-        g_glow.uniform1f(g_glow.shell, leg.shell[r]);
+    // A leader light glows in its own shape (animate::GlowOfLeader), from one even colour: no LED shows twice.
+    const animate::LeaderGlow lead = animate::GlowOfLeader(std::sqrt(mv[12] * mv[12] + mv[13] * mv[13] + mv[14] * mv[14]));
+    for (int r = 0; r < 4 && nearby && !g_overhaul && f.leader; ++r) {
+        g_glow.uniform1f(g_glow.soft, 2.0f);
+        g_glow.uniform1f(g_glow.lod, 5.0f);
+        g_glow.uniform1f(g_glow.gain, lead.gain[r]);
+        g_glow.uniform1f(g_glow.shell, lead.shell[r]);
         draw();
     }
+    g_glow.uniform1f(g_glow.soft, 1.0f);
+    g_glow.uniform1f(g_glow.lod, 0);
     g_glow.uniform1f(g_glow.shell, 0);
-    if (nearby && !g_overhaul && f.leader) {
-        GLint vp[4] = {};
-        glGetIntegerv(GL_VIEWPORT, vp);
-        const float px = vp[2] > 0 ? 2.0f / vp[2] * (vp[3] / 1080.0f) : 0;   // one pixel at 1080 lines, in clip units across
-        for (int r = 0; r < 4; ++r) {
-            g_glow.uniform1f(g_glow.lod, 2.0f + 0.5f * r);   // blurrier outwards: a soft edge, not blocks
-            g_glow.uniform1f(g_glow.gain, leg.ringGain[r]);
-            for (int k = 0; k < 8; ++k) {
-                const float a = k * 0.785398f + r * 0.392699f;
-                g_glow.uniform3f(g_glow.halo, std::cos(a), std::sin(a), -leg.ring[r] * px);   // negative: screen pixels, not metres
-                draw();
-            }
-        }
-        g_glow.uniform3f(g_glow.halo, 0, 0, 0);
-        g_glow.uniform1f(g_glow.lod, 0);
-    }
     // From blurred mips, so a shifted copy is a soft glow and not a second, ghosted picture
     const float radius[] = {0.01f, 0.03f}, gain[] = {0.6f, 0.45f};
     const bool picture = f.screen >= 0 && !LiveOf(f).frames.empty();   // a PNG or GIF: one bright shape on black would show as eight
@@ -1399,6 +1397,17 @@ template <class Draw> void Glow(Face& f, Draw draw) {
 struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // area: the viewport's, to tell the main view from shadow maps   // area: the viewport's, to tell the main view from shadow maps
 std::vector<Sight> g_sights, g_lastSights;   // this frame's leader lights as drawn; last frame's, judged
 bool g_leaderGate = false;                    // the draws are hooked: lights are switched bike by bike
+// The onboard camera seen from the camera itself (animate::Onboard): while asked for, each draw's modelview
+// until one has its eye at our head. Asked for one frame in 8: a glGet per draw.
+bool g_eyeWant = false, g_eyeOnBike = false;
+animate::V3 g_eyeBike;
+void LookForEye() {
+    float mv[16], pr[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    if (!animate::Onboard::EyeOnBike(mv, g_eyeBike)) return;
+    glGetFloatv(GL_PROJECTION_MATRIX, pr);
+    if (dyncam::WorldProjection(pr, nullptr)) g_eyeOnBike = true, g_eyeWant = false;   // not a shadow map or the sky cube
+}
 
 bool LeaderLit(const Face& f) {
     float mv[16], pr[16];
@@ -1432,6 +1441,7 @@ void BindUnit0(GLuint tex) {
 }
 
 template <class Draw> void Drawn(GLsizei n, Draw draw) {
+    if (g_eyeWant) LookForEye();
     const Bound b = BoundNow(n);
     GLuint off = 0;
     if (b.leader && !LeaderLit(*b.leader)) {
@@ -1664,6 +1674,7 @@ void Frame() {
         ownFilled = race.me >= 0 && !race.at(race.me) && g_mePosOk;
         if (ownFilled) race.where.push_back({race.me, g_mePos, -1, g_meYaw});
         teleYaw = g_meYaw;
+        g_eyeBike = g_mePos;
     }
     bool leaders = false;
     for (const Face& f : g_faces) leaders |= f.leader;
@@ -1677,14 +1688,17 @@ void Frame() {
         eye.clear(), at.clear();
         for (size_t k = 0; k < g_sights.size(); ++k)
             if (g_sights[k].area == area) eye.push_back(g_sights[k].eye), at.push_back(k);
-        static uint64_t onboardAt = 0;   // our own band last seen under 1 m: the onboard camera
+        static animate::Onboard onboard;   // our own band last seen under 1 m, or the camera at our head
+        if (g_eyeOnBike) onboard.seen(now);
+        static unsigned eyeFrames = 0;
+        g_eyeOnBike = false, g_eyeWant = onTrack && leaders && ++eyeFrames % 8 == 0;
         // off the track (the pits, spectating) none of the bikes drawn is ours, whatever our entry says
         const int me = race.me;
         if (!onTrack) race.me = -1;
-        animate::MatchLights(eye, race, who, 7.0f, onboardAt && now - onboardAt < 10000);
+        animate::MatchLights(eye, race, who, 7.0f, onboard.on(now));
         race.me = me;
         for (size_t j = 0; j < eye.size(); ++j)
-            if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboardAt = now;
+            if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboard.seen(now);
         const int lead = race.leader();
         for (size_t j = 0; j < at.size(); ++j) g_sights[at[j]].num = who[j], g_sights[at[j]].lit = lead >= 0 && who[j] == lead;
         static uint64_t nextLog = 0;
@@ -1704,9 +1718,9 @@ void Frame() {
                 how = g_who.how;
             }
             const animate::Race::Pos* mine = race.pos(race.me);
-            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders; lights drawn %zu:%s", race.session, lead, race.me,
+            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders, camera %s; lights drawn %zu:%s", race.session, lead, race.me,
                 how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
-                mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), g_sights.size(), seen.c_str());
+                mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), onboard.on(now) ? "onboard" : "not onboard", g_sights.size(), seen.c_str());
         }
         g_lastSights.swap(g_sights);
         g_sights.clear();

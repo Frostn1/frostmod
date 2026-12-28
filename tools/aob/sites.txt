@@ -61,9 +61,8 @@ pathwalk.kRvaOpen                  0x1572b0
 RVA_SCAN_FOLDER                    0x158570
 RVA_REGISTRY_RESET                 0x158cd0
 RVA_MOUNT_ONE_PKZ                  0x15a370
-spillmem.kMallocFn                 0x15ae80
-spillmem.kReallocFn                0x15aea0
-spillmem.kFreeFn                   0x15aed0
+memwait.kMallocFn                  0x15ae80
+memwait.kReallocFn                 0x15aea0
 aussie.kRvaK                       0x1670fc
 setupguard.kRvaSetupJob            0x1684d0
 nanrecover.kRvaReset               0x1970b0

@@ -596,10 +596,10 @@ add_executable(crashguards_test tests/crashguards_test.cpp)
 add_test(NAME crashguards COMMAND crashguards_test)
 
 # --- out of memory test -------------------------------------------------------
-# The game's allocator with temporary files to fall back on (src/spillmem.h), on a fake heap:
-# which block goes back where, what a failed realloc leaves, and how long it waits.
-add_executable(spillmem_test tests/spillmem_test.cpp)
-add_test(NAME spillmem COMMAND spillmem_test)
+# The game's allocator asking Windows again when it had no memory (src/memwait.h), on a fake heap:
+# when it asks again, what a failed realloc leaves, and how long it waits.
+add_executable(memwait_test tests/memwait_test.cpp)
+add_test(NAME memwait COMMAND memwait_test)
 
 # --- quad-batch map guard test -------------------------------------------------
 # The two call sites rewritten, the map/unmap functions they reach, the GL pointers and flags

@@ -79,7 +79,8 @@ int main() {
 
     // Made-up GUIDs. Only a standalone copy's is taken out of the game.
     CHECK(StandaloneGuid("12ab34cd\0junk", 19) == "12AB34CD", "a standalone GUID, as the game has it");
-    for (const char* no : {"", "00000000", "FF011000", "12AB34CZ", "12AB34C", "FF0110000112AB34CD"})
+    CHECK(StandaloneGuid("12AB34\0", 19) == "0012AB34", "the game leaves out zeros in front");
+    for (const char* no : {"", "00000000", "FF011000", "FF0110", "FF", "12AB34CZ", "12AB34C", "FF0110000112AB34CD"})
         CHECK(StandaloneGuid(no, 19).empty(), "not a standalone GUID");
     CHECK(PlayerGuid() == SteamGuid(), "outside the game, the Steam account's");
 

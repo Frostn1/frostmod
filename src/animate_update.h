@@ -43,15 +43,17 @@ inline std::string SteamGuid() {
 }
 
 /// `text` (up to its NUL) when it is the GUID of a copy bought from PiBoSo's own site: 8 hex
-/// characters, its own number and not the end of a Steam one. Otherwise "".
+/// characters, its own number and not the end of a Steam one. The game leaves out zero bytes in
+/// front, so "12AB34" in there is 0012AB34. Otherwise "".
 inline std::string StandaloneGuid(const char* text, size_t size) {
     std::string g(text, strnlen(text, size));
-    if (g.size() != 8 || g == "00000000") return "";
+    if (g.empty() || g.size() > 8 || g.size() % 2 || g.find_first_not_of('0') == std::string::npos) return "";
     for (char& c : g) {
         if (!std::isxdigit((unsigned char)c)) return "";
         c = char(std::toupper((unsigned char)c));
     }
-    return g.compare(0, 6, "FF0110") ? g : "";   // a Steam GUID cut short
+    if (!g.compare(0, 6, std::string("FF0110"), 0, g.size())) return "";   // a Steam GUID cut short
+    return std::string(8 - g.size(), '0') + g;
 }
 
 /// The GUID this copy was locked to: a standalone game's own, out of the text its Profile page shows

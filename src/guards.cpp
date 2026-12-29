@@ -25,7 +25,7 @@
 #include "setupguard.h"
 #include "replayguard.h"
 #include "crashguards.h"
-#include "spillmem.h"
+#include "memwait.h"
 
 namespace guards {
 
@@ -55,7 +55,7 @@ std::atomic<bool> textureguard_on{true};
 std::atomic<bool> crashguard_on{true};
 std::atomic<bool> positionguard_on{true};
 std::atomic<bool> textguard_on{true};
-std::atomic<bool> memguard_on{false};   // failed its game test: spillmem.h
+std::atomic<bool> memguard_on{true};
 std::atomic<bool> setupguard_on{true};
 std::atomic<bool> mipmapguard_on{true};
 std::atomic<bool> eventcfgguard_on{true};
@@ -2328,117 +2328,59 @@ static void InstallTextGuard() {
 }
 
 // ===========================================================================
-// MEMGUARD  -  the game's malloc, realloc and free, with somewhere to go when Windows has no
-// memory left (spillmem.h has the story). The hooks only count; the frame tick does the logging,
-// because writing a log line can need memory itself.
+// MEMGUARD  -  the game's malloc and realloc, asking Windows again when it had no memory
+// (memwait.h has the story). The hooks only count; the frame tick does the logging, because
+// writing a log line can need memory itself.
 // ===========================================================================
-struct SpillOs {
+struct GameHeap {
     void* (*mallocFn)(int) = nullptr;
     void* (*reallocFn)(void*, int) = nullptr;
-    void (*freeFn)(void*) = nullptr;
-    size_t (*msizeFn)(void*) = nullptr;
-    wchar_t dir[MAX_PATH + 1] = {};
-    struct { HANDLE file, map; } open[spillmem::kMaxFiles] = {};
-    std::atomic<DWORD> error{0};
-    SRWLOCK lock = SRWLOCK_INIT;
 
-    void*  Malloc(int n) { return mallocFn(n); }
-    void*  Realloc(void* p, int n) { return reallocFn(p, n); }
-    void   Free(void* p) { freeFn(p); }
-    size_t Size(void* p) { return msizeFn ? msizeFn(p) : 0; }
-    void   Lock() { AcquireSRWLockExclusive(&lock); }
-    void   Unlock() { ReleaseSRWLockExclusive(&lock); }
-    void   Sleep(uint32_t ms) { ::Sleep(ms); }
-
-    void* Map(size_t bytes, int slot) {
-        ULARGE_INTEGER avail{};
-        if (!dir[0] || !GetDiskFreeSpaceExW(dir, &avail, nullptr, nullptr) || !spillmem::DiskOk(avail.QuadPart, bytes)) {
-            error.store(ERROR_DISK_FULL, std::memory_order_relaxed);
-            return nullptr;
-        }
-        wchar_t path[MAX_PATH + 40];
-        if (_snwprintf_s(path, _countof(path), _TRUNCATE, L"%sgi-mem-%lu-%d.tmp", dir, GetCurrentProcessId(), slot) < 0) return nullptr;
-        // Ours alone, kept in memory while there is room, and gone when its handle is, however the game ends.
-        HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                  FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-        if (file == INVALID_HANDLE_VALUE) { error.store(GetLastError(), std::memory_order_relaxed); return nullptr; }
-        HANDLE map = CreateFileMappingW(file, nullptr, PAGE_READWRITE, (DWORD)((uint64_t)bytes >> 32), (DWORD)bytes, nullptr);
-        void* view = map ? MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, bytes) : nullptr;
-        if (!view) {
-            error.store(GetLastError(), std::memory_order_relaxed);
-            if (map) CloseHandle(map);
-            CloseHandle(file);
-            return nullptr;
-        }
-        open[slot].file = file;
-        open[slot].map = map;
-        return view;
-    }
-    void Unmap(void* view, int slot) {
-        UnmapViewOfFile(view);
-        CloseHandle(open[slot].map);
-        CloseHandle(open[slot].file);
-        open[slot].map = open[slot].file = nullptr;
-    }
+    void*    Malloc(int n) { return mallocFn(n); }
+    void*    Realloc(void* p, int n) { return reallocFn(p, n); }
+    void     Sleep(uint32_t ms) { ::Sleep(ms); }
+    uint64_t Now() { return GetTickCount64(); }
 };
-static SpillOs g_spillOs;
-static spillmem::Allocator<SpillOs> g_spill(g_spillOs);
+static GameHeap g_gameHeap;
+static memwait::Allocator<GameHeap> g_memwait(g_gameHeap);
 
-static void* hkMalloc(int n) { return g_spill.Malloc(n); }
-static void* hkRealloc(void* p, int n) { return g_spill.Realloc(p, n); }
-static void  hkFree(void* p) { g_spill.Free(p); }
+static void* hkMalloc(int n) { return g_memwait.Malloc(n); }
+static void* hkRealloc(void* p, int n) { return g_memwait.Realloc(p, n); }
 
 static void InstallMemGuard() {
-    using namespace spillmem;
-    if (!memguard_on.load()) { Log("[memory] guard off (memguard=1 turns it on)"); return; }
-    if (g_spillOs.mallocFn || g_unloading.load()) return;
-    if (!CodeMatches(kMallocFn, kMallocWin, sizeof(kMallocWin)) || !CodeMatches(kReallocFn, kReallocWin, sizeof(kReallocWin)) ||
-        !CodeMatches(kFreeFn, kFreeWin, sizeof(kFreeWin))) {
+    using namespace memwait;
+    if (!memguard_on.load()) { Log("[memory] guard off by config (memguard=0)"); return; }
+    if (g_unloading.load()) return;
+    if (!CodeMatches(kMallocFn, kMallocWin, sizeof(kMallocWin)) || !CodeMatches(kReallocFn, kReallocWin, sizeof(kReallocWin))) {
         Log("[memory] the bytes at +0x%X are not what we expect (game updated?). Nothing patched.", kMallocFn);
         return;
     }
-    if (!g_spillOs.dir[0]) {
-        const DWORD n = GetTempPathW(MAX_PATH + 1, g_spillOs.dir);
-        if (!n || n > MAX_PATH) g_spillOs.dir[0] = 0;
-    }
-    if (HMODULE crt = GetModuleHandleW(L"MSVCR90.dll"))
-        g_spillOs.msizeFn = (size_t(*)(void*))GetProcAddress(crt, "_msize");
-    // Free first, malloc last: no block of ours exists before free and realloc know them.
-    if (!g_spillOs.freeFn && !InstallHook((void*)Code(kFreeFn), (void*)&hkFree, (void**)&g_spillOs.freeFn, "gameFree(0x15aed0)")) {
-        g_spillOs.freeFn = nullptr;
-        return;
-    }
-    if (!g_spillOs.reallocFn && !InstallHook((void*)Code(kReallocFn), (void*)&hkRealloc, (void**)&g_spillOs.reallocFn, "gameRealloc(0x15aea0)")) {
-        g_spillOs.reallocFn = nullptr;
-        return;
-    }
-    if (!InstallHook((void*)Code(kMallocFn), (void*)&hkMalloc, (void**)&g_spillOs.mallocFn, "gameMalloc(0x15ae80)"))
-        g_spillOs.mallocFn = nullptr;
+    if (!g_gameHeap.mallocFn && !InstallHook((void*)Code(kMallocFn), (void*)&hkMalloc, (void**)&g_gameHeap.mallocFn, "gameMalloc(0x15ae80)"))
+        g_gameHeap.mallocFn = nullptr;
+    if (!g_gameHeap.reallocFn && !InstallHook((void*)Code(kReallocFn), (void*)&hkRealloc, (void**)&g_gameHeap.reallocFn, "gameRealloc(0x15aea0)"))
+        g_gameHeap.reallocFn = nullptr;
 }
 
 static void MemGuardTick() {
-    static uint32_t lastGiven = 0, lastFailed = 0;
-    const uint32_t given = g_spill.Spilled() + g_spill.Waited(), failed = g_spill.Failed();
-    if (given == lastGiven && failed == lastFailed) return;
-    const bool first = !lastGiven && !lastFailed;
-    bool due = first || failed != lastFailed;
-    for (uint64_t k = (uint64_t)lastGiven + 1; !due && k <= given; ++k) due = sessionguards::ShouldLog(k);
-    lastGiven = given;
+    static uint32_t lastWaited = 0, lastFailed = 0;
+    const uint32_t waited = g_memwait.Waited(), failed = g_memwait.Failed();
+    if (waited == lastWaited && failed == lastFailed) return;
+    bool due = (!lastWaited && !lastFailed) || failed != lastFailed;
+    for (uint64_t k = (uint64_t)lastWaited + 1; !due && k <= waited; ++k) due = sessionguards::ShouldLog(k);
+    lastWaited = waited;
     lastFailed = failed;
     ProtCatch(protection::Kind::OutOfMemory);
     if (!due) return;
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof(ms);
     GlobalMemoryStatusEx(&ms);
-    Log("[memory] Windows had no memory left for the game (it asked for %d bytes). %u blocks came from temporary "
-        "files (%llu MB open now), %u after a short wait, %u could not be had%s. RAM free %llu of %llu MB, with the page "
-        "file %llu of %llu MB. A bigger page file stops this.",
-        g_spill.LastSize(), g_spill.Spilled(), (unsigned long long)(g_spill.Mapped() >> 20), g_spill.Waited(), failed,
-        failed ? (g_spillOs.error.load() == ERROR_DISK_FULL ? " (the drive is full too)" : " (no temporary file either)") : "",
+    Log("[memory] Windows had no memory left for the game (it asked for %d bytes). %u times it had some after a short "
+        "wait, %u times it did not. RAM free %llu of %llu MB, with the page file %llu of %llu MB. A bigger page file stops this.",
+        g_memwait.LastSize(), waited, failed,
         (unsigned long long)(ms.ullAvailPhys >> 20), (unsigned long long)(ms.ullTotalPhys >> 20),
         (unsigned long long)(ms.ullAvailPageFile >> 20), (unsigned long long)(ms.ullTotalPageFile >> 20));
-    frostmod::crash::Note("no memory from Windows: %u from files, %u after a wait, %u not at all; %llu MB left with the page file",
-                          g_spill.Spilled(), g_spill.Waited(), failed, (unsigned long long)(ms.ullAvailPageFile >> 20));
+    frostmod::crash::Note("no memory from Windows: %u after a wait, %u not at all; %llu MB left with the page file",
+                          waited, failed, (unsigned long long)(ms.ullAvailPageFile >> 20));
 }
 
 static void InstallCrashGuards() {

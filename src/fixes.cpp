@@ -84,7 +84,7 @@ void ResetConfigDefaults() {
     guards::crashguard_on.store(true);
     guards::positionguard_on.store(true);
     guards::textguard_on.store(true);
-    guards::memguard_on.store(false);   // spillmem.h: failed its game test, off until it passes
+    guards::memguard_on.store(true);
     guards::setupguard_on.store(true);
     guards::mipmapguard_on.store(true);
     guards::eventcfgguard_on.store(true);

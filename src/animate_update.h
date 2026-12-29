@@ -8,6 +8,7 @@
 #include <bcrypt.h>
 #include <winhttp.h>
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -39,6 +40,34 @@ inline std::string SteamGuid() {
     char guid[24];
     sprintf_s(guid, "FF%016llX", 0x0110000100000000ull + account);
     return guid;
+}
+
+/// `text` (up to its NUL) when it is the GUID of a copy bought from PiBoSo's own site: 8 hex
+/// characters, its own number and not the end of a Steam one. Otherwise "".
+inline std::string StandaloneGuid(const char* text, size_t size) {
+    std::string g(text, strnlen(text, size));
+    if (g.size() != 8 || g == "00000000") return "";
+    for (char& c : g) {
+        if (!std::isxdigit((unsigned char)c)) return "";
+        c = char(std::toupper((unsigned char)c));
+    }
+    return g.compare(0, 6, "FF0110") ? g : "";   // a Steam GUID cut short
+}
+
+/// The GUID this copy was locked to: a standalone game's own, out of the text its Profile page shows
+/// (mxbikes.exe + 0xE5522C, builds beta21e to 21g), else the Steam account's. Steam can be running
+/// beside a standalone copy, so the game is asked first. "" when neither has one.
+inline std::string PlayerGuid() {
+    constexpr size_t kGuidText = 0xE5522C;
+    const auto* base = reinterpret_cast<const char*>(GetModuleHandleW(nullptr));
+    const auto* nt   = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    MEMORY_BASIC_INFORMATION m{};
+    if (nt->OptionalHeader.SizeOfImage > kGuidText + 19 && VirtualQuery(base + kGuidText, &m, sizeof(m)) && m.State == MEM_COMMIT &&
+        !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && static_cast<const char*>(m.BaseAddress) + m.RegionSize >= base + kGuidText + 19) {
+        const std::string g = StandaloneGuid(base + kGuidText, 19);
+        if (!g.empty()) return g;
+    }
+    return SteamGuid();
 }
 
 /// The licence in a locked file's trailer: licence, its length (u32 LE), "MXBLIC\1\0".

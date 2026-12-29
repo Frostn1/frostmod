@@ -77,6 +77,12 @@ int main() {
     CHECK(Base64("M") == "TQ==" && Base64("Ma") == "TWE=" && Base64("Man") == "TWFu" && Base64("").empty(), "base64");
     CHECK(Newer("1.1.0", "1.0.9") && Newer("1.10.0", "1.9.9") && !Newer("1.1.0", "1.1.0") && !Newer("x", "1.0.0"), "versions");
 
+    // Made-up GUIDs. Only a standalone copy's is taken out of the game.
+    CHECK(StandaloneGuid("12ab34cd\0junk", 19) == "12AB34CD", "a standalone GUID, as the game has it");
+    for (const char* no : {"", "00000000", "FF011000", "12AB34CZ", "12AB34C", "FF0110000112AB34CD"})
+        CHECK(StandaloneGuid(no, 19).empty(), "not a standalone GUID");
+    CHECK(PlayerGuid() == SteamGuid(), "outside the game, the Steam account's");
+
     char dir[MAX_PATH], path[MAX_PATH];
     GetTempPathA(MAX_PATH, dir);
     GetTempFileNameA(dir, "ani", 0, path);

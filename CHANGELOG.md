@@ -5,6 +5,8 @@
 FrostServer on any stock dedicated server.
 
 ### Added
+- **Animate updates itself on a copy of the game bought from PiBoSo's own site.** It asks for its update
+  with the 8 character GUID that game shows, where it used the Steam account's.
 - **Animate 1.0.1 can be locked to one rider.** mxbsecure's plugin opens a copy of `animate.dlo`
   locked to a GUID, for that rider only. A locked copy doesn't update itself.
 - **Animate 1.0.0: its own version and an in-game menu.** `animate.dlo` now has a version of its

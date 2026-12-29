@@ -2578,8 +2578,8 @@ bool Hook() {
 
 // A copy locked to its rider: our server has the next version for this GUID, signed (animate_update.h).
 DWORD WINAPI UpdateLocked(LPVOID) {
-    const std::string path = g_self + ".mxbsecure", licence = animate_update::Licence(ReadFile(path)), guid = animate_update::SteamGuid();
-    if (licence.empty() || guid.empty()) return Log("update: %s", guid.empty() ? "Steam is not signed in" : "this copy has no licence in it"), 0;
+    const std::string path = g_self + ".mxbsecure", licence = animate_update::Licence(ReadFile(path)), guid = animate_update::PlayerGuid();
+    if (licence.empty() || guid.empty()) return Log("update: %s", guid.empty() ? "no GUID, Steam is not signed in" : "this copy has no licence in it"), 0;
     std::string packet, version, why;
     const DWORD status = animate_update::Post("{\"version\":\"" ANIMATE_VERSION "\",\"guid\":\"" + guid + "\",\"licence\":\"" + animate_update::Base64(licence) + "\"}", &packet);
     if (status == 204) return Log("update: up to date"), 0;

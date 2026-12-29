@@ -119,6 +119,30 @@ void WriteStack(const CONTEXT& start) {
     }
 }
 
+void WordOut(unsigned long long v, char* out, size_t n) {
+    HMODULE mod   = nullptr;
+    char    where[MAX_PATH + 64] = "";
+    const bool in = GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCSTR)(uintptr_t)v, &mod) && mod;
+    if (in) DescribeAddress((const void*)(uintptr_t)v, where, sizeof(where));
+    MEMORY_BASIC_INFORMATION mbi{};
+    const bool mapped = VirtualQuery((LPCVOID)(uintptr_t)v, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT;
+    Word(v, in ? where : nullptr, mapped, out, n);
+}
+
+// The sidecar's registers and stack words, filtered by Word() before they are kept.
+void KeepRegisters(const CONTEXT& c, Fault& f) {
+    const DWORD64 r[kRegs] = {c.Rax, c.Rbx, c.Rcx, c.Rdx, c.Rsi, c.Rdi, c.Rbp, c.Rsp,
+                              c.R8,  c.R9,  c.R10, c.R11, c.R12, c.R13, c.R14, c.R15};
+    for (int i = 0; i < kRegs; ++i) WordOut(r[i], f.regs[i], kWordLen);
+    f.haveRegs = true;
+    for (int i = 0; i < kStackWords; ++i) {
+        const DWORD64* at = (const DWORD64*)(c.Rsp + DWORD64(i) * 8);
+        if (IsBadReadPtr(at, sizeof(*at))) break;
+        WordOut(*at, f.stack[f.stackCount++], kWordLen);
+    }
+}
+
 void WriteRegisters(const CONTEXT& c) {
     char line[320];
     _snprintf_s(line, sizeof(line), _TRUNCATE,
@@ -386,6 +410,7 @@ LONG WINAPI Filter(EXCEPTION_POINTERS* ep) {
 
         if (ep->ContextRecord) {
             WriteRegisters(*ep->ContextRecord);
+            KeepRegisters(*ep->ContextRecord, fault);
             Say("[crash] call stack (nearest first):");
             WriteStack(*ep->ContextRecord);
         } else {

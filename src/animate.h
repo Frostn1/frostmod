@@ -928,6 +928,47 @@ inline LeaderGlow GlowOfLeader(float dist) {
     return {{0.002f * grow, 0.004f * grow, 0.0065f * grow, 0.009f * grow}, {0.8f, 0.5f, 0.3f, 0.18f}};
 }
 
+constexpr float kGlowFront = 0.004f;   // metres: enough for the glow to lie on the fork leg round the strip
+
+// ---- the glow's shader ----
+// halo = (direction, radius in m). The shifted copies keep the part's own depth, so whatever is in front of it covers them.
+// shell (m) instead swells the part along its normals and pulls it towards the eye by twice that,
+// so a bulb's light spills over the plastic it lies on; rim (to the power soft) fades the shell out at its edges.
+// front (m), for a leader light: the shell is as deep as the part itself, only this much nearer. At its own depth a
+// shell stood up to 2.7 cm in front of the strip, and showed on a fender that covers the strip.
+inline const char* const kGlowVs =
+        "uniform vec3 halo;\n"
+        "uniform float shell, front;\n"
+        "varying vec3 normal, view;\n"
+        "void main() {\n"
+        "    vec4 eye = gl_ModelViewMatrix * gl_Vertex;\n"
+        "    vec3 n = normalize(gl_NormalMatrix * gl_Normal);\n"
+        "    eye.xyz += n * shell - normalize(eye.xyz) * shell * 2.0;\n"
+        "    gl_Position = shell > 0.0 ? gl_ProjectionMatrix * eye : ftransform();\n"
+        "    if (front > 0.0) {\n"
+        "        vec4 own = gl_ModelViewMatrix * gl_Vertex;\n"
+        "        own.xyz -= normalize(own.xyz) * front;\n"
+        "        own = gl_ProjectionMatrix * own;\n"
+        "        gl_Position.z = own.z / own.w * gl_Position.w;\n"
+        "    }\n"
+        "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
+        "    normal = n, view = eye.xyz;\n"
+        "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+        "}\n";
+// squared and times the saturation: the dark background and grey or white paint stay unlit,
+// only the coloured light glows
+inline const char* const kGlowFs =
+        "uniform sampler2D tex;\n"
+        "uniform float gain, lod, tint, shell, soft;\n"
+        "varying vec3 normal, view;\n"
+        "void main() {\n"
+        "    if (tint > 0.0) { gl_FragColor = vec4(0.13, 0.78, 1.0, tint); return; }\n"
+        "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
+        "    float rim = shell > 0.0 ? pow(abs(dot(normalize(normal), normalize(view))), soft) : 1.0;\n"
+        "    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n"
+        "    gl_FragColor = vec4(c * c * s * gain * rim, 1.0);\n"
+        "}\n";
+
 inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)
 
 struct V3 { float x = 0, y = 0, z = 0; };

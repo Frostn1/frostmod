@@ -1131,7 +1131,7 @@ DrawRangeBV_t  g_oDrawRangeBV = nullptr;
 
 struct GlowGl {
     GLuint prog = 0;
-    GLint halo = -1, gain = -1, lod = -1, shell = -1, tint = -1, soft = -1;
+    GLint halo = -1, gain = -1, lod = -1, shell = -1, tint = -1, soft = -1, front = -1;
     void(APIENTRY* use)(GLuint) = nullptr;
     void(APIENTRY* activeTexture)(GLenum) = nullptr;
     void(APIENTRY* uniform1f)(GLint, GLfloat) = nullptr;
@@ -1161,45 +1161,16 @@ bool GlowInit() {
     if (!createShader || !source || !compile || !createProgram || !attach || !link || !programiv || !uniform ||
         !g_glow.use || !g_glow.activeTexture || !g_glow.uniform1f || !g_glow.uniform3f)
         return false;
-    // halo = (direction, radius in m). The shifted copies keep the part's own depth, so whatever is in front of it covers them.
-    // shell (m) instead swells the part along its normals and pulls it towards the eye by twice that,
-    // so a bulb's light spills over the plastic it lies on; rim (to the power soft) fades the shell out at its edges.
-    const char* vs =
-        "uniform vec3 halo;\n"
-        "uniform float shell;\n"
-        "varying vec3 normal, view;\n"
-        "void main() {\n"
-        "    vec4 eye = gl_ModelViewMatrix * gl_Vertex;\n"
-        "    vec3 n = normalize(gl_NormalMatrix * gl_Normal);\n"
-        "    eye.xyz += n * shell - normalize(eye.xyz) * shell * 2.0;\n"
-        "    gl_Position = shell > 0.0 ? gl_ProjectionMatrix * eye : ftransform();\n"
-        "    gl_Position.xy += halo.xy * halo.z * vec2(gl_ProjectionMatrix[0][0], gl_ProjectionMatrix[1][1]);\n"
-        "    normal = n, view = eye.xyz;\n"
-        "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
-        "}\n";
-    // squared and times the saturation: the dark background and grey or white paint stay unlit,
-    // only the coloured light glows
-    const char* fs =
-        "uniform sampler2D tex;\n"
-        "uniform float gain, lod, tint, shell, soft;\n"
-        "varying vec3 normal, view;\n"
-        "void main() {\n"
-        "    if (tint > 0.0) { gl_FragColor = vec4(0.13, 0.78, 1.0, tint); return; }\n"
-        "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
-        "    float rim = shell > 0.0 ? pow(abs(dot(normalize(normal), normalize(view))), soft) : 1.0;\n"
-        "    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n"
-        "    gl_FragColor = vec4(c * c * s * gain * rim, 1.0);\n"
-        "}\n";
     const GLuint v = createShader(0x8B31 /*GL_VERTEX_SHADER*/), f = createShader(0x8B30 /*GL_FRAGMENT_SHADER*/);
-    source(v, 1, &vs, nullptr), compile(v);
-    source(f, 1, &fs, nullptr), compile(f);
+    source(v, 1, &animate::kGlowVs, nullptr), compile(v);
+    source(f, 1, &animate::kGlowFs, nullptr), compile(f);
     const GLuint prog = createProgram();
     attach(prog, v), attach(prog, f), link(prog);
     GLint ok = 0;
     programiv(prog, 0x8B82 /*GL_LINK_STATUS*/, &ok);
     if (!ok) return false;
     g_glow.halo = uniform(prog, "halo"), g_glow.gain = uniform(prog, "gain"), g_glow.lod = uniform(prog, "lod");
-    g_glow.shell = uniform(prog, "shell"), g_glow.tint = uniform(prog, "tint"), g_glow.soft = uniform(prog, "soft");
+    g_glow.shell = uniform(prog, "shell"), g_glow.tint = uniform(prog, "tint"), g_glow.soft = uniform(prog, "soft"), g_glow.front = uniform(prog, "front");
     g_glow.prog = prog;
     return true;
 }
@@ -1352,8 +1323,10 @@ template <class Draw> void Glow(Face& f, Draw draw) {
         g_glow.uniform1f(g_glow.lod, 5.0f);
         g_glow.uniform1f(g_glow.gain, lead.gain[r]);
         g_glow.uniform1f(g_glow.shell, lead.shell[r]);
+        g_glow.uniform1f(g_glow.front, animate::kGlowFront);
         draw();
     }
+    g_glow.uniform1f(g_glow.front, 0);
     g_glow.uniform1f(g_glow.soft, 1.0f);
     g_glow.uniform1f(g_glow.lod, 0);
     g_glow.uniform1f(g_glow.shell, 0);

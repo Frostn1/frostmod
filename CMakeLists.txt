@@ -410,6 +410,10 @@ add_test(NAME animate COMMAND animate_test)
 if(WIN32)
     add_executable(animate_update_test tests/animate_update_test.cpp)
     add_test(NAME animate_update COMMAND animate_update_test)
+    # The leader light's glow with the plugin's own shader, on whatever OpenGL is there (skipped without one).
+    add_executable(animate_glow_test tests/animate_glow_test.cpp)
+    target_link_libraries(animate_glow_test PRIVATE opengl32 gdi32 user32)
+    add_test(NAME animate_glow COMMAND animate_glow_test)
     # My Bike Swap's entries on disk: the plugin's own source on a stand-in for the game's memory.
     add_executable(mybikeswap_files_test tests/mybikeswap_files_test.cpp "${miniz_SOURCE_DIR}/miniz.c" ${MONOCYPHER_SRC}
         "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c"

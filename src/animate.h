@@ -1388,6 +1388,13 @@ inline void MatchLights(const std::vector<V3>& seen, const Race& r, std::vector<
     if (bestRider < 0 || ties) { who.assign(eye.size(), -1); return; }
     who = bestWho;
 }
+/// A light this close to the camera (our own strip sits at 0.6 m) named as another rider's.
+inline bool CloseNamedOther(const std::vector<V3>& eye, const std::vector<int>& who, int me) {
+    for (size_t k = 0; k < eye.size() && k < who.size(); ++k)
+        if (me >= 0 && who[k] >= 0 && who[k] != me && Dist(eye[k], V3{}) < 0.9f) return true;
+    return false;
+}
+
 inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false, View view = {}) {
     std::vector<int> who;
     MatchLights(eye, r, who, nearMax, onboard, view);

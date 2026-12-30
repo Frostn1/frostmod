@@ -766,7 +766,9 @@ int main() {
                 const std::vector<int> who = MatchLights(eye, r, 7.0f, true, ViewFor(back, false, age));
                 CHECK(who[0] != 41, "the look back let go %d ms ago beside the leader: ours is not the leader's (%d %d)", int(age), who[0], who[1]);
             }
+            CHECK(CloseNamedOther(eye, MatchLights(eye, r, 7.0f, true, back), 7), "with the old view the log says our light has another's name");
             const std::vector<int> who = MatchLights(eye, r, 7.0f, true, ViewFor(ahead, true, 0));
+            CHECK(!CloseNamedOther(eye, who, 7), "named right: nothing to say");
             CHECK(who[0] == 7 && who[1] == 41, "beside the leader, the view read this frame: named (%d %d)", who[0], who[1]);
         }
         // the head on its way round to the left, tilted down 28 degrees, as raced: #41 5.2 m and #7 3.1 m ahead

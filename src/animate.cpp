@@ -1673,9 +1673,11 @@ void Frame() {
             if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboard.seen(now);
         const int lead = race.leader();
         for (size_t j = 0; j < at.size(); ++j) g_sights[at[j]].num = who[j], g_sights[at[j]].lit = lead >= 0 && who[j] == lead;
-        static uint64_t nextLog = 0;
-        if (now >= nextLog && (!g_sights.empty() || (leaders && animate::IsRace(race.session)))) {
-            nextLog = now + 2000;
+        static uint64_t nextLog = 0, nextClose = 0;
+        const bool close = now >= nextClose && onboard.on(now) && animate::CloseNamedOther(eye, who, race.me);   // too short for a line every 2 s
+        if (close) nextClose = now + 200;
+        if (close || (now >= nextLog && (!g_sights.empty() || (leaders && animate::IsRace(race.session))))) {
+            if (!close) nextLog = now + 2000;
             std::string seen;
             for (const Sight& s : g_sights) {
                 if (s.area != area) continue;
@@ -1690,7 +1692,7 @@ void Frame() {
                 how = g_who.how;
             }
             const animate::Race::Pos* mine = race.pos(race.me);
-            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders, camera %s, tilt %.0f, facing %.0f (draw %d); lights drawn %zu:%s", race.session, lead, race.me,
+            Log("leader:%s session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders, camera %s, tilt %.0f, facing %.0f (draw %d); lights drawn %zu:%s", close ? " CLOSE LIGHT NAMED OTHER," : "", race.session, lead, race.me,
                 how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
                 mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), onboard.on(now) ? "onboard" : "not onboard",
                 std::atan2(std::hypot(view.up.x, view.up.z), view.up.y) * 57.29578f,   // of the view, and our bike in it: 0 ahead, 90 to the right

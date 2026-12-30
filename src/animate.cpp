@@ -785,11 +785,12 @@ struct Face {
     bool always = false;          // leader with `when = always`: lit on every bike
 };
 std::vector<Face> g_faces;
+bool g_newFace = false;   // one came in this frame (its id can be a deleted one's)
 
-/// A leader light's unlit copy, per texture: bound instead of the texture for every bike that doesn't lead.
+/// A leader light's lit copy, per texture: bound instead of the texture for the bike that leads.
 /// Kept apart from Face, which FindFaces rebuilds whenever the screens change.
-struct Off { GLuint id = 0; std::vector<uint8_t> shown; };
-std::unordered_map<GLuint, Off> g_offs;
+struct On { GLuint id = 0; std::vector<uint8_t> shown; };
+std::unordered_map<GLuint, On> g_ons;
 
 /// Every texture the game has up, with the print of its rows as they came.
 struct Tex {
@@ -840,7 +841,7 @@ void FindFaces() {
     g_faces.clear();
     Face f;
     for (const auto& t : g_tex)
-        if (FaceOf(t.first, t.second, f)) g_faces.push_back(f);
+        if (FaceOf(t.first, t.second, f)) g_faces.push_back(f), g_newFace = true;
 }
 
 using TexImage2D_t = void(APIENTRY*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
@@ -850,15 +851,15 @@ TexImage2D_t g_oTexImage2D = nullptr;
 DeleteTex_t  g_oDeleteTex = nullptr;
 Swap_t       g_oSwap = nullptr;
 
-/// A texture gone or refilled: its leader light's unlit copy goes with it.
-void DropOff(GLuint id) {
-    const auto o = g_offs.find(id);
-    if (o == g_offs.end()) return;
+/// A texture gone or refilled: its leader light's lit copy goes with it.
+void DropOn(GLuint id) {
+    const auto o = g_ons.find(id);
+    if (o == g_ons.end()) return;
     if (o->second.id) (g_oDeleteTex ? g_oDeleteTex : glDeleteTextures)(1, &o->second.id);
-    g_offs.erase(o);
+    g_ons.erase(o);
 }
 void DropFace(size_t i) {
-    DropOff(g_faces[i].id);
+    DropOn(g_faces[i].id);
     g_faces.erase(g_faces.begin() + ptrdiff_t(i));
 }
 
@@ -914,7 +915,7 @@ void OnUpload(GLenum target, GLint level, GLsizei w, GLsizei h, GLenum format, G
     if (!FaceOf(id, kept, f)) return;
     if (f.screen >= 0)
         Log("texture %u (%dx%d, %s row first) is the screen %s", id, w, h, f.o == laptimer::TOP_FIRST ? "top" : "bottom", LiveOf(f).s.name.c_str());
-    g_faces.push_back(f);
+    g_faces.push_back(f), g_newFace = true;
 }
 
 void APIENTRY hkTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border,
@@ -928,7 +929,7 @@ void APIENTRY hkDeleteTex(GLsizei n, const GLuint* ids) {
         g_tex.erase(ids[i]);
         for (size_t k = 0; k < g_faces.size(); ++k)
             if (g_faces[k].id == ids[i]) { g_faces.erase(g_faces.begin() + k); break; }
-        DropOff(ids[i]);
+        DropOn(ids[i]);
     }
     g_oDeleteTex(n, ids);
 }
@@ -1176,10 +1177,11 @@ bool GlowInit() {
 }
 
 // The glowing face on texture unit 0 (where the game binds a part's colour), if one is.
-// A scene is ~2000 draws and asking GL for the bound texture costs on each. So one frame in 2 s
-// asks on every draw and keeps the index counts the glowing parts drew with; the frames between
-// ask only on draws of those counts. A bike that comes on track starts glowing within 2 s.
-// The same survey notes which parts each texture is on, for the menu's picker and for flat textures.
+// A scene is ~2000 draws and asking GL for the bound texture costs on each. So one frame in 2 s, two a
+// second with a leader light about, and the one after a new face comes in ask on every draw and keep the
+// index counts the glowing parts drew with; the other frames ask only on draws of those counts. The counts
+// stay: the next race's bikes, and a detail level seen before, are known from their first frame.
+// A survey also notes which parts each texture is on, for the menu's picker and for flat textures.
 std::vector<GLsizei> g_glowCounts;
 bool g_glowSurvey = true;
 bool g_partSurvey = false, g_newParts = false;
@@ -1354,7 +1356,7 @@ template <class Draw> void Glow(Face& f, Draw draw) {
 // ---- leader lights: one texture for every bike of the model, so each bike's light is switched as it
 // is drawn. Each draw's place in the camera's space is kept; at the swap they are matched to the
 // riders (animate::MatchLights), and the next frame's draws take the verdict of the light drawn
-// nearest them. A light lit on no bike draws its unlit copy (g_offs) instead.
+// nearest them. The leader's draws its lit copy (g_ons), every other bike the game's own texture.
 struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // area: the viewport's, to tell the main view from shadow maps   // area: the viewport's, to tell the main view from shadow maps
 std::vector<Sight> g_sights, g_lastSights;   // this frame's leader lights as drawn; last frame's, judged
 bool g_leaderGate = false;                    // the draws are hooked: lights are switched bike by bike
@@ -1410,16 +1412,17 @@ void BindUnit0(GLuint tex) {
 template <class Draw> void Drawn(GLsizei n, Draw draw) {
     if (g_eyeWant) LookForEye();
     const Bound b = BoundNow(n);
-    GLuint off = 0;
-    if (b.leader && !LeaderLit(*b.leader)) {
-        const auto o = g_offs.find(b.leader->id);
-        if (o != g_offs.end()) off = o->second.id;
+    const bool dark = b.leader && !LeaderLit(*b.leader);
+    GLuint on = 0;
+    if (b.leader && !dark) {
+        const auto o = g_ons.find(b.leader->id);
+        if (o != g_ons.end()) on = o->second.id;
     }
-    if (off) BindUnit0(off);
+    if (on) BindUnit0(on);
     draw();
-    if (b.glow && !off) Glow(*b.glow, draw);   // an unlit lens: no glow either
+    if (b.glow && !dark) Glow(*b.glow, draw);   // an unlit lens: no glow either
     if (b.lit) Light(draw);
-    if (off) BindUnit0(b.leader->id);
+    if (on) BindUnit0(b.leader->id);
 }
 
 void APIENTRY hkDrawElements(GLenum mode, GLsizei n, GLenum type, const void* idx) {
@@ -1434,34 +1437,24 @@ void APIENTRY hkDrawRangeBV(GLenum mode, GLuint lo, GLuint hi, GLsizei n, GLenum
     Drawn(n, [&] { g_oDrawRangeBV(mode, lo, hi, n, type, idx, base); });
 }
 
-// The leader light's unlit copy, the face's size, with its mips.
-GLuint MakeOff(Off& off, int w, int h, const void* px) {
-    using GenMip_t = void(APIENTRY*)(GLenum);
-    static GenMip_t genMip = [] {
-        auto p = (GenMip_t)wglGetProcAddress("glGenerateMipmap");
-        return reinterpret_cast<uintptr_t>(p) <= 3 ? nullptr : p;
-    }();
-    if (!off.id) {
-        glGenTextures(1, &off.id);
-        glBindTexture(GL_TEXTURE_2D, off.id);
-        g_oTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);   // the original: no face of its own
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, genMip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    } else {
-        glBindTexture(GL_TEXTURE_2D, off.id);
-        if (px) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    }
-    if (px && genMip) genMip(GL_TEXTURE_2D);
-    return off.id;
-}
-
-// The leader light's unlit copy of a frost_custom template: the lens drawn dark, the face's size, with its mips.
-void UploadOff(const Face& f, const Image& canvas) {
+// The leader light's lit copy: the face's size, filtered as the game's own texture is, with its mips.
+void UploadOn(const Face& f, const Image& canvas) {
     static const bool mips = reinterpret_cast<uintptr_t>(wglGetProcAddress("glGenerateMipmap")) > 3;
-    Off& off = g_offs[f.id];
-    MakeOff(off, f.w, f.h, nullptr);
+    On& on = g_ons[f.id];
+    if (!on.id) {
+        const GLenum how[] = {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, 0x813D /*MAX_LEVEL*/, 0x84FE /*MAX_ANISOTROPY*/};
+        GLint is[6] = {};
+        glBindTexture(GL_TEXTURE_2D, f.id);
+        for (int i = 0; i < 6; ++i) glGetTexParameteriv(GL_TEXTURE_2D, how[i], &is[i]);
+        glGenTextures(1, &on.id);
+        glBindTexture(GL_TEXTURE_2D, on.id);
+        g_oTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, f.w, f.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);   // the original: no face of its own
+        for (int i = 0; i < 6; ++i)
+            if (is[i] > 0 && (i || mips)) glTexParameteri(GL_TEXTURE_2D, how[i], is[i]);
+        if (!mips) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
     Face o = f;
-    o.id = off.id, o.levels = mips ? 2 : 1;   // Put makes the rest of the chain
+    o.id = on.id, o.levels = mips ? 2 : 1;   // Put makes the rest of the chain
     Upload(o, canvas);
 }
 
@@ -1736,12 +1729,17 @@ void Frame() {
     static bool drawsHooked = false;
     if (!drawsHooked) drawsHooked = true, HookDraws();
     static uint64_t nextSurvey = 0, nextParts = 0;
+    if (g_newFace) g_newFace = false, nextSurvey = 0;   // look for it now
     if ((g_glowSurvey = now >= nextSurvey)) {
-        nextSurvey = now + 2000, g_glowCounts.clear();
+        nextSurvey = now + 2000;
+        for (const Face& f : g_faces)
+            if (f.leader && !f.always) nextSurvey = now + 500;
+        if (g_glowCounts.size() > 64) g_glowCounts.clear();   // many bikes later
         g_overhaul = GetModuleHandleA("overhaul64.dlo") != nullptr;
     }
-    g_partSurvey = g_picking ? now >= nextParts : flat && g_glowSurvey;
-    if (g_partSurvey) nextParts = now + 250;
+    if (g_picking) nextParts = (std::min)(nextParts, now + 250);
+    g_partSurvey = (g_picking || flat) && now >= nextParts;
+    if (g_partSurvey) nextParts = now + (g_picking ? 250 : 2000);
     static bool glowOff = false;
     if (g_glowOff != glowOff) Log((glowOff = g_glowOff) ? "glow off" : "glow on");
     if (const uint8_t* block = Block(now))
@@ -1942,8 +1940,7 @@ void Frame() {
         const animate::Spec& spec = SpecOf(slot, chosen, cfg);
         f.glow = slot.l && slot.l->s.glow >= 0 ? slot.l->s.glow > 0 : spec.glow, f.bulbs = spec.preset == animate::P_LIGHTS;
         f.leader = spec.preset == animate::P_LEADER, f.always = spec.always;
-        // a leader light: on in the texture (each bike that doesn't lead is drawn with its unlit copy),
-        // or, with the draws not hooked, on only while we lead
+        // a leader light: lit in its copy, for the bike that leads, or, with the draws not hooked, on only while we lead
         v.lit = f.leader && (g_leaderGate || spec.always || v.leader);
         if (slot.l && !chosen && !slot.l->frames.empty()) {   // a picture: drawn when its next frame is due
             const int i = FrameAt(*slot.l, now);
@@ -1963,37 +1960,30 @@ void Frame() {
                 std::swap(im, turned);
             }
         };
-        if (f.leader && !f.always && g_leaderGate && slot.l) {
-            // a screen on the model's own texture: unlit, the part looks as its maker painted it (the band
-            // the fork's colour), so a bike that doesn't lead shows the texture the game loaded, untouched
-            Off& o = g_offs[f.id];
-            if (!o.id && o.shown.empty()) {
-                Image orig;
-                begin();
-                o.shown.assign(1, 1);   // tried: once per texture upload
-                const auto t = g_tex.find(f.id);
-                bool got = false;
+        if (f.leader && !f.always && g_leaderGate) {
+            // The lit picture stays out of the game's texture: a strip we have not recognised yet (a new race, another
+            // detail level) is drawn dark, never lit on every bike.
+            const auto t = g_tex.find(f.id);
+            const bool drawn = t != g_tex.end() && t->second.drawn;
+            bool own = slot.l && !drawn;   // a screen on the model's own texture: unlit, it looks as its maker painted it
+            if (slot.l && drawn)
                 for (const Original& g : g_originals)   // the menu kept the game's pixels before its draft drew over them
-                    if (g.id == f.id) orig = g.im, got = true;
-                if (!got && t != g_tex.end() && !t->second.drawn) got = Pixels(f.id, 1 << 20, orig);
-                if (got && orig.w == f.w && orig.h == f.h) {
-                    MakeOff(o, orig.w, orig.h, orig.px.data());
-                    Log("%s is a leader light: lit on the race leader's bike only, its own texture on every other bike", NameOf(slot).c_str());
-                } else Log("%s: its own texture could not be read, the leader light is lit on every bike", NameOf(slot).c_str());
+                    if (g.id == f.id) begin(), Put(g.id, g.im.w, g.im.h, g.levels, g.im.px), t->second.drawn = false, f.shown.clear(), own = true;
+            if (!own) {
+                static Image dark;
+                animate::Values unlit = v;
+                unlit.lit = false;
+                make(unlit, dark);
+                if (dark.px != f.shown) begin(), Upload(f, dark), f.shown = dark.px;
             }
-        } else if (f.leader && !f.always && g_leaderGate) {
-            static Image dark;
-            animate::Values unlit = v;
-            unlit.lit = false;
-            make(unlit, dark);
-            Off& o = g_offs[f.id];
-            if (dark.px != o.shown) {
-                const bool first = o.shown.empty();
-                begin();
-                UploadOff(f, dark);
-                o.shown = dark.px;
-                if (first) Log("%s is a leader light: lit on the race leader's bike only", NameOf(slot).c_str());
-            }
+            make(v, canvas);
+            On& on = g_ons[f.id];
+            if (canvas.px == on.shown) continue;
+            begin();
+            if (on.shown.empty()) Log("%s is a leader light: lit on the race leader's bike only", NameOf(slot).c_str());
+            UploadOn(f, canvas);
+            on.shown = canvas.px, ++g_screenUploads;
+            continue;
         }
         make(v, canvas);
         if (canvas.px == f.shown) continue;

@@ -89,6 +89,53 @@ template <class Rnd> static void SimFrame(const std::vector<SimBike>& b, int me,
         c.wrongLit += lit && truth[k] != lead;
     }
 }
+// The view tilted down by `tilt` degrees and the head turned: the leader somewhere on screen 1.5 to 40 m away,
+// `others` more riders around, our own band drawn or not. Counts the leader's light left dark and any light
+// given to the wrong rider. The bands sit where a race logged them: 0.37 m ahead of the camera and 0.43 under it.
+// On screen: 1.1 to the side and 0.61 up or down for each metre ahead (field of view 85 in the game, 16:9).
+struct Tilted { int seen = 0, dark = 0, wrong = 0, wrongLit = 0; };
+static Tilted TiltRun(float tilt, int others, bool own, bool upKnown, int scenes) {
+    const float d2r = 3.14159265f / 180, c = std::cos(tilt * d2r), n = std::sin(tilt * d2r);
+    unsigned s = 991u + others;   // the same scenes at every tilt
+    auto rnd = [&] { s = s * 1664525u + 1013904223u; return float((s >> 8) & 0xFFFFFF) / float(0x1000000); };
+    Tilted t;
+    for (int head = -90; head <= 90; head += 10)
+        for (int k = 0; k < scenes; ++k) {
+            std::vector<SimBike> b{{1, 0, 0, 0}};
+            const float far = 1.5f * std::pow(40.0f / 1.5f, rnd()), at = (head - 50 + 100 * rnd()) * d2r;
+            b.push_back({2, far * std::sin(at), far * std::cos(at), -10 + 20 * rnd()});   // the leader
+            for (int tries = 0; int(b.size()) < 2 + others && tries < 999; ++tries) {
+                const SimBike o{int(b.size()) + 1, -8 + 16 * rnd(), -20 + 60 * rnd(), -10 + 20 * rnd()};
+                bool clear = true;
+                for (const SimBike& q : b) clear &= std::hypot(q.x - o.x, q.z - o.z) > 1.0f;
+                if (clear) b.push_back(o);
+            }
+            Race r;
+            r.session = 6, r.me = 1, r.order = {2, 1};
+            std::vector<V3> eye;
+            std::vector<int> truth;
+            const float hs = std::sin(head * d2r), hc = std::cos(head * d2r);
+            for (const SimBike& q : b) {
+                const float bs = std::sin(q.yaw * d2r), bc = std::cos(q.yaw * d2r), late = 0.3f * rnd();
+                r.where.push_back({q.num, {q.x - late * bs, 0, q.z - late * bc}, -1, q.yaw});
+                if (q.num > 2) r.order.push_back(q.num);
+                const float x = q.x + 0.62f * bs, z = q.z + 0.62f * bc - 0.25f;   // from the camera on our head
+                const float a = x * hs + z * hc, side = x * hc - z * hs;
+                const V3 e{side, -0.43f * c + a * n, -(a * c + 0.43f * n)};
+                const bool on = -e.z > 0.2f && std::fabs(e.x) < 1.1f * -e.z && std::fabs(e.y) < 0.61f * -e.z;
+                if (q.num == 1 ? own : on) eye.push_back(e), truth.push_back(q.num);
+            }
+            const auto l = std::find(truth.begin(), truth.end(), 2);
+            if (l == truth.end()) continue;   // the leader isn't on screen
+            // the way we face, read some frames ago while the head turned up to 15 degrees
+            const float was = (head - 15 + 30 * rnd()) * d2r;
+            const View view{{0, c, n}, {-std::sin(was), std::cos(was) * n, -std::cos(was) * c}};
+            const std::vector<int> who = MatchLights(eye, r, 7.0f, true, upKnown ? view : View{});
+            ++t.seen, t.dark += who[size_t(l - truth.begin())] != 2;
+            for (size_t j = 0; j < eye.size(); ++j) t.wrong += who[j] >= 0 && who[j] != truth[j], t.wrongLit += who[j] == 2 && truth[j] != 2;
+        }
+    return t;
+}
 static const float kHeads[] = {0.0f, 3.14159f, -1.5708f, 1.5708f};   // ahead, back, left, right; then anywhere
 // A pack: riders strewn 50 m along a straight and 8 m across, heading +X give or take 10 degrees.
 static Crowd CrowdRun(int riders, bool chase, unsigned seed, int scenes) {
@@ -636,6 +683,13 @@ int main() {
             view(chase, 0, flip, m);
             CHECK(!Onboard::EyeOnBike(m, {0, 0, 0}), "a chase camera 4 m back is not onboard (z flipped %d)", flip);
         }
+        // the matcher's view out of that matrix: facing 30 degrees left of where we look, the bike is 30 to the left
+        for (const bool flip : {false, true}) {
+            view({100.0f, 1.15f, 50.25f}, 120, flip, m);
+            const View v = ViewOf(m, {100, 0, 50}, 90, false, true);
+            CHECK(std::fabs(v.up.y - 1) < 0.01f && std::fabs(v.ahead.x + 0.5f) < 0.01f && std::fabs(v.ahead.z + 0.866f) < 0.01f,
+                  "the way we face, seen looking 30 degrees right of it (z flipped %d): %.2f %.2f %.2f", flip, v.ahead.x, v.ahead.y, v.ahead.z);
+        }
         view(head, 0, false, m);
         m[0] = 2;   // not rigid: a scaled part, not the world
         CHECK(!Onboard::EyeOnBike(m, {0, 0, 0}), "a matrix that is not rigid says nothing");
@@ -700,6 +754,33 @@ int main() {
             const std::vector<int> who = MatchLights({e.own, e.his}, r, 7.0f, true);
             CHECK(who[0] == 7 && who[1] == 41, "the leader %.1f m ahead, the view tilted down as raced: named (%d %d)", 56.6f - e.x, who[0], who[1]);
         }
+        // the head on its way round to the left, tilted down 28 degrees, as raced: #41 5.2 m and #7 3.1 m ahead
+        {
+            const View up{{0, 0.883f, 0.469f}, {0, 0, 0}};
+            Race r;
+            r.session = 6, r.me = 7, r.order = {41, 7};
+            r.where = {{7, {50.4f, 4.4f, 158.4f}, -1, 90.0f}, {41, {55.1f, 4.4f, 159.3f}, -1, 90.0f}};
+            std::vector<int> who = MatchLights({{0.30f, -0.30f, -0.38f}, {3.95f, 1.14f, -3.17f}}, r, 7.0f, true, up);
+            CHECK(who[0] == 7 && who[1] == 41, "the leader 5.2 m ahead, the head turned and tilted as raced: named (%d %d)", who[0], who[1]);
+            r.where = {{7, {16.2f, 4.4f, 158.4f}, -1, 90.0f}, {41, {18.7f, 4.4f, 159.5f}, -1, 90.0f}};
+            who = MatchLights({{0.30f, -0.30f, -0.38f}, {1.92f, 0.76f, -2.36f}}, r, 7.0f, true, up);
+            CHECK(who[0] == 7 && who[1] == 41, "a rider 3.1 m ahead, the head turned and tilted as raced: named (%d %d)", who[0], who[1]);
+        }
+        for (const bool own : {true, false})
+            for (const float deg : {0.0f, 10.0f, 28.0f, 45.0f}) {
+                Tilted was, is;
+                for (int others = 0; others <= 5; ++others)
+                    for (const bool up : {false, true}) {
+                        const Tilted t = TiltRun(deg, others, own, up, 400);
+                        Tilted& sum = up ? is : was;
+                        sum.seen += t.seen, sum.dark += t.dark, sum.wrong += t.wrong, sum.wrongLit += t.wrongLit;
+                        if (up) std::printf("  tilt %.0f, own band %s, %d others: %d on screen, %d dark, %d wrong, %d wrong bike lit\n", deg, own ? "seen" : "not seen", others, t.seen, t.dark, t.wrong, t.wrongLit);
+                    }
+                std::printf("tilt %.0f, own band %s, leader on screen %d times: dark %d -> %d, named wrong %d -> %d, wrong bike lit %d -> %d\n", deg, own ? "seen" : "not seen",
+                            is.seen, was.dark, is.dark, was.wrong, is.wrong, was.wrongLit, is.wrongLit);
+                CHECK(is.wrongLit == 0 && is.wrong == 0, "tilt %.0f, own band %s: %d named wrong, %d wrong bikes lit", deg, own ? "seen" : "not seen", is.wrong, is.wrongLit);
+                CHECK(is.dark * 200 < is.seen, "tilt %.0f, own band %s: the leader dark %d of %d times", deg, own ? "seen" : "not seen", is.dark, is.seen);
+            }
         for (const float deg : {0.0f, 10.0f, 20.0f, 28.0f, 35.0f, 45.0f})
             for (const float d : {2.0f, 5.0f, 10.0f, 20.0f, 30.0f, 50.0f})
                 for (const bool back : {false, true})

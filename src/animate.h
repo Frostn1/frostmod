@@ -1102,8 +1102,8 @@ inline int MatchAround(const std::vector<V3>& eye, size_t a, const Race& r, int 
 /// on our head, 0.35 m behind where the bands sit on their bikes. Fills `who`; returns how many lights
 /// were named and their summed cost.
 struct PlaceFit { int named = 0; float cost = 0; };
-inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, float fx, float fy, const Race& r, const Race::Pos& me, std::vector<int>& who) {
-    constexpr float kSure = 0.45f, kArc = 4.0f, kPi = 3.14159265f, kHeadToBand = 0.35f, kHeadUp = 0.45f;
+inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, float fx, float fy, const Race& r, const Race::Pos& me, std::vector<int>& who, float arc = 4.0f) {
+    constexpr float kSure = 0.45f, kPi = 3.14159265f, kHeadToBand = 0.35f, kHeadUp = 0.45f;
     const float rx = fy, ry = -fx;   // the bike's right on screen
     const float h = me.yaw * kPi / 180.0f, sh = std::sin(h), ch = std::cos(h);
     static std::vector<float> px, py, pd;   // each rider's offset on screen; kept: no allocation per frame (static: the render thread only; a DLL locked to a rider has no TLS)
@@ -1130,7 +1130,7 @@ inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, floa
         const float dx = eye[k].x - o.x, dy = -(eye[k].z - o.z);
         const float d = Dist(eye[k], o);
         const float turn = std::fabs(std::atan2(dx * py[j] - dy * px[j], dx * px[j] + dy * py[j]));   // angle between the two
-        return std::fabs(d - pd[j]) + turn * (std::min)((std::min)(d, pd[j]), kArc);
+        return std::fabs(d - pd[j]) + turn * (std::min)((std::min)(d, pd[j]), arc);   // a turn counts as the way along the arc, up to `arc` m out
     };
     PlaceFit fit;
     for (;;) {   // the closest fit left first
@@ -1155,6 +1155,21 @@ inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, floa
             done[bk] = 1;   // stays dark
         }
     }
+    if (arc <= 4.0f) return fit;
+    // Two riders far off and side by side: the closest fit first can take one light exactly and leave the other
+    // the wrong rider. The other way round is tried for every pair, by squares; too close to call stays dark.
+    auto lightOf = [&](size_t j) { size_t k = 0; while (k < m && who[k] != num[j]) ++k; return k; };
+    auto give = [&](int a, int b, int na, int nb) { for (int& w : who) w = w == a ? na : w == b ? nb : w; };
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = i + 1; j < n; ++j) {
+            const size_t a = lightOf(i), b = lightOf(j);
+            if (a == m || b == m || num[i] == me.num || num[j] == me.num) continue;
+            const float ai = cost(a, i), bj = cost(b, j), aj = cost(a, j), bi = cost(b, i);
+            const float now = ai * ai + bj * bj, turned = aj * aj + bi * bi;
+            if (turned > now * 1.5f + 0.2f) continue;
+            if (now > turned * 1.5f + 0.2f) give(num[i], num[j], num[j], num[i]);
+            else give(num[i], num[j], -1, -1);
+        }
     return fit;
 }
 inline bool MatchByPlace(const std::vector<V3>& eye, size_t a, const Race& r, std::vector<int>& who) {
@@ -1170,10 +1185,15 @@ inline bool MatchByPlace(const std::vector<V3>& eye, size_t a, const Race& r, st
 /// solved from the lights. Each rider in turn is taken for the nearest light, which fixes the turn; the turn
 /// under which the most lights find a rider, at the least cost, wins. When another turn fits as well and
 /// names any light differently (the middle of a gate row looks the same turned round), every light stays dark.
-inline bool MatchFromHead(const std::vector<V3>& eye, const Race& r, std::vector<int>& who) {
+/// `ahead`: the way our bike faces in the camera's space a few frames ago, when known: a turn far from it is out.
+inline bool MatchFromHead(const std::vector<V3>& eye, const Race& r, std::vector<int>& who, V3 ahead = {0, 0, 0}) {
     const Race::Pos* me = r.pos(r.me);
     if (!me || me->yaw == Race::kNoYaw || eye.empty()) return false;
-    constexpr float kPi = 3.14159265f;
+    constexpr float kPi = 3.14159265f, kNear = 0.6f;   // about 35 degrees: the head may have turned since
+    const bool faced = std::hypot(ahead.x, ahead.z) > 0.2f;
+    const float arc = faced ? 8.0f : 4.0f;   // the way we face known: far riders side by side are told apart by it
+    const float facing = std::atan2(-ahead.z, ahead.x) - kPi / 2;   // the turn that puts the bike's ahead there
+    auto off = [&](float a, float b) { const float d = a - b; return std::fabs(d - 2 * kPi * std::floor(d / (2 * kPi) + 0.5f)); };
     size_t k0 = 0;
     for (size_t k = 1; k < eye.size(); ++k)
         if (Dist(eye[k], V3{}) < Dist(eye[k0], V3{})) k0 = k;
@@ -1190,23 +1210,35 @@ inline bool MatchFromHead(const std::vector<V3>& eye, const Race& r, std::vector
     for (const Race::Pos& p : r.where) {   // the best turn
         if (p.num == me->num) continue;
         const float turn = turnFor(p);
-        const PlaceFit f = FitByPlace(eye, V3{}, true, -std::sin(turn), std::cos(turn), r, *me, w);
+        if (faced && off(turn, facing) > kNear) continue;
+        const PlaceFit f = FitByPlace(eye, V3{}, true, -std::sin(turn), std::cos(turn), r, *me, w, arc);
         if (f.named > top.named || (f.named == top.named && f.named > 0 && f.cost < top.cost)) top = f, topTurn = turn, best = w;
     }
     bool tie = false;
     for (const Race::Pos& p : r.where) {   // another turn as good that names a light differently
         if (p.num == me->num || top.named == 0 || tie) continue;
         const float turn = turnFor(p);
-        float apart = std::fabs(turn - topTurn);
-        apart = std::fabs(apart - 2 * kPi * std::floor(apart / (2 * kPi) + 0.5f));
-        if (apart < 0.35f) continue;
-        const PlaceFit f = FitByPlace(eye, V3{}, true, -std::sin(turn), std::cos(turn), r, *me, w);
+        if (faced ? off(turn, facing) > kNear : off(turn, topTurn) < 0.35f) continue;
+        const PlaceFit f = FitByPlace(eye, V3{}, true, -std::sin(turn), std::cos(turn), r, *me, w, arc);
         tie = f.named == top.named && f.cost <= top.cost + 0.45f && w != best;
     }
     if (top.named == 0) return false;
     if (tie) who.assign(eye.size(), -1);
     else who = best;
     return true;
+}
+
+/// Turns the lights so that `up`, the world's upright as the camera sees it, stands upright: the view's tilt
+/// and lean undone, the way it faces kept. Distances stay as they are.
+inline void Level(std::vector<V3>& eye, V3 up) {
+    const float n = std::sqrt(up.x * up.x + up.y * up.y + up.z * up.z);
+    if (n < 0.5f || up.y < 0.1f * n) return;   // no upright known, or a view straight down
+    const float x = up.x / n, y = up.y / n, z = up.z / n;
+    for (V3& e : eye) {   // about the axis (-z, 0, x), level on screen, which takes up to (0, 1, 0)
+        const V3 q{-x * e.y, x * e.x + z * e.z, -z * e.y};
+        const float k = 1.0f / (1.0f + y);
+        e = V3{e.x + q.x - k * x * q.y, e.y + q.y + k * (x * q.x + z * q.z), e.z + q.z - k * z * q.y};
+    }
 }
 
 /// Which rider each light drawn this frame is on. `eye[k]` is where draw k put the light part, in
@@ -1221,8 +1253,19 @@ inline bool MatchFromHead(const std::vector<V3>& eye, const Race& r, std::vector
 /// A light no rider matches, or several do, gets -1.
 /// `onboard`: our own band was seen under 1 m from the camera a moment ago, so the camera is the
 /// onboard one (a chase camera never comes that close to our fork).
-inline void MatchLights(const std::vector<V3>& eye, const Race& r, std::vector<int>& who, float nearMax = 7.0f, bool onboard = false) {
-    who.assign(eye.size(), -1);   // into the caller's vector, and scratch kept: no allocation per frame
+/// The view, from the camera's own matrix: the world's upright and the way our bike faces, both in the camera's
+/// space. As it stands, a level view and no word on the way we face.
+struct View { V3 up{0, 1, 0}, ahead{0, 0, 0}; };
+/// `view.up`: which way a light lies is compared in the level: with the
+/// view tilted down and the head turned, a rider ahead is otherwise seen up to 30 degrees off.
+inline void MatchLights(const std::vector<V3>& seen, const Race& r, std::vector<int>& who, float nearMax = 7.0f, bool onboard = false, View view = {}) {
+    static std::vector<V3> eye;   // scratch kept, and into the caller's vector: no allocation per frame
+    eye = seen;
+    Level(eye, view.up);
+    static std::vector<V3> face;
+    face.assign(1, view.ahead);
+    Level(face, view.up);
+    who.assign(eye.size(), -1);
     if (eye.empty()) return;
     size_t a = 0;
     for (size_t k = 1; k < eye.size(); ++k)
@@ -1233,8 +1276,13 @@ inline void MatchLights(const std::vector<V3>& eye, const Race& r, std::vector<i
     // or aside; from a chase or follow camera it is over 2 m. A nearest light 1 to 2 m out, or any light
     // past 1 m while we ride onboard, is another rider's: the one rider that far from us.
     const float first = Dist(eye[a], V3{});
-    if (me && first >= 1.0f && (first < 2.0f || onboard)) {
-        if (MatchFromHead(eye, r, who)) {   // where each light is, our band out of the picture
+    // Our band hangs 0.37 m ahead of the camera and 0.43 under it: a light under 1 m away but not there is on
+    // a bike touching ours.
+    const V3 h = face[0];
+    const float hl = std::hypot(h.x, h.z);
+    const bool touching = me && onboard && first < 1.0f && hl > 0.2f && Dist(eye[a], V3{0.37f * h.x / hl, -0.43f, 0.37f * h.z / hl}) > 0.45f;
+    if (me && (touching || first >= 1.0f) && (first < 2.0f || onboard)) {
+        if (MatchFromHead(eye, r, who, face[0])) {   // where each light is, our band out of the picture
             for (size_t k = 0; k < eye.size(); ++k)
                 if (who[k] == r.me) who[k] = -1;
             return;
@@ -1290,9 +1338,9 @@ inline void MatchLights(const std::vector<V3>& eye, const Race& r, std::vector<i
     if (bestRider < 0 || ties) { who.assign(eye.size(), -1); return; }
     who = bestWho;
 }
-inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false) {
+inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false, View view = {}) {
     std::vector<int> who;
-    MatchLights(eye, r, who, nearMax, onboard);
+    MatchLights(eye, r, who, nearMax, onboard, view);
     return who;
 }
 
@@ -1314,6 +1362,21 @@ struct Onboard {
         return dyncam::EyeToBike(mv, bike) < dyncam::kFirstPersonM;
     }
 };
+
+/// The view out of the world's modelview `mv` (Onboard::EyeOnBike said yes to it), for the matcher: our bike at
+/// `me`, facing `yaw`. `flipX`, `flipZ`: the projection mirrors that axis, so the matcher's space does too.
+inline View ViewOf(const float* mv, V3 me, float yaw, bool flipX, bool flipZ) {
+    const float sx = flipX ? -1.0f : 1.0f, sz = flipZ ? -1.0f : 1.0f;
+    View v;
+    v.up = {sx * mv[4], mv[5], sz * mv[6]};
+    if (yaw == Race::kNoYaw) return v;
+    // the game's GL world is the telemetry's, or that with z mirrored (dyncam::EyeToBike): the one with the eye at our bike
+    const float z = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]);
+    const float m = std::fabs(z + me.z) < std::fabs(z - me.z) ? -1.0f : 1.0f;
+    const float h = yaw * 3.14159265f / 180.0f, x = std::sin(h), n = m * std::cos(h);
+    v.ahead = {sx * (mv[0] * x + mv[8] * n), mv[1] * x + mv[9] * n, sz * (mv[2] * x + mv[10] * n)};
+    return v;
+}
 
 /// Which channels another writer is feeding through the game integration's display block, from each
 /// channel's seqlock count: a channel whose count moved in the last `kHoldMs` is live. Counts seen

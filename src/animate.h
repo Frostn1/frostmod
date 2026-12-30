@@ -1297,6 +1297,15 @@ inline void Level(std::vector<V3>& eye, V3 up) {
 /// The view, from the camera's own matrix: the world's upright and the way our bike faces, both in the camera's
 /// space. As it stands, a level view and no word on the way we face.
 struct View { V3 up{0, 1, 0}, ahead{0, 0, 0}; };
+/// The view to match this frame's lights with, `ageMs` after it was read; `now`: read in this very frame. Only then
+/// does the way we face count: a look back turns the camera round from one frame to the next, and with the facing
+/// from before it our own light, close by a leader, was taken for the leader's.
+inline View ViewFor(const View& read, bool now, uint64_t ageMs) {
+    View v;
+    if (ageMs < 1000) v.up = read.up;   // the tilt hardly changes in between
+    if (now) v.ahead = read.ahead;
+    return v;
+}
 /// `view.up`: which way a light lies is compared in the level: with the
 /// view tilted down and the head turned, a rider ahead is otherwise seen up to 30 degrees off.
 inline void MatchLights(const std::vector<V3>& seen, const Race& r, std::vector<int>& who, float nearMax = 7.0f, bool onboard = false, View view = {}) {

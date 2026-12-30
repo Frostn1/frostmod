@@ -1359,18 +1359,20 @@ struct Sight { int ch; animate::V3 eye; bool lit; int num; int area; };   // are
 std::vector<Sight> g_sights, g_lastSights;   // this frame's leader lights as drawn; last frame's, judged
 bool g_leaderGate = false;                    // the draws are hooked: lights are switched bike by bike
 // The onboard camera seen from the camera itself (animate::Onboard): while asked for, each draw's modelview
-// until one has its eye at our head. Asked for one frame in 8: a glGet per draw.
+// until one has its eye at our head. A glGet per draw until it is found.
 bool g_eyeWant = false, g_eyeOnBike = false;
+int g_eyeDraw = 0, g_eyeFrom = 0;   // this frame's draws so far while asked for; where the last frame found it
 animate::V3 g_eyeBike;
 float g_eyeYaw = animate::Race::kNoYaw;
 animate::View g_eyeView;   // the view's upright and the way we face in it, from the same matrix
 void LookForEye() {
+    if (++g_eyeDraw < g_eyeFrom) return;   // the draws before the world's: no glGet for those
     float mv[16], pr[16];
     glGetFloatv(GL_MODELVIEW_MATRIX, mv);
     if (!animate::Onboard::EyeOnBike(mv, g_eyeBike)) return;
     glGetFloatv(GL_PROJECTION_MATRIX, pr);
     if (!dyncam::WorldProjection(pr, nullptr)) return;   // a shadow map or the sky cube
-    g_eyeOnBike = true, g_eyeWant = false;
+    g_eyeOnBike = true, g_eyeWant = false, g_eyeFrom = g_eyeDraw;
     g_eyeView = animate::ViewOf(mv, g_eyeBike, g_eyeYaw, pr[0] < 0, pr[11] > 0);   // flipped as in LeaderLit
 }
 
@@ -1656,11 +1658,12 @@ void Frame() {
         static animate::Onboard onboard;   // our own band last seen under 1 m, or the camera at our head
         static uint64_t upAt = 0;
         if (g_eyeOnBike) onboard.seen(now), upAt = now;
-        animate::View view;
-        if (upAt && now - upAt < 1000) view.up = g_eyeView.up;        // the tilt hardly changes in between, head turned or not
-        if (upAt && now - upAt < 150) view.ahead = g_eyeView.ahead;   // the head turns faster
+        const animate::View view = animate::ViewFor(g_eyeView, g_eyeOnBike, upAt ? now - upAt : ~0ull);
+        const int eyeDraw = g_eyeOnBike ? g_eyeDraw : 0;
+        if (g_eyeWant) g_eyeFrom = 0;   // asked for and not found: from the first draw next time
         static unsigned eyeFrames = 0;
-        g_eyeOnBike = false, g_eyeWant = onTrack && leaders && ++eyeFrames % 8 == 0;
+        g_eyeOnBike = false, g_eyeDraw = 0;
+        g_eyeWant = onTrack && leaders && (!eye.empty() || ++eyeFrames % 8 == 0);   // every frame with leader lights in it, else one in 8
         // off the track (the pits, spectating) none of the bikes drawn is ours, whatever our entry says
         const int me = race.me;
         if (!onTrack) race.me = -1;
@@ -1687,11 +1690,11 @@ void Frame() {
                 how = g_who.how;
             }
             const animate::Race::Pos* mine = race.pos(race.me);
-            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders, camera %s, tilt %.0f, facing %.0f; lights drawn %zu:%s", race.session, lead, race.me,
+            Log("leader: session %d, P1 #%d, me #%d (%s, heading %.0f from %s, telemetry %.0f) of %zu riders, camera %s, tilt %.0f, facing %.0f (draw %d); lights drawn %zu:%s", race.session, lead, race.me,
                 how == animate::WhoAmI::NAME ? "by name" : how == animate::WhoAmI::PLACE ? "by place" : "unsure",
                 mine ? mine->yaw : -1000.0f, ownFilled ? "telemetry" : "positions", teleYaw, race.where.size(), onboard.on(now) ? "onboard" : "not onboard",
                 std::atan2(std::hypot(view.up.x, view.up.z), view.up.y) * 57.29578f,   // of the view, and our bike in it: 0 ahead, 90 to the right
-                view.ahead.x == 0 && view.ahead.z == 0 ? -1000.0f : std::atan2(view.ahead.x, -view.ahead.z) * 57.29578f, g_sights.size(), seen.c_str());
+                view.ahead.x == 0 && view.ahead.z == 0 ? -1000.0f : std::atan2(view.ahead.x, -view.ahead.z) * 57.29578f, eyeDraw, g_sights.size(), seen.c_str());
         }
         g_lastSights.swap(g_sights);
         g_sights.clear();

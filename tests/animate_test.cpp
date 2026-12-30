@@ -754,6 +754,21 @@ int main() {
             const std::vector<int> who = MatchLights({e.own, e.his}, r, 7.0f, true);
             CHECK(who[0] == 7 && who[1] == 41, "the leader %.1f m ahead, the view tilted down as raced: named (%d %d)", 56.6f - e.x, who[0], who[1]);
         }
+        // let go of the look back beside the leader, as raced: the lights are this frame's, the view still the one
+        // looking back. Our own light was named #41, who leads, and lit.
+        {
+            Race r;
+            r.session = 6, r.me = 7, r.order = {41, 7};
+            r.where = {{7, {54.3f, 4.4f, 158.3f}, -1, 90.0f}, {41, {54.0f, 4.4f, 159.4f}, -1, 90.0f}};
+            const std::vector<V3> eye = {{0, -0.21f, -0.53f}, {-1.07f, -0.38f, -0.18f}};
+            const View back{{0, 0.999f, 0.035f}, {0, 0.035f, 0.999f}}, ahead{{0, 0.883f, 0.469f}, {0, 0.469f, -0.883f}};
+            for (const uint64_t age : {uint64_t(6), uint64_t(16), uint64_t(40), uint64_t(130)}) {
+                const std::vector<int> who = MatchLights(eye, r, 7.0f, true, ViewFor(back, false, age));
+                CHECK(who[0] != 41, "the look back let go %d ms ago beside the leader: ours is not the leader's (%d %d)", int(age), who[0], who[1]);
+            }
+            const std::vector<int> who = MatchLights(eye, r, 7.0f, true, ViewFor(ahead, true, 0));
+            CHECK(who[0] == 7 && who[1] == 41, "beside the leader, the view read this frame: named (%d %d)", who[0], who[1]);
+        }
         // the head on its way round to the left, tilted down 28 degrees, as raced: #41 5.2 m and #7 3.1 m ahead
         {
             const View up{{0, 0.883f, 0.469f}, {0, 0, 0}};

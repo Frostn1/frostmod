@@ -1103,7 +1103,7 @@ inline int MatchAround(const std::vector<V3>& eye, size_t a, const Race& r, int 
 /// were named and their summed cost.
 struct PlaceFit { int named = 0; float cost = 0; };
 inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, float fx, float fy, const Race& r, const Race::Pos& me, std::vector<int>& who) {
-    constexpr float kSure = 0.45f, kArc = 4.0f, kPi = 3.14159265f, kHeadToBand = 0.35f;
+    constexpr float kSure = 0.45f, kArc = 4.0f, kPi = 3.14159265f, kHeadToBand = 0.35f, kHeadUp = 0.45f;
     const float rx = fy, ry = -fx;   // the bike's right on screen
     const float h = me.yaw * kPi / 180.0f, sh = std::sin(h), ch = std::cos(h);
     static std::vector<float> px, py, pd;   // each rider's offset on screen; kept: no allocation per frame (static: the render thread only; a DLL locked to a rider has no TLS)
@@ -1115,7 +1115,10 @@ inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, floa
         const V3 d{r.where[j].at.x - me.at.x, r.where[j].at.y - me.at.y, r.where[j].at.z - me.at.z};
         const float fwd = d.x * sh + d.z * ch + (fromHead ? kHeadToBand : 0.0f), right = d.x * ch - d.z * sh;
         px[j] = fwd * fx + right * rx, py[j] = fwd * fy + right * ry;
-        pd[j] = std::sqrt(fwd * fwd + right * right), num[j] = r.where[j].num;
+        // the distance is taken in space, height and all: a view tilted down shortens the depth on screen (36 m for
+        // 40 at 28 degrees), and only the whole distance is the same in the camera's space as in the world
+        const float up = d.y - (fromHead ? kHeadUp : 0.0f);
+        pd[j] = std::sqrt(fwd * fwd + right * right + up * up), num[j] = r.where[j].num;
         taken[j] = r.where[j].num == me.num;
     }
     who.assign(m, -1);
@@ -1125,7 +1128,7 @@ inline PlaceFit FitByPlace(const std::vector<V3>& eye, V3 o, bool fromHead, floa
             if (Dist(eye[k], o) < 0.3f) who[k] = me.num, done[k] = 1;   // our own band (another pass)
     auto cost = [&](size_t k, size_t j) {
         const float dx = eye[k].x - o.x, dy = -(eye[k].z - o.z);
-        const float d = std::sqrt(dx * dx + dy * dy);
+        const float d = Dist(eye[k], o);
         const float turn = std::fabs(std::atan2(dx * py[j] - dy * px[j], dx * px[j] + dy * py[j]));   // angle between the two
         return std::fabs(d - pd[j]) + turn * (std::min)((std::min)(d, pd[j]), kArc);
     };

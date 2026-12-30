@@ -643,9 +643,9 @@ inline void Lights(Image& im, const Spec& s, const Values& v) {
 }
 
 // ---- leader: the race leader's light, an LED band like SMX's on the fork tubes under the plate ----
-// The real ones (SuperMotocross, since 2023) are a green band on each fork tube, lit only on the
-// leader's bike, switched by the timing loops. The canvas is the band, u along it: LEDs every 8
-// pixels, brightest along the middle. Unlit it is dark smoked lens with a trace of its colour.
+// The real ones (SuperMotocross, since 2023) are an LED strip in a clear rubber sleeve tied round each
+// fork tube, lit only on the leader's bike, switched by the timing loops. The canvas is the band, u along
+// it: one even line of light, palest along the middle. Unlit it is dark lens with a trace of its colour.
 
 /// How lit the band is at `x` (0..1 along it) at time `t`: steady, pulse, or chase.
 inline double LeaderLevel(const Spec& s, double t, double x) {
@@ -664,11 +664,10 @@ inline void Leader(Image& im, const Spec& s, const Values& v) {
     const Rgba c = s.accent1, off = Mix(Rgba{16, 16, 18, 255}, c, 0.1);
     for (int x = 0; x < W; ++x) {
         const double lv = v.lit ? LeaderLevel(s, v.t, (x + 0.5) / W) : 0;
-        const bool seam = x % 8 == 7;   // between two LEDs
         for (int y = 0; y < H; ++y) {
-            const double a = (y + 0.5) / H - 0.5, core = std::exp(-(a * a) / (0.18 * 0.18));
-            Rgba p = Mix(off, c, lv * (seam ? 0.55 : 1.0));
-            p = Mix(p, Rgba{255, 255, 255, 255}, lv * core * (seam ? 0.1 : 0.35));   // the diodes burn white-hot at the centre
+            const double a = (y + 0.5) / H - 0.5, core = std::exp(-(a * a) / (0.26 * 0.26));
+            const uint8_t hot = uint8_t(200 * core);   // the middle burns out to a pale shade of the colour, not to cyan
+            const Rgba p = Mix(off, Rgba{(std::max)(c.r, hot), (std::max)(c.g, hot), (std::max)(c.b, hot), 255}, lv);
             uint8_t* q = &im.px[(size_t(y) * W + x) * 4];
             q[0] = p.r, q[1] = p.g, q[2] = p.b, q[3] = 255;
         }

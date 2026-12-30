@@ -104,16 +104,15 @@ units = mph
 
 ## Leader lights
 
-Real SuperMotocross bikes carry a green LED band on each fork tube, just under the front number plate,
-and only the race leader's is lit: the timing loops switch it as the lead changes. `show = leader` is
+Real SuperMotocross bikes carry a green LED strip in a clear rubber sleeve, tied round each fork tube right
+under the lower triple clamp, and only the race leader's is lit: the timing loops switch it as the lead changes. `show = leader` is
 the same light for a model.
 
 1. **The part.** Model it as one thin ring round each fork leg, its own faces on the steer part (so it
-   turns with the fork): about 16 mm tall, 2 to 3 mm off the tube, square to it, right above the lower
-   triple clamp. The glow has the shape of the part: a thin ring glows as a ring, a tall sleeve as a ball.
-   Give it a texture of its own, painted like a blank LED band: that is how it looks when it is dark, and
-   how riders without Animate see it. UV v across the ring, and keep u inside one LED (8 px) of the
-   picture for one smooth band, or run it round the ring to see the LEDs. Put it in
+   turns with the fork): about 14 mm tall, 3 mm thick, snug on the tube and square to it, right under the
+   lower triple clamp. Zip tie and wire go on a texture of their own, so they stay unlit. The glow has the shape of the part: a thin ring glows as a ring, a tall sleeve as a ball.
+   Give it a texture of its own, painted like an LED strip that is off: that is how it looks when it is dark, and
+   how riders without Animate see it. UV v across the ring, u round it. Put it in
    every level of detail (`steer`, `steerb`, `steerc`): a leader is mostly seen from 10 to 30 m away,
    where the game draws the lower levels.
 2. **The screen.** In the game, `Home` > **Make a screen**, click the band, choose **the leader light**,

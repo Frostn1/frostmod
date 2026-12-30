@@ -463,7 +463,7 @@ int main() {
         v.lit = false;
         Draw(off, c.spec[5], v);
         const uint8_t* mid = &on.px[(size_t(32) * 256 + 4) * 4];
-        CHECK(mid[1] > 200 && mid[0] < 140 && mid[2] < 160, "lit: green, as SMX's (%d %d %d)", mid[0], mid[1], mid[2]);
+        CHECK(mid[1] > 200 && mid[0] < 215 && mid[2] < 215 && mid[1] > mid[0] + 40, "lit: green, as SMX's (%d %d %d)", mid[0], mid[1], mid[2]);
         CHECK(Mean(on, 0, 64) > 3 * Mean(off, 0, 64), "unlit is dark lens (%.0f vs %.0f)", Mean(on, 0, 64), Mean(off, 0, 64));
         const uint8_t* dark = &off.px[(size_t(32) * 256 + 4) * 4];
         CHECK(dark[1] > dark[0] && dark[1] < 60, "unlit keeps a trace of its colour (%d %d %d)", dark[0], dark[1], dark[2]);

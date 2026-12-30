@@ -108,12 +108,12 @@ Real SuperMotocross bikes carry a green LED band on each fork tube, just under t
 and only the race leader's is lit: the timing loops switch it as the lead changes. `show = leader` is
 the same light for a model.
 
-1. **The part.** Model it as thin LED strips along the fork legs, their own faces on the steer part (so they
-   turn with the fork), about 14 mm wide and gently domed. The glow has the shape of the part: a strip
-   glows as a line, a sleeve round the leg glows as a ball. A strip on the front, the outside and the rear
-   of each leg shows one line from every side. Give it a texture of its own, painted to look like the fork
-   round it: that is how it looks when it is dark, and how riders without Animate see it. UV every strip
-   over the whole picture, u along it. Put it in
+1. **The part.** Model it as one thin ring round each fork leg, its own faces on the steer part (so it
+   turns with the fork): about 16 mm tall, 2 to 3 mm off the tube, square to it, right above the lower
+   triple clamp. The glow has the shape of the part: a thin ring glows as a ring, a tall sleeve as a ball.
+   Give it a texture of its own, painted like a blank LED band: that is how it looks when it is dark, and
+   how riders without Animate see it. UV v across the ring, and keep u inside one LED (8 px) of the
+   picture for one smooth band, or run it round the ring to see the LEDs. Put it in
    every level of detail (`steer`, `steerb`, `steerc`): a leader is mostly seen from 10 to 30 m away,
    where the game draws the lower levels.
 2. **The screen.** In the game, `Home` > **Make a screen**, click the band, choose **the leader light**,
@@ -128,7 +128,7 @@ the same light for a model.
 
    `pattern` (`steady`, `pulse`, `chase`), `accent1` (`00FF40`, SMX green) and `when` work here too.
    A band taller than 64 px of texture takes its size in `canvas` (for example `canvas = 256x128`).
-   With `glow = on` a leader light gets a soft light round it in its own shape, 2 to 3 cm wide, out to 30 m.
+   With `glow = on` a leader light gets a soft light round it in its own shape, 1 to 1.5 cm wide, out to 30 m.
 3. **In a race** (race 1 and race 2), the band lights on the bike in P1 and shows its own texture on
    every other bike, whoever's bike it is: yours when you lead, the rider ahead when they do. It is off in
    practice, qualifying and testing, where nobody leads. `when = always` lights it on every bike, which is

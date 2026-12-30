@@ -721,13 +721,13 @@ int main() {
         const std::vector<int> who = MatchLights(eye, r);
         CHECK(who[0] != 3 && who[1] != 1, "the nearest light is not taken for ours (%d %d)", who[0], who[1]);
     }
-    // The glow stays a line: round a 170 x 14 mm strip it is over twice as long as wide at any distance
-    // (the first one was as wide as it was tall: a ball), it fades outwards and grows without a jump.
+    // The glow stays a ring: round a ring 63 mm across and 16 mm tall it is about twice as wide as tall at any
+    // distance (the first one was as wide as it was tall: a ball), it fades outwards and grows without a jump.
     {
         float last = GlowOfLeader(0.1f).shell[3];
         for (float d = 0.2f; d < 40.0f; d += 0.1f) {
             const LeaderGlow g = GlowOfLeader(d);
-            CHECK((0.170f + 2 * g.shell[3]) > 2.2f * (0.014f + 2 * g.shell[3]), "at %.1f m the glow is a line, not a ball (%.3f m out)", d, g.shell[3]);
+            CHECK((0.063f + 2 * g.shell[3]) > 1.9f * (0.016f + 2 * g.shell[3]), "at %.1f m the glow is a ring, not a ball (%.3f m out)", d, g.shell[3]);
             for (int r = 1; r < 4; ++r) CHECK(g.shell[r] > g.shell[r - 1] && g.gain[r] < g.gain[r - 1], "at %.1f m shell %d is wider and fainter than the one inside", d, r);
             CHECK(g.shell[3] - last < 0.001f, "at %.1f m the glow grows smoothly", d);
             last = g.shell[3];

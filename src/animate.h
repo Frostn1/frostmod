@@ -921,12 +921,12 @@ inline void DrawPack(Image& im, const Pack& p, const Values& v, double t, int un
 // ---- the race: who leads, and which drawn light is whose ----
 
 /// A leader light's glow `dist` metres from the camera: the part itself, swollen along its normals by `shell`
-/// metres and drawn at `gain`, each shell fading out to its edge. So the glow always has the light's own
-/// shape: a soft line round an LED strip. Past 2.5 m it grows a little, or the line is under a pixel wide.
+/// metres and drawn at `gain`, each shell fading out to its edge. Kept under 1.5 cm, so a thin ring round the
+/// fork leg stays a ring: a wider glow made it a ball. Past 2.5 m it grows a little, or it is under a pixel tall.
 struct LeaderGlow { float shell[4], gain[4]; };
 inline LeaderGlow GlowOfLeader(float dist) {
     const float grow = (std::min)((std::max)(1.0f, dist / 2.5f), 1.6f);
-    return {{0.003f * grow, 0.007f * grow, 0.012f * grow, 0.018f * grow}, {0.9f, 0.6f, 0.4f, 0.25f}};
+    return {{0.002f * grow, 0.004f * grow, 0.0065f * grow, 0.009f * grow}, {0.8f, 0.5f, 0.3f, 0.18f}};
 }
 
 inline bool IsRace(int session) { return session == 6 || session == 7; }   // race 1, race 2 (sessionlog.h)

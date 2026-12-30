@@ -1177,9 +1177,6 @@ bool GlowInit() {
         "    normal = n, view = eye.xyz;\n"
         "    gl_TexCoord[0] = gl_MultiTexCoord0;\n"
         "}\n";
-    // soft > 1 is a leader light's strip: its fade is measured across the strip (u runs along it), or a strip
-    // seen from steeply above, as on your own bike, would lose its glow. It ends short of the strip's ends: end-on,
-    // their round caps showed as a ball.
     // squared and times the saturation: the dark background and grey or white paint stay unlit,
     // only the coloured light glows
     const char* fs =
@@ -1189,16 +1186,7 @@ bool GlowInit() {
         "void main() {\n"
         "    if (tint > 0.0) { gl_FragColor = vec4(0.13, 0.78, 1.0, tint); return; }\n"
         "    vec3 c = texture2D(tex, gl_TexCoord[0].st, lod).rgb;\n"
-        "    vec3 to = normalize(view);\n"
-        "    if (soft > 1.0) {\n"
-        "        vec2 uv = gl_TexCoord[0].st;\n"
-        "        vec3 along = dFdx(view) * dFdy(uv).t - dFdy(view) * dFdx(uv).t;\n"
-        "        along /= max(length(along), 1e-9);\n"
-        "        to -= along * dot(to, along);\n"
-        "        to /= max(length(to), 1e-3);\n"
-        "    }\n"
-        "    float rim = shell > 0.0 ? pow(abs(dot(normalize(normal), to)), soft) : 1.0;\n"
-        "    if (soft > 1.0) rim *= smoothstep(0.04, 0.12, min(gl_TexCoord[0].s, 1.0 - gl_TexCoord[0].s));\n"
+        "    float rim = shell > 0.0 ? pow(abs(dot(normalize(normal), normalize(view))), soft) : 1.0;\n"
         "    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n"
         "    gl_FragColor = vec4(c * c * s * gain * rim, 1.0);\n"
         "}\n";

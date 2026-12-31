@@ -771,6 +771,29 @@ int main() {
             CHECK(!CloseNamedOther(eye, who, 7), "named right: nothing to say");
             CHECK(who[0] == 7 && who[1] == 41, "beside the leader, the view read this frame: named (%d %d)", who[0], who[1]);
         }
+        // the same with us in the lead, 0.54 m beside #7, by a camera that leaves our own bike out, as raced: #7's
+        // light was named ours and lit for a frame
+        {
+            struct Sight { V3 eye; int num; };
+            Race r;
+            r.session = 6, r.me = 41, r.order = {41, 7};
+            r.where = {{41, {90.0f, 4.4f, 159.1f}, -1, 90.0f}, {7, {90.1f, 4.4f, 158.6f}, -1, 90.0f}};
+            const V3 own{0, -0.21f, -0.53f}, his{0.54f, -0.15f, -0.59f};
+            const View ahead{{0, 0.883f, 0.469f}, {0, 0.469f, -0.883f}};
+            for (const uint64_t age : {uint64_t(6), uint64_t(130), uint64_t(900)}) {
+                std::vector<int> who = MatchLights({his}, r, 7.0f, true, ViewFor(ahead, false, age));
+                CHECK(who[0] == -1, "leading, the look back let go %d ms ago, only #7's light drawn: nobody's (%d)", int(age), who[0]);
+                KeepNames({his}, std::vector<Sight>{{{0.2f, -0.3f, 0.6f}, 41}}, who);
+                CHECK(who[0] == -1, "no light was there a frame ago: still nobody's (%d)", who[0]);
+                who = MatchLights({own, his}, r, 7.0f, true, ViewFor(ahead, false, age));
+                KeepNames({own, his}, std::vector<Sight>{{own, 41}, {his, 7}}, who);
+                CHECK(who[0] == 41 && who[1] == 7, "the view lost for a frame, the lights where they were: named as before (%d %d)", who[0], who[1]);
+            }
+            std::vector<int> who = MatchLights({his}, r, 7.0f, true, ViewFor(ahead, true, 0));
+            CHECK(who[0] == 7, "the view read this frame: #7's (%d)", who[0]);
+            who = MatchLights({own}, r, 7.0f, true, ViewFor(View{}, false, 6));
+            CHECK(who[0] == 41, "the way we face never known: our own light by its distance (%d)", who[0]);
+        }
         // the head on its way round to the left, tilted down 28 degrees, as raced: #41 5.2 m and #7 3.1 m ahead
         {
             const View up{{0, 0.883f, 0.469f}, {0, 0, 0}};

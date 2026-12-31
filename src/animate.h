@@ -1296,7 +1296,8 @@ inline void Level(std::vector<V3>& eye, V3 up) {
 /// onboard one (a chase camera never comes that close to our fork).
 /// The view, from the camera's own matrix: the world's upright and the way our bike faces, both in the camera's
 /// space. As it stands, a level view and no word on the way we face.
-struct View { V3 up{0, 1, 0}, ahead{0, 0, 0}; };
+/// `lost`: the way we face was known a moment ago and isn't in this frame.
+struct View { V3 up{0, 1, 0}, ahead{0, 0, 0}; bool lost = false; };
 /// The view to match this frame's lights with, `ageMs` after it was read; `now`: read in this very frame. Only then
 /// does the way we face count: a look back turns the camera round from one frame to the next, and with the facing
 /// from before it our own light, close by a leader, was taken for the leader's.
@@ -1304,6 +1305,7 @@ inline View ViewFor(const View& read, bool now, uint64_t ageMs) {
     View v;
     if (ageMs < 1000) v.up = read.up;   // the tilt hardly changes in between
     if (now) v.ahead = read.ahead;
+    else v.lost = ageMs < 1000 && (read.ahead.x != 0 || read.ahead.z != 0);
     return v;
 }
 /// `view.up`: which way a light lies is compared in the level: with the
@@ -1326,6 +1328,7 @@ inline void MatchLights(const std::vector<V3>& seen, const Race& r, std::vector<
     // or aside; from a chase or follow camera it is over 2 m. A nearest light 1 to 2 m out, or any light
     // past 1 m while we ride onboard, is another rider's: the one rider that far from us.
     const float first = Dist(eye[a], V3{});
+    if (me && onboard && first < 1.0f && view.lost) return;   // ours, or one on a bike touching ours: only the way we face tells
     // Our band hangs 0.37 m ahead of the camera and 0.43 under it: a light under 1 m away but not there is on
     // a bike touching ours.
     const V3 h = face[0];
@@ -1395,6 +1398,12 @@ inline bool CloseNamedOther(const std::vector<V3>& eye, const std::vector<int>& 
     return false;
 }
 
+/// A light MatchLights couldn't name while the view was lost, drawn where one was a frame ago: the same light.
+template <class Sights> void KeepNames(const std::vector<V3>& eye, const Sights& last, std::vector<int>& who) {
+    for (size_t k = 0; k < eye.size(); ++k)
+        for (const auto& s : last)
+            if (who[k] < 0 && Dist(s.eye, eye[k]) < 0.1f) who[k] = s.num;
+}
 inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false, View view = {}) {
     std::vector<int> who;
     MatchLights(eye, r, who, nearMax, onboard, view);

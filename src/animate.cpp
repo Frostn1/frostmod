@@ -1662,6 +1662,8 @@ void Frame() {
         if (!onTrack) race.me = -1;
         animate::MatchLights(eye, race, who, 7.0f, onboard.on(now), view);
         if (view.lost) animate::KeepNames(eye, g_lastSights, who);
+        static animate::OwnLight own;
+        own.keep(eye, who, race.me, view);
         race.me = me;
         for (size_t j = 0; j < eye.size(); ++j)
             if (race.me >= 0 && who[j] == race.me && animate::Dist(eye[j], animate::V3{}) < 1.0f) onboard.seen(now);

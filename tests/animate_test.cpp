@@ -780,7 +780,7 @@ int main() {
             r.where = {{41, {90.0f, 4.4f, 159.1f}, -1, 90.0f}, {7, {90.1f, 4.4f, 158.6f}, -1, 90.0f}};
             const V3 own{0, -0.21f, -0.53f}, his{0.54f, -0.15f, -0.59f};
             const View ahead{{0, 0.883f, 0.469f}, {0, 0.469f, -0.883f}};
-            for (const uint64_t age : {uint64_t(6), uint64_t(130), uint64_t(900)}) {
+            for (const uint64_t age : {uint64_t(6), uint64_t(130), uint64_t(900), uint64_t(2500)}) {
                 std::vector<int> who = MatchLights({his}, r, 7.0f, true, ViewFor(ahead, false, age));
                 CHECK(who[0] == -1, "leading, the look back let go %d ms ago, only #7's light drawn: nobody's (%d)", int(age), who[0]);
                 KeepNames({his}, std::vector<Sight>{{{0.2f, -0.3f, 0.6f}, 41}}, who);
@@ -793,6 +793,35 @@ int main() {
             CHECK(who[0] == 7, "the view read this frame: #7's (%d)", who[0]);
             who = MatchLights({own}, r, 7.0f, true, ViewFor(View{}, false, 6));
             CHECK(who[0] == 41, "the way we face never known: our own light by its distance (%d)", who[0]);
+        }
+        // our bike loops within a second, 0.3 to 1.5 m past the leader's: our own light swings up past our eyes and
+        // was taken for the leader's, as raced
+        for (const float side : {-1.5f, -1.0f, -0.6f, -0.3f, 0.3f, 0.6f, 1.0f, 1.5f}) {
+            const View ahead{{0, 1, 0}, {0, 0, -1}};
+            OwnLight own;
+            Race r;
+            r.session = 6, r.me = 41, r.order = {7, 41};
+            int wrong = 0;
+            for (int i = 0; i < 180; ++i) {
+                const float a = i * 0.5f / 57.29578f, z = -1.5f + i * 0.017f;
+                r.where = {{41, {0, 0, z}, -1, 0.0f}, {7, {side, 0, 0}, -1, 0.0f}};
+                const V3 ours{0, -0.45f * std::cos(a) + 0.35f * std::sin(a), -0.35f * std::cos(a) - 0.45f * std::sin(a)}, his{side, -0.45f, z - 0.35f};
+                const View view = ViewFor(ahead, i % 50 < 44, 30);
+                std::vector<int> who = MatchLights({ours, his}, r, 7.0f, true, view);
+                own.keep({ours, his}, who, 41, view);
+                wrong += who[0] != 41 || who[1] == 41;
+            }
+            CHECK(wrong == 0, "a fall %.1f m beside the leader: our light is ours, his isn't, all the way (%d frames wrong)", side, wrong);
+        }
+        // our own bike not drawn: a light named ours while the way we face isn't known loses the name once it is
+        {
+            OwnLight own;
+            std::vector<int> who = {41};
+            const V3 his{0.54f, -0.15f, -0.59f};
+            own.keep({his}, who, 41, View{});
+            who = {7};
+            own.keep({his}, who, 41, View{{0, 1, 0}, {0, 0, -1}});
+            CHECK(who[0] == 7, "the leader's light doesn't keep our name (%d)", who[0]);
         }
         // the head on its way round to the left, tilted down 28 degrees, as raced: #41 5.2 m and #7 3.1 m ahead
         {

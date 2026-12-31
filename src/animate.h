@@ -1305,7 +1305,7 @@ inline View ViewFor(const View& read, bool now, uint64_t ageMs) {
     View v;
     if (ageMs < 1000) v.up = read.up;   // the tilt hardly changes in between
     if (now) v.ahead = read.ahead;
-    else v.lost = ageMs < 1000 && (read.ahead.x != 0 || read.ahead.z != 0);
+    else v.lost = ageMs < 10000 && (read.ahead.x != 0 || read.ahead.z != 0);
     return v;
 }
 /// `view.up`: which way a light lies is compared in the level: with the
@@ -1404,6 +1404,25 @@ template <class Sights> void KeepNames(const std::vector<V3>& eye, const Sights&
         for (const auto& s : last)
             if (who[k] < 0 && Dist(s.eye, eye[k]) < 0.1f) who[k] = s.num;
 }
+/// Our own light, once seen in its place with the way we face known, stays ours from frame to frame while it is under
+/// 1 m away: in a fall it swings out of its place and would pass for one on the bike beside us.
+struct OwnLight {
+    V3 at;
+    bool held = false;
+    void keep(const std::vector<V3>& eye, std::vector<int>& who, int me, const View& view) {
+        const bool was = held && me >= 0, faced = view.ahead.x != 0 || view.ahead.z != 0;
+        const V3 from = at;
+        held = false;
+        for (size_t k = 0; k < eye.size(); ++k) {
+            if (Dist(eye[k], V3{}) >= 1.0f) continue;
+            if (was && Dist(eye[k], from) < 0.1f) who[k] = me;
+            else if (was || !faced || me < 0 || who[k] != me) continue;
+            held = true, at = eye[k];
+        }
+        for (size_t k = 0; was && held && k < eye.size(); ++k)
+            if (who[k] == me && Dist(eye[k], at) >= 0.3f) who[k] = -1;   // the other bike's, where ours used to be
+    }
+};
 inline std::vector<int> MatchLights(const std::vector<V3>& eye, const Race& r, float nearMax = 7.0f, bool onboard = false, View view = {}) {
     std::vector<int> who;
     MatchLights(eye, r, who, nearMax, onboard, view);

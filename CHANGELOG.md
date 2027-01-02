@@ -57,7 +57,7 @@ FrostServer on any stock dedicated server.
   block (`+0x142750`, `+0x25619F`, `+0x257EF6`, `MSVCR90.dll+0x1E359`). The game's malloc and realloc
   now wait 50 ms and ask again, up to ten times. With a full page file of a fixed size the game still
   closes. `memguard=0` turns it off.
-- **FrostMod Fixes runs.** `frostmod_fixes.dlo` gave the game its own name where the game wants its own
+- **0.66.6: FrostMod Fixes runs.** `frostmod_fixes.dlo` gave the game its own name where the game wants its own
   id, so the game dropped it at every start since the first version, with no message and no log. It now
   gives `mxbikes`. It also stays off beside `gi.dlo`, as it does beside `frostmod.dlo`, and its log can
   be opened while the game runs.

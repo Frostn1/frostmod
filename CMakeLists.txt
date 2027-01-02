@@ -390,6 +390,12 @@ add_executable(session_test tests/session_test.cpp)
 add_test(NAME session COMMAND session_test)
 add_executable(standalone_test tests/standalone_test.cpp)
 add_test(NAME standalone COMMAND standalone_test)
+# --- beside VMX-Lock: when the first change to the game may be made (src/waitturn.h) ---
+add_executable(waitturn_test tests/waitturn_test.cpp)
+add_test(NAME waitturn COMMAND waitturn_test)
+if(WIN32)
+    target_link_libraries(waitturn_test PRIVATE user32)
+endif()
 add_executable(sessionlog_test tests/sessionlog_test.cpp)
 add_test(NAME sessionlog COMMAND sessionlog_test)
 

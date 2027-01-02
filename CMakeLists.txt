@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # etc.). Embedding CompanyName/ProductName/FileDescription/FileVersion gives each
 # binary a legitimate identity and removes one packaging red flag. Keep
 # FROSTMOD_VERSION in sync with src/version.h. See docs/antivirus-false-positives.md.
-set(FROSTMOD_VERSION "0.66.5")
+set(FROSTMOD_VERSION "0.66.6")
 string(REPLACE "." ";" _frostmod_ver_parts "${FROSTMOD_VERSION}")
 list(GET _frostmod_ver_parts 0 FROSTMOD_VERSION_MAJOR)
 list(GET _frostmod_ver_parts 1 FROSTMOD_VERSION_MINOR)
@@ -353,6 +353,8 @@ add_test(NAME fixesguard COMMAND fixesguard_test)
 
 if(WIN32 AND FROSTMOD_FIXES)
     add_executable(fixesexports_test tests/fixesexports_test.cpp)
+    # Loads the built plugin as the game does: the three values the game compares, then Startup(),
+    # the log and the stand-down rules, in a folder of its own beside the binary.
     add_dependencies(fixesexports_test frostmod_fixes)
     add_test(NAME fixesexports COMMAND fixesexports_test
              "$<TARGET_FILE_DIR:frostmod_fixes>/frostmod_fixes.dlo")

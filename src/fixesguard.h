@@ -8,6 +8,7 @@ namespace fixesguard {
 enum class StandDownReason {
     None,
     FullPluginFile,
+    GiPluginFile,
     FullPluginMutex,
     FullPluginModule,
 };
@@ -18,12 +19,19 @@ struct StandDownDecision {
     const char* message;
 };
 
+// The files count, not only what is running: this one can start before gi.dlo does (the folder
+// lists it first) and would not see it any other way.
 constexpr StandDownDecision DecideDoubleLoad(bool frostmod_dlo_exists,
+                                              bool gi_dlo_exists,
                                               bool frostmod_mutex_exists,
                                               bool frostmod_module_loaded) {
     if (frostmod_dlo_exists)
         return {false, StandDownReason::FullPluginFile,
                 "full FrostMod is installed (plugins\\frostmod.dlo); it already has every "
+                "guard, so FrostMod Fixes stays off. Remove one of them."};
+    if (gi_dlo_exists)
+        return {false, StandDownReason::GiPluginFile,
+                "Game Integration is installed (plugins\\gi.dlo); it already has every "
                 "guard, so FrostMod Fixes stays off. Remove one of them."};
     if (frostmod_mutex_exists)
         return {false, StandDownReason::FullPluginMutex,
@@ -31,7 +39,7 @@ constexpr StandDownDecision DecideDoubleLoad(bool frostmod_dlo_exists,
                 "guard, so FrostMod Fixes stays off. Remove one of them."};
     if (frostmod_module_loaded)
         return {false, StandDownReason::FullPluginModule,
-                "a frostmod.dll/frostmod.dlo module is loaded; it already has every guard, "
+                "a frostmod.dll, frostmod.dlo or gi.dlo module is loaded; it already has every guard, "
                 "so FrostMod Fixes stays off. Remove one of them."};
     return {true, StandDownReason::None, ""};
 }

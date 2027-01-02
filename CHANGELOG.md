@@ -57,6 +57,10 @@ FrostServer on any stock dedicated server.
   block (`+0x142750`, `+0x25619F`, `+0x257EF6`, `MSVCR90.dll+0x1E359`). The game's malloc and realloc
   now wait 50 ms and ask again, up to ten times. With a full page file of a fixed size the game still
   closes. `memguard=0` turns it off.
+- **0.66.6: FrostMod Fixes runs.** `frostmod_fixes.dlo` gave the game its own name where the game wants its own
+  id, so the game dropped it at every start since the first version, with no message and no log. It now
+  gives `mxbikes`. It also stays off beside `gi.dlo`, as it does beside `frostmod.dlo`, and its log can
+  be opened while the game runs.
 - **0.66.1: the F8 menu has its text in the main menu again.** The game leaves a GL error pending there, which made the font build fail on most starts, so the menu showed empty boxes for the whole session.
 - **My Bike Swap 1.0.5: a swap casts its own shadow again.** Since 1.0.3 (first shipped in 1.0.4) a
   swap that ships its shadow mesh under its own name (`<name>_s.edf`, `<name>_as.edf`) cast the stock

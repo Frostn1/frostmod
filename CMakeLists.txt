@@ -458,6 +458,8 @@ add_test(NAME changefree COMMAND changefree_test)
 # Starting a reload under a bike chooser crashed a player's game three times.
 add_executable(refreshgate_test tests/refreshgate_test.cpp)
 add_test(NAME refreshgate COMMAND refreshgate_test)
+add_executable(lookrefresh_test tests/lookrefresh_test.cpp)
+add_test(NAME lookrefresh COMMAND lookrefresh_test)
 
 # --- the menu key (src/hotkey.h) ------------------------------------------------
 # menukey= in frostmod_radar.cfg: the names read and written, and which keys may open the

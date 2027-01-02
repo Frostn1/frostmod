@@ -65,6 +65,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "sessionlog.h"
 #include "gamefeed.h"  // the Game SDK feed MXB App reads (raw plugin payloads)
 #include "changefree.h" // bike change: free the old own-vehicle record
+#include "lookrefresh.h" // a changed outfit: the game's own profile reader, and when it may run
 #include "refreshgate.h" // content refresh kinds, and the pages a refresh waits out
 #include "racefilter.h" // race mode: which tracks/bikes the mods scan shows
 #include <io.h>         // _finddata64i32_t (the race filter's find hooks)
@@ -2432,6 +2433,11 @@ static bool g_reloadPaintsOnly = false;
 // A full reload asked for while a paint refresh runs. It is not dropped: it starts as soon
 // as the paint refresh finishes, since only the full reload picks up new tracks and bikes.
 static bool g_fullReloadQueued = false;
+// MXB App's refresh_look: the rider's outfit changed in profile.ini (LOOK REFRESH, below).
+static lookrefresh::Pending g_look;
+static bool g_lookNeedsRestart = false;   // one was asked for that this build can't load live
+// A model was swapped since the last finished reload: its line is the one that stays on screen.
+static bool g_modelSwapped = false;
 static const char* g_refreshWhat = "paint refresh";   // label of the partial refresh running
 // Set by a paint refresh: re-apply every remote rider's installed paints, not only the ones
 // that were missing. A rider who rejoined was re-added by the game's reuse path, which does
@@ -2521,7 +2527,12 @@ void AdvanceReload() {
         ApplyArrivedPaints();
         CheckArrivedGear();
         frostmod::crash::Note("content reload finished");
-        SetStatus("reloaded - new mods listed", 4000);
+        // With an outfit still to load, its own line follows (TickLookRefresh) and ends both.
+        if (!g_look.on) {
+            const auto look = g_lookNeedsRestart ? lookrefresh::Look::NeedsRestart : lookrefresh::Look::None;
+            SetStatus(lookrefresh::DoneText(look, g_modelSwapped), lookrefresh::DoneMs(look, g_modelSwapped));
+            g_modelSwapped = g_lookNeedsRestart = false;
+        }
     }
 }
 
@@ -2796,6 +2807,83 @@ static void DrainPendingRefresh() {
     g_refreshPending = frostmod::RefreshKind::None;
     Log("[reload] the content page closed - running the %s refresh that waited", frostmod::RefreshKindName(k));
     StartRefresh(k);
+}
+
+// ===========================================================================
+// LOOK REFRESH (the refresh_look verb; the why and the rules are in lookrefresh.h)
+// ===========================================================================
+// The game's profile reader in the running build, found once by the strings it owns. 0 = not
+// found on this build: the outfit then shows at the next start, and the status line says so.
+static uintptr_t ProfileReader() {
+    static uintptr_t reader = 0;
+    static bool looked = false;
+    if (looked) return reader;
+    looked = true;
+    const auto* dos = (const IMAGE_DOS_HEADER*)g_base;
+    const auto* nt = (const IMAGE_NT_HEADERS*)(g_base + dos->e_lfanew);
+    const IMAGE_DATA_DIRECTORY& ex = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    lookrefresh::Image im{(const uint8_t*)g_base, {0, 0}, {0, 0}, {ex.VirtualAddress, ex.Size}};
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
+        const lookrefresh::Span span{sec->VirtualAddress, sec->Misc.VirtualSize};
+        if (!strncmp((const char*)sec->Name, ".text", 8)) im.text = span;
+        else if (!strncmp((const char*)sec->Name, ".rdata", 8)) im.rdata = span;
+    }
+    if (im.text.len && im.rdata.len && im.pdata.len) {
+        __try { reader = lookrefresh::FindReader(im); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { reader = 0; }
+    }
+    if (reader) Log("[look] profile reader at RVA 0x%zx", (size_t)reader);
+    else        Log("[look] the profile reader was not found in this build - an outfit needs a restart");
+    if (reader) reader += g_base;
+    return reader;
+}
+
+// The reader takes no argument it uses: MXB App started it as a thread with a null one.
+static bool RunProfileReader(uintptr_t fn) {
+    __try { ((int64_t(__fastcall*)(void*))fn)(nullptr); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static void RequestLookRefresh(const char* swappedBike) {
+    if (swappedBike && *swappedBike) NoteModelNeedsCategorySwitch(swappedBike, "MXB App model swap");
+    if (g_game != &GAME_MXB || !g_contentInit || !ProfileReader()) {
+        Log("[look] not available here - the outfit shows the next time the game starts");
+        g_lookNeedsRestart = true;   // said again when the reload that goes with it is done
+        SetStatus(lookrefresh::kRestartText, 10000);
+        return;
+    }
+    g_look.Ask(GetTickCount64());
+}
+
+// Once per frame on the render thread, after AdvanceReload.
+static void TickLookRefresh() {
+    if (!g_look.on) return;
+    static lookrefresh::Wait said = lookrefresh::Wait::Idle;
+    lookrefresh::Now n{GetTickCount64(),
+                       frostmod::crash::TheContext().inSession.load(std::memory_order_relaxed), false, false};
+    n.reloading = g_reloadActive.load() || g_refreshPending != frostmod::RefreshKind::None;
+    char names[64][24] = {};
+    n.pagesSafe = n.inEvent || n.reloading || !RefreshBlockedBy(names);
+    const lookrefresh::Wait w = g_look.Step(n);
+    if (w != said) {
+        if (w == lookrefresh::Wait::Event) {
+            Log("[look] waits: an event is open");
+            SetStatus("outfit saved - it loads when you leave the track", 6000);
+        } else if (w == lookrefresh::Wait::Page) {
+            Log("[look] waits: a page that holds the content lists is open");
+            SetStatus("outfit loads when you leave this screen", 4000);
+        }
+    }
+    said = w == lookrefresh::Wait::Run ? lookrefresh::Wait::Idle : w;
+    if (w != lookrefresh::Wait::Run) return;
+    frostmod::crash::Note("look refresh");
+    Log("[look] reading profile.ini again through the game's own reader");
+    const bool ok = RunProfileReader(ProfileReader());
+    Log(ok ? "[look] done" : "[look] the reader FAULTED - the outfit shows the next time the game starts");
+    const auto look = ok ? lookrefresh::Look::Loaded : lookrefresh::Look::NeedsRestart;
+    SetStatus(lookrefresh::DoneText(look, g_modelSwapped), lookrefresh::DoneMs(look, g_modelSwapped));
+    g_modelSwapped = false;
 }
 
 void RequestReload()       { RequestRefresh(frostmod::RefreshKind::Full, "reload"); }
@@ -10228,6 +10316,7 @@ void Tick() {
     DrainGameThreadTasks();
     DrainPendingRefresh();   // a refresh that waited out a chooser page, once it has closed
     AdvanceReload();   // run at most one reload step, so a frame presents between steps
+    TickLookRefresh();   // an outfit MXB App applied, once the reload before it is done
 }
 
 // gdi32!SwapBuffers (what MX Bikes calls) presents through opengl32!wglSwapBuffers, so both
@@ -11175,6 +11264,7 @@ void NoteModelNeedsCategorySwitch(const char* bikeId, const char* why) {
         "to load the new model; re-selecting the same bike does NOT re-read it. (Live "
         "re-apply was removed in v0.9.11: it crashed the game.)",
         bike.c_str(), why ? why : "");
+    g_modelSwapped = true;   // said again when the reload that goes with the swap is done
     SetStatus("model swapped - switch bike category away and back", 6000);
 }
 
@@ -11531,6 +11621,12 @@ static void DispatchCommand(const std::string& doc, const std::string& path) {
         frostmod::ParseRiderLooks(encoded, looks, &skipped);
         Log("[cmd] set_rider_looks: %zu riders (%d skipped)", looks.size(), skipped);
         RiderLooksSet(std::move(looks));
+    } else if (verb == "refresh_look") {
+        // MXB App wrote the rider's outfit into profile.ini. bikeId is set when the same apply
+        // swapped that bike's model: one command carries both, because a second one would
+        // overwrite the first in the one command file.
+        Log("[cmd] look refresh requested by MXB App");
+        RequestLookRefresh(bikeId.c_str());
     } else if (verb == "refresh_paints") {
         // MXB App's paint sync has written or removed .pnt files. The paint refresh rebuilds
         // only the paint lists, and its live-paints pass applies whatever riders on track

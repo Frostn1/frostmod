@@ -47,6 +47,13 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **An outfit applied in MXB App shows without a restart again.** Since MXB App 0.18 the game only
+  got its mod lists rebuilt: "reloaded - new mods listed" came up, and the outfit itself showed
+  after the next start. The new `refresh_look` command has the game read the rider's profile again,
+  the way picking the profile in the menu does, right after the reload. In an event it waits until
+  you leave the track. Needs the MXB App version that sends it.
+- **A swapped model says what to do.** "Model swapped - switch bike category away and back" was
+  covered by "new mods listed" a moment later. It is now the line that stays.
 - **0.66.5: a look with no row in the F8 menu no longer stays on.** Video screen, Material shaders and
   Roost and dust have no rows since 0.66.0, but a saved `screen=1`, `shaders=1` or `roost=1` still turned
   them on. After an update from 0.63.3 the video screen covered the handlebars (`CUSTOM 5 / NO SIGNAL`) and

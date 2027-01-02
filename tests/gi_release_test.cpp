@@ -46,6 +46,23 @@ int main() {
     // stands aside for it.
     Check(full.find("mxbfix") == std::string::npos, "frostmod.cpp looks at MXBFix: a crash could be left to it");
 
+    // A saved switch whose F8 row is gone must not load as on: nothing in the game turns it off.
+    const size_t menu = full.find("kMenu[] = {"), menuEnd = full.find("};", menu);
+    const size_t load = full.find("static void LoadOverlaySettings() {"), loadEnd = full.find("[overlay] settings loaded", load);
+    const size_t reread = full.find("static void CamReloadFromFile() {"), rereadEnd = full.find("\n}", reread);
+    Check(menuEnd != std::string::npos && loadEnd != std::string::npos && rereadEnd != std::string::npos, "the menu or the settings moved");
+    if (menuEnd != std::string::npos && loadEnd != std::string::npos && rereadEnd != std::string::npos) {
+        const std::string rows = full.substr(menu, menuEnd - menu);
+        const auto gated = [&](size_t from, size_t to, const std::string& var, const std::string& action) {
+            const bool row = std::regex_search(rows, std::regex("\\n *\\{[^}]*, *" + action + ", *\\d"));
+            return row || full.substr(from, to - from).find(var + " = " + var + " && MenuHas(" + action + ");") != std::string::npos;
+        };
+        Check(gated(load, loadEnd, "g_suCfg.on", "17"), "shaders=1 loads as on with no F8 row");
+        Check(gated(load, loadEnd, "g_scr.on", "19"), "screen=1 loads as on with no F8 row");
+        Check(gated(load, loadEnd, "g_roostCfg.on", "21"), "roost=1 loads as on with no F8 row");
+        Check(gated(reread, rereadEnd, "r.on", "21"), "roost=1 comes on from the file with no F8 row");
+    }
+
     // The release: the zip is built from the signed file, and both uploads carry it.
     const std::string wf = Read(".github/workflows/release-build.yml");
     Check(wf.find("DestinationPath dist/GameIntegration.zip") != std::string::npos, "no step makes GameIntegration.zip");

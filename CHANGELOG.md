@@ -39,7 +39,7 @@ FrostServer on any stock dedicated server.
   from any tab, and Tab or the arrow keys switch tabs. The window fits its text at every
   overlay size, and a click on it no longer reaches the game. It is titled Game Integration.
 - Material shaders, Roost and dust, Video screen and Pet are no longer in the F8 menu: they
-  belong to Spectra and Animate. Their settings and saved values are unchanged.
+  belong to Spectra and Animate.
 - Several servers started from one folder each get their own log, `setupfix-<game port>.log`,
   their own counters, and their own API port: through `dinput8.dll` the API listens on the
   server's own game port unless `port` or `api_bind` sets one, and moves to the next free port
@@ -47,6 +47,11 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **0.66.5: a look with no row in the F8 menu no longer stays on.** Video screen, Material shaders and
+  Roost and dust have no rows since 0.66.0, but a saved `screen=1`, `shaders=1` or `roost=1` still turned
+  them on. After an update from 0.63.3 the video screen covered the handlebars (`CUSTOM 5 / NO SIGNAL`) and
+  nothing in the game could turn it off. Those three keys now do nothing, in `gi.ini` too. Pip is
+  unchanged: MXB App has the switch for it.
 - **Running out of memory for a moment no longer closes the game.** Windows makes its page file bigger
   when it is full, but the request that filled it has failed by then, and MX Bikes uses the missing
   block (`+0x142750`, `+0x25619F`, `+0x257EF6`, `MSVCR90.dll+0x1E359`). The game's malloc and realloc

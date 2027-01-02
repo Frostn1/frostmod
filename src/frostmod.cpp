@@ -4966,6 +4966,7 @@ static void SaveOverlaySettings(bool pipMoved = false) {
     }
     fclose(f);
 }
+static bool MenuHas(int action);
 static void LoadOverlaySettings() {
     char p[MAX_PATH]; OverlaySettingsPath(p, sizeof(p)); if (!p[0]) return;
     FILE* f = nullptr; if (fopen_s(&f, p, "r") || !f) return;
@@ -5062,6 +5063,10 @@ static void LoadOverlaySettings() {
         else if (sscanf_s(line, "servermsgport=%d", &v) == 1 && v > 0 && v < 65536) g_msgPort.store(v);
     }
     fclose(f);
+    // A switch saved by a version that had its F8 row stays off without that row.
+    g_suCfg.on = g_suCfg.on && MenuHas(17);
+    g_scr.on = g_scr.on && MenuHas(19);
+    g_roostCfg.on = g_roostCfg.on && MenuHas(21);
     g_scrOn.store(g_scr.on);
     // Keys this version no longer knows (rejoinfix=, settingsver= from the removed rejoin
     // fix) match nothing above and are skipped; the next save drops them.
@@ -5763,6 +5768,7 @@ static void CamReloadFromFile() {
         roost::ParseCfgLine(line, r);
     }
     fclose(f);
+    r.on = r.on && MenuHas(21);
     if (c != g_camCfg) {
         Log("[cam] settings changed on disk (MXB App): %s", c.on ? "on" : "off");
         g_camCfg = c;
@@ -6003,6 +6009,10 @@ static const MenuItem kMenu[] = {
     // Re-add a row here to expose one again.
 };
 static const int kMenuRows = (int)(sizeof(kMenu) / sizeof(kMenu[0]));
+static bool MenuHas(int action) {
+    for (const MenuItem& m : kMenu) if (m.action == action) return true;
+    return false;
+}
 static int MenuCount() {                 // the rows shown: the dev rows only on request
     int n = 0;
     for (int i = 0; i < kMenuRows; ++i) if (!kMenu[i].dev || g_devMenu) ++n;
@@ -8983,7 +8993,7 @@ static void MdRenderTick() {
 // SHADERS  -  upgraded material shading in the game's own GLSL (opt-in: shaders=1)
 //
 // src/shaderup.h has the what and the why; this is the plumbing. Nothing here runs unless
-// frostmod_radar.cfg says shaders=1, or the rider turns it on from the menu (F8 > S).
+// frostmod_radar.cfg says shaders=1 and the F8 menu has its row.
 //
 // HOW A SOURCE IS SWAPPED. The game resolves glShaderSourceARB, glCompileShaderARB and
 // glLinkProgramARB through wglGetProcAddress once, when it makes its GL context, and builds
@@ -9404,7 +9414,7 @@ static void GradePass() {
 // At load, right after the settings are read: with shaders=1 the hook on wglGetProcAddress goes
 // in before the game makes its context. With shaders=0 nothing is hooked at all.
 static void SuInstall() {
-    if (!g_suCfg.on) { Log("[shaders] off (shaders=1 in %s, or F8 > S, turns it on)", g_standalone ? "gi.ini" : "frostmod_radar.cfg"); return; }
+    if (!g_suCfg.on) { Log("[shaders] off"); return; }
     su::g_want.store(true);
     su::g_live.store(true);
     HMODULE gl = GetModuleHandleA("opengl32.dll");

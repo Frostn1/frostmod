@@ -109,11 +109,13 @@ MXB App or an account. Download `FrostModFixes.zip`, then copy
 All guards are on by default. An optional `frostmod_fixes.cfg` beside the plugin
 can turn individual guards off with `key=0`. The keys are `mapguard`,
 `shockguard`, `bikelistguard`, `wakeguard`, `listboxguard`, `ptr64fix`,
-`riderinfoguard`, `mipmapguard`, `eventcfgguard`, `lookupguard`, `animguard`, `setupguard` and `nanrecover`. The trainer, tyre-fallback,
+`riderinfoguard`, `mipmapguard`, `eventcfgguard`, `lookupguard`, `animguard`, `setupguard`,
+`pathguard`, `replayguard`, `racesortfix`, `soundguard`, `textureguard`, `crashguard`,
+`positionguard`, `textguard`, `memguard` and `nanrecover`. The trainer, tyre-fallback,
 GHS and terrain guards have no off key. `frostmod_fixes.log`, also beside the
 plugin, is rewritten each game start.
 
-Do not install it alongside full FrostMod. If `frostmod.dlo` is in the same
+Do not install it alongside full FrostMod. If `frostmod.dlo` or `gi.dlo` is in the same
 plugins folder, or full FrostMod is already running in the game, FrostMod Fixes
 installs nothing and records the reason in its log. MXB App users already have
 the guards through full FrostMod and do not need this plugin.

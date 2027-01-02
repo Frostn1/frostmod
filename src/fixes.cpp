@@ -11,6 +11,7 @@
 #include "hookutil.h"
 #include "offsets.h"
 #include "version.h"
+#include "waitturn.h"
 
 namespace {
 
@@ -195,6 +196,7 @@ DWORD WINAPI GuardWorker(void*) {
     hookutil::SetUnloadingFlag(&g_unloading);
     hookutil::SetGameContext(base, &GAME_MXB);
 
+    if (!waitturn::WaitForTurn(g_self, g_unloading, [](const char* m) { Log("%s", m); })) return 0;
     const uintptr_t scanner = hookutil::WaitForScanner(30000);
     if (g_unloading.load()) return 0;
     if (!scanner) {
@@ -258,6 +260,7 @@ __declspec(dllexport) int GetModDataVersion() { return GAME_MXB.plugin_data_vers
 __declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion; }
 
 __declspec(dllexport) int Startup(char* save_path) {
+    waitturn::OnStartup();
     bool expected = false;
     if (!g_started.compare_exchange_strong(expected, true)) return 3;
     if (save_path) strncpy_s(g_save_path, save_path, _TRUNCATE);

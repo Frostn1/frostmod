@@ -63,6 +63,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 #include "session.h"
 #include "standalone.h" // gi.dlo: the game integration on its own, without MXB App
 #include "sessionlog.h"
+#include "waitturn.h"  // beside VMX-Lock: change nothing in the game until it has started
 #include "gamefeed.h"  // the Game SDK feed MXB App reads (raw plugin payloads)
 #include "changefree.h" // bike change: free the old own-vehicle record
 #include "refreshgate.h" // content refresh kinds, and the pages a refresh waits out
@@ -12189,6 +12190,9 @@ DWORD WINAPI Init(LPVOID) {
     if (g_game->content_derived())
         Log("[init] reload = re-run content load (fcn.1400ef210); press R / the menu key to trigger.");
 
+    // From here on the game's code is changed. VMX-Lock has to have found its places in it first.
+    if (!waitturn::WaitForTurn(g_selfModule, g_unloading, [](const char* m) { Log("%s", m); })) return 0;
+
     // CONTENT hooks first and ASAP - they're timing-critical: we must be hooked
     // before the game's one-time startup mods scan. Wait for the code to be
     // decrypted (SteamStub), then hook.
@@ -12788,6 +12792,7 @@ __declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion
 // Return value = requested telemetry rate (3 = 10Hz); we don't use telemetry,
 // but must return a valid rate to stay loaded. We (re)ensure our hooks are up.
 __declspec(dllexport) int Startup(char* _szSavePath) {
+    waitturn::OnStartup();
     if (_szSavePath) strncpy_s(g_savePath, sizeof(g_savePath), _szSavePath, _TRUNCATE);
     if (g_selfModule) InitLogPath(g_selfModule);
     Log("=============== Game integration %s plugin Startup()%s savePath='%s' ===============",

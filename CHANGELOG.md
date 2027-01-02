@@ -47,6 +47,12 @@ FrostServer on any stock dedicated server.
   can no longer share a port without an error.
 
 ### Fixed
+- **VMX-Lock's Swap list stays there with the game integration in.** VMX-Lock (`vmxl.dlo`, for
+  content sold locked on MXB Shop) turns a feature off when another plugin has already changed the
+  game code it needs, and ours was first. With `vmxl.dlo` in the plugins folder the game integration
+  and FrostMod Fixes now change nothing until the game is in its menu, which the `[turn]` lines in
+  the log show. A feature of ours that needs a place VMX-Lock has changed stays off. Nothing changes
+  for anyone without VMX-Lock. Not tried in the game yet.
 - **0.66.5: a look with no row in the F8 menu no longer stays on.** Video screen, Material shaders and
   Roost and dust have no rows since 0.66.0, but a saved `screen=1`, `shaders=1` or `roost=1` still turned
   them on. After an update from 0.63.3 the video screen covered the handlebars (`CUSTOM 5 / NO SIGNAL`) and

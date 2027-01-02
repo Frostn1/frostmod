@@ -353,6 +353,8 @@ add_test(NAME fixesguard COMMAND fixesguard_test)
 
 if(WIN32 AND FROSTMOD_FIXES)
     add_executable(fixesexports_test tests/fixesexports_test.cpp)
+    # Loads the built plugin as the game does: the three values the game compares, then Startup(),
+    # the log and the stand-down rules, in a folder of its own beside the binary.
     add_dependencies(fixesexports_test frostmod_fixes)
     add_test(NAME fixesexports COMMAND fixesexports_test
              "$<TARGET_FILE_DIR:frostmod_fixes>/frostmod_fixes.dlo")

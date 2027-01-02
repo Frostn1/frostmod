@@ -18,14 +18,17 @@ static int g_fail = 0;
 int main() {
     using namespace fixesguard;
 
-    auto d = DecideDoubleLoad(false, false, false);
+    auto d = DecideDoubleLoad(false, false, false, false);
     CHECK(d.install && d.reason == StandDownReason::None);
-    d = DecideDoubleLoad(true, true, true);
+    d = DecideDoubleLoad(true, true, true, true);
     CHECK(!d.install && d.reason == StandDownReason::FullPluginFile);
     CHECK(std::strstr(d.message, "plugins\\frostmod.dlo"));
-    d = DecideDoubleLoad(false, true, true);
+    d = DecideDoubleLoad(false, true, false, false);
+    CHECK(!d.install && d.reason == StandDownReason::GiPluginFile);
+    CHECK(std::strstr(d.message, "plugins\\gi.dlo"));
+    d = DecideDoubleLoad(false, false, true, true);
     CHECK(!d.install && d.reason == StandDownReason::FullPluginMutex);
-    d = DecideDoubleLoad(false, false, true);
+    d = DecideDoubleLoad(false, false, false, true);
     CHECK(!d.install && d.reason == StandDownReason::FullPluginModule);
 
     CHECK(kOverlaps.size() == 5);

@@ -1,5 +1,7 @@
 #include <windows.h>
 
+#include <share.h>
+
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -63,8 +65,7 @@ bool FileExists(const char* path) {
 void OpenLog() {
     char path[MAX_PATH] = {};
     if (!JoinPath(path, sizeof(path), g_plugin_dir, "frostmod_fixes.log")) return;
-    FILE* opened = nullptr;
-    if (fopen_s(&opened, path, "w") == 0) g_log = opened;
+    g_log = _fsopen(path, "w", _SH_DENYWR);   // not fopen_s: that locks readers out while the game runs
     Log("FrostMod Fixes v" FROSTMOD_VERSION " - crash guards only (no overlay, no network)");
 }
 
@@ -146,10 +147,13 @@ fixesguard::StandDownDecision DoubleLoadDecision() {
     char full_path[MAX_PATH] = {};
     JoinPath(full_path, sizeof(full_path), g_plugin_dir, "frostmod.dlo");
     const bool full_file = FileExists(full_path);
-    const bool full_mutex = !full_file && FullMutexExists();
+    JoinPath(full_path, sizeof(full_path), g_plugin_dir, "gi.dlo");
+    const bool gi_file = FileExists(full_path);
+    const bool full_mutex = FullMutexExists();
     const bool full_module = GetModuleHandleA("frostmod.dll") != nullptr ||
-                             GetModuleHandleA("frostmod.dlo") != nullptr;
-    return fixesguard::DecideDoubleLoad(full_file, full_mutex, full_module);
+                             GetModuleHandleA("frostmod.dlo") != nullptr ||
+                             GetModuleHandleA("gi.dlo") != nullptr;
+    return fixesguard::DecideDoubleLoad(full_file, gi_file, full_mutex, full_module);
 }
 
 void ReadMxbfixOverlap() {
@@ -201,6 +205,12 @@ DWORD WINAPI GuardWorker(void*) {
         Log("[init] game code did not become ready; no crash guards were installed");
         return 1;
     }
+    // A full FrostMod injected since Startup() is running by now.
+    const auto decision = DoubleLoadDecision();
+    if (!decision.install) {
+        Log("[init] %s", decision.message);
+        return 0;
+    }
     guards::Configure({&Log, base, &GAME_MXB, nullptr});
 
     if (UseGuard(fixesguard::Guard::Ghs)) guards::InstallGhsGuard();
@@ -250,10 +260,10 @@ void Teardown() {
 
 extern "C" {
 
-__declspec(dllexport) char* GetModID() {
-    static char id[] = "frostmod_fixes";
-    return id;
-}
+// The game's id, not ours: a plugin whose id or versions are not the game's own is dropped
+// without a word, before Startup() (offsets.h, GameOffsets::plugin_id). This answered
+// "frostmod_fixes" up to v0.66.4, so the game never ran it.
+__declspec(dllexport) char* GetModID() { return (char*)GAME_MXB.plugin_id; }
 __declspec(dllexport) int GetModDataVersion() { return GAME_MXB.plugin_data_version; }
 __declspec(dllexport) int GetInterfaceVersion() { return kPluginInterfaceVersion; }
 

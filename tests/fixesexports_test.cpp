@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
     Stop(alone);
     CHECK(Has(alone.Log(), "Shutdown complete"), "Shutdown came back: '%s'", alone.Log().c_str());
 
-    // Beside each full copy. Both are found by name: the game starts this plugin before gi.dlo.
+    // Beside each full copy. Both are found by file: this plugin can start before gi.dlo.
     for (const char* full : {"gi.dlo", "frostmod.dlo"}) {
         Plugin p = Load(dlo, full[0] == 'g' ? "beside_gi" : "beside_frostmod");
         Touch(p.dir + "\\" + full);

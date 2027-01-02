@@ -19,8 +19,8 @@ struct StandDownDecision {
     const char* message;
 };
 
-// The files count, not only what is running: the game takes plugins by name, so this one starts
-// before gi.dlo does and would not see it any other way.
+// The files count, not only what is running: this one can start before gi.dlo does (the folder
+// lists it first) and would not see it any other way.
 constexpr StandDownDecision DecideDoubleLoad(bool frostmod_dlo_exists,
                                               bool gi_dlo_exists,
                                               bool frostmod_mutex_exists,
